@@ -226,7 +226,7 @@ Works in any CI (GitLab, CircleCI, Jenkins) or on your laptop.
 
 Use `--locales=es` to translate only Spanish. Later runs reuse that work if the source string is still the same and the translation is present. After an English edit in a project with Spanish and German catalogs, running `--locales=es` and then running without the flag sends the changed string once for Spanish and once for German. Existing v1 lock files work as-is. Keep the updated lock file with the catalogs so later runs can reuse the recorded progress.
 
-On case-insensitive filesystems, `--locales=pt-br` selects an existing `pt-BR.json`. If your filesystem has distinct catalogs that differ only in case, use the exact locale spelling from the filename.
+On case-insensitive filesystems, `pt-br` refers to an existing `pt-BR.json` in both `--locales` and `namespaces` locale lists. If your filesystem has distinct catalogs that differ only in case, use the exact locale spelling from the filename.
 
 With `--check --locales=es`, only the Spanish catalog is checked. Without `--locales`, `--check` also checks the shared lock and all discovered catalogs. Checks make no API calls.
 

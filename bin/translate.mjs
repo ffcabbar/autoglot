@@ -30,7 +30,7 @@
 //   --lock-file=<path>          Override config.lockFile.
 //   --import-languine[=<path>]  Import a languine.lock to seed our lock file.
 
-import { readFileSync, writeFileSync, existsSync, readdirSync, mkdirSync, statSync } from "node:fs";
+import { readFileSync, writeFileSync, existsSync, readdirSync, mkdirSync, statSync, lstatSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { tmpdir } from "node:os";
 import {
@@ -164,9 +164,16 @@ async function run() {
     return candidate?.dev === sourceFile.dev && candidate.ino === sourceFile.ino;
   };
   const catalogs = discoverCatalogLocales();
-  const discovered = catalogs.filter((locale) =>
-    `${locale}.json` !== basename(SOURCE_FILE) && !isSourceAlias(catalogPath(locale))
-  );
+  const discovered = catalogs.filter((locale) => {
+    if (`${locale}.json` === basename(SOURCE_FILE)) return false;
+    try {
+      return !isSourceAlias(catalogPath(locale));
+    } catch (error) {
+      if (!error.code) throw error;
+      // Keep unavailable catalogs pending. Validate their paths if selected.
+      return true;
+    }
+  });
   const requested = args.locales === undefined
     ? discovered
     : typeof args.locales === "string"
@@ -178,29 +185,46 @@ async function run() {
   }
   const selected = new Set();
   for (const locale of requested) {
-    const path = catalogPath(locale);
+    let validLocale = true;
     try {
       Intl.getCanonicalLocales(locale);
-      if (path.toLowerCase() === SOURCE_FILE.toLowerCase() || isSourceAlias(path)) {
-        throw new Error("matches the source file");
-      }
     } catch {
+      validLocale = false;
+    }
+    const path = catalogPath(locale);
+    if (!validLocale || path.toLowerCase() === SOURCE_FILE.toLowerCase() || isSourceAlias(path)) {
       console.error(`[translate] Invalid target locale '${locale}'. Use a locale code different from the source locale file.`);
       process.exit(1);
     }
-    if (catalogs.includes(locale)) {
-      selected.add(locale);
-      continue;
-    }
+    selected.add(resolveCatalogLocale(locale, true));
+  }
+  const targets = [...selected];
+
+  function resolveCatalogLocale(locale, explicit = false) {
+    if (typeof locale !== "string" || catalogs.includes(locale)) return locale;
     const matches = catalogs.filter((name) => name.toLowerCase() === locale.toLowerCase());
-    if (matches.length > 1) {
+    if (explicit && matches.length > 1) {
       console.error(`[translate] Ambiguous target locale '${locale}'. Use an exact catalog name: ${matches.join(", ")}.`);
       process.exit(1);
     }
-    // Use the directory entry's spelling when the requested path opens it.
-    selected.add(matches.length === 1 && existsSync(path) ? matches[0] : locale);
+    if (matches.length === 1) {
+      // Match the directory entry even when its symlink target is unavailable.
+      try {
+        if (lstatSync(catalogPath(locale), { throwIfNoEntry: false })) return matches[0];
+      } catch (error) {
+        if (explicit || !error.code) throw error;
+      }
+    }
+    return locale;
   }
-  const targets = [...selected];
+
+  const namespaceConfig = {
+    namespaces: Object.fromEntries(Object.entries(config.namespaces).map(([name, locales]) => [
+      name, Array.isArray(locales) ? locales.map((locale) => resolveCatalogLocale(locale)) : locales,
+    ])),
+  };
+  const sourceForLocale = (locale) =>
+    pickAllowedSource(source, allowedTopLevelNamespaces(source, locale, namespaceConfig));
 
   const sourceHashes = new Map(Object.entries(sourceFlat).map(([key, value]) => [key, hash(value)]));
   const newDelta = [];
@@ -214,8 +238,7 @@ async function run() {
     const targetPath = catalogPath(locale);
     const existing = existsSync(targetPath) ? readJSON(targetPath) : {};
     const existingFlat = flatten(existing);
-    const allowed = allowedTopLevelNamespaces(source, locale, config);
-    const filteredSource = pickAllowedSource(source, allowed);
+    const filteredSource = sourceForLocale(locale);
     const allowedFlat = flatten(filteredSource);
     const allowedKeys = Object.keys(allowedFlat);
     const keysToTranslate = allowedKeys.filter((key) =>
@@ -321,7 +344,7 @@ async function run() {
       .map(({ locale, allowedKeys }) => [locale, allowedKeys]));
     if (!failure || completed.size) {
       const unprocessed = new Set([...discovered, ...targets].filter((locale) => !completed.has(locale)));
-      saveLock(lock, source, sourceHashes, removed, completed, unprocessed);
+      saveLock(lock, sourceForLocale, sourceHashes, removed, completed, unprocessed);
     }
   }
   if (failure) throw failure.reason;
@@ -456,12 +479,11 @@ function recordedHash(lock, locale, key) {
   return Object.hasOwn(lock.hashes, key) ? lock.hashes[key] : null;
 }
 
-function saveLock(lock, source, sourceHashes, removed, completed, unprocessed) {
+function saveLock(lock, sourceForLocale, sourceHashes, removed, completed, unprocessed) {
   // Keep the v1 shared hash until every applicable locale has caught up.
   const pending = new Set();
   for (const locale of unprocessed) {
-    const allowed = allowedTopLevelNamespaces(source, locale, config);
-    for (const key of Object.keys(flatten(pickAllowedSource(source, allowed)))) {
+    for (const key of Object.keys(flatten(sourceForLocale(locale)))) {
       if (recordedHash(lock, locale, key) !== sourceHashes.get(key)) pending.add(key);
     }
   }
