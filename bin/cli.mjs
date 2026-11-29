@@ -48,6 +48,7 @@ Translation flags (when no subcommand given)
   --dry-run                   Show the plan without calling AI or updating translations.
   --quiet                     Suppress per-locale progress (auto-disabled in CI).
   --locales=de,fr             Restrict run to specific locales.
+                              Match filename casing to distinguish case variants.
   --model=<id>                Override the configured model (default: claude-haiku-4-5).
   --source=<path>             Override config.source (default: messages/en.json).
   --messages-dir=<path>       Override config.messagesDir (default: messages).

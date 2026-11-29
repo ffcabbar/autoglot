@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
@@ -40,6 +40,8 @@ function fixture(t, source, locales = {}, lockSource) {
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
   const exists = (path) => existsSync(join(cwd, path));
   const read = (path) => readFileSync(join(cwd, path), "utf8");
+  const remove = (path) => rmSync(join(cwd, path));
+  const link = (from, to) => linkSync(join(cwd, from), join(cwd, to));
   function write(path, content) {
     const target = join(cwd, path);
     mkdirSync(dirname(target), { recursive: true });
@@ -69,7 +71,7 @@ function fixture(t, source, locales = {}, lockSource) {
   const requests = () => exists("requests.jsonl") ? read("requests.jsonl").trim().split("\n").map(JSON.parse) : [];
   const lock = () => parseLockYaml(read("translate.lock"));
   const locale = (code) => JSON.parse(read(`messages/${code}.json`));
-  return { run, write, json, read, exists, requests, lock, locale };
+  return { run, write, json, read, remove, link, exists, requests, lock, locale };
 }
 
 function passed(result) {
@@ -151,6 +153,61 @@ test("separate selected runs handle subsequent source edits and converge on the 
   passed(f.run(["--check"]));
 });
 
+test("case aliases share the discovered catalog's history on case-insensitive filesystems", (t) => {
+  const f = fixture(t, { key: "New" }, { "pt-BR": { key: "Antigo" }, de: { key: "Alt" } }, { key: "Old" });
+  if (!f.exists("messages/pt-br.json")) return t.skip("case-sensitive filesystem");
+  f.json("translate.config.json", { namespaces: { key: ["pt-BR", "de"] } });
+
+  passed(f.run(["--locales=pt-br"], { key: true, replies: [{ input: { key: "Novo" } }] }));
+  assert.equal(f.requests().length, 1);
+  assert.deepEqual(f.lock().localeHashes, { "pt-BR": { key: hash("New") } });
+  const preview = f.run(["--dry-run"]);
+  passed(preview);
+  assert.match(preview.stdout, /pt-BR\s+→ up to date \(skipped\)/);
+
+  f.json("messages/en.json", { key: "Old" });
+  const check = f.run(["--check"]);
+  assert.equal(check.status, 1);
+  assert.match(check.stdout, /Locales needing updates: pt-BR\n/);
+  passed(f.run(["--locales=pt-br,pt-BR,PT-br"], { key: true, replies: [{ input: { key: "Antigo" } }] }));
+  assert.deepEqual(f.requests().map(({ payload }) => payload), [{ key: "Old" }]);
+  passed(f.run(["--check"]));
+});
+
+test("exact case-sensitive catalog names stay distinct and ambiguous spellings are rejected", (t) => {
+  const f = fixture(t, { key: "New" }, { "pt-BR": { key: "Antigo" } }, { key: "Old" });
+  if (f.exists("messages/pt-br.json")) return t.skip("case-insensitive filesystem");
+
+  passed(f.run(["--locales=pt-br"], { key: true, replies: [{ input: { key: "Novo" } }] }));
+  assert.deepEqual(f.locale("pt-BR"), { key: "Antigo" });
+  assert.deepEqual(f.locale("pt-br"), { key: "Novo" });
+  assert.deepEqual(f.lock().localeHashes, { "pt-br": { key: hash("New") } });
+  const ambiguous = f.run(["--locales=PT-br"]);
+  assert.equal(ambiguous.status, 1);
+  assert.match(ambiguous.stderr, /Ambiguous target locale 'PT-br'.*pt-BR.*pt-br/);
+  assert.equal(f.exists("messages/PT-br.json"), false);
+  passed(f.run(["--check", "--locales=pt-br"]));
+  assert.equal(f.run(["--check", "--locales=pt-BR"]).status, 1);
+});
+
+test("source aliases are excluded from discovery and rejected when selected", (t) => {
+  const f = fixture(t, { key: "New" }, { de: { key: "Alt" } }, { key: "Old" });
+  f.link("messages/en.json", "messages/es.json");
+  const sourcePath = f.exists("messages/EN.json") ? "messages/EN.json" : "messages/en.json";
+  const args = [`--source=${sourcePath}`];
+  for (const locale of ["en", "es"]) {
+    const invalid = f.run([...args, `--locales=${locale}`], { key: true });
+    assert.equal(invalid.status, 1);
+    assert.match(invalid.stderr, new RegExp(`Invalid target locale '${locale}'`));
+    assert.deepEqual(f.requests(), []);
+  }
+  passed(f.run(args, { key: true, replies: [{ input: { key: "Neu" } }] }));
+  assert.equal(f.requests().length, 1);
+  assert.match(f.requests()[0].user, /German \(de\)/);
+  assert.deepEqual(f.locale("en"), { key: "New" });
+  passed(f.run([...args, "--check"]));
+});
+
 test("a source revert updates only the locale that translated the intermediate value", (t) => {
   const f = fixture(t, { key: "New" }, { es: { key: "Viejo" }, de: { key: "Alt" } }, { key: "Old" });
   passed(f.run(["--locales=es"], { key: true, replies: [{ input: { key: "Nuevo" } }] }));
@@ -164,6 +221,53 @@ test("a source revert updates only the locale that translated the intermediate v
   assert.match(f.requests()[0].user, /Spanish \(es\)/);
   assert.deepEqual(f.requests()[0].payload, { key: "Old" });
   assert.deepEqual(f.locale("de"), { key: "Alt" });
+  assert.equal(f.lock().localeHashes, undefined);
+  passed(f.run(["--check"]));
+});
+
+test("restoring a temporarily absent catalog after a source revert reports its stale translation", (t) => {
+  const f = fixture(t, { key: "New" }, { es: { key: "Viejo" }, de: { key: "Alt" } }, { key: "Old" });
+  passed(f.run(["--locales=es"], { key: true, replies: [{ input: { key: "Nuevo" } }] }));
+  const saved = f.read("messages/es.json");
+  f.remove("messages/es.json");
+  f.json("messages/en.json", { key: "Old" });
+  passed(f.run(["--locales=de"]));
+  assert.deepEqual(f.requests(), []);
+  assert.deepEqual(f.lock().localeHashes, { es: { key: hash("New") } });
+
+  f.write("messages/es.json", saved);
+  const check = f.run(["--check"]);
+  assert.equal(check.status, 1);
+  assert.match(check.stdout, /Locales needing updates: es\n/);
+  passed(f.run([], { key: true, replies: [{ input: { key: "Viejo" } }] }));
+  assert.deepEqual(f.requests().map(({ payload }) => payload), [{ key: "Old" }]);
+  assert.equal(f.lock().localeHashes, undefined);
+  passed(f.run(["--check"]));
+});
+
+test("an absent catalog retains history while partial and full runs move the shared baseline", (t) => {
+  const f = fixture(t, { key: "Second", keep: "Original" }, {
+    es: { key: "Primero", keep: "Original ES" }, de: { key: "Erste", keep: "Original DE" },
+  }, { key: "First", keep: "Original" });
+  const options = { key: true, replies: [{ echo: true }] };
+  passed(f.run(["--locales=es"], options));
+  const saved = f.read("messages/es.json");
+  f.remove("messages/es.json");
+
+  passed(f.run(["--locales=de"], options));
+  assert.equal(f.lock().hashes.key, hash("Second"));
+  f.json("messages/en.json", { key: "First", keep: "Edited" });
+  passed(f.run([], options));
+  assert.deepEqual(f.lock().hashes, { key: hash("First"), keep: hash("Edited") });
+  assert.deepEqual(f.lock().localeHashes, { es: { key: hash("Second"), keep: hash("Original") } });
+  passed(f.run(["--check"]));
+
+  f.write("messages/es.json", saved);
+  const check = f.run(["--check", "--locales=es"]);
+  assert.equal(check.status, 1);
+  assert.match(check.stdout, /Locales needing updates: es\n/);
+  passed(f.run([], options));
+  assert.deepEqual(f.requests().map(({ payload }) => payload), [{ key: "First", keep: "Edited" }]);
   assert.equal(f.lock().localeHashes, undefined);
   passed(f.run(["--check"]));
 });

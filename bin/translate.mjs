@@ -30,7 +30,7 @@
 //   --lock-file=<path>          Override config.lockFile.
 //   --import-languine[=<path>]  Import a languine.lock to seed our lock file.
 
-import { readFileSync, writeFileSync, existsSync, readdirSync, mkdirSync } from "node:fs";
+import { readFileSync, writeFileSync, existsSync, readdirSync, mkdirSync, statSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { tmpdir } from "node:os";
 import {
@@ -61,6 +61,7 @@ Flags
   --dry-run                   Show the plan without calling AI or updating translations.
   --quiet                     Suppress per-locale progress (auto-disabled in CI).
   --locales=de,fr             Restrict run to specific locales.
+                              Match filename casing to distinguish case variants.
   --model=<id>                Override the configured model (default: claude-haiku-4-5).
   --source=<path>             Override config.source (default: messages/en.json).
   --messages-dir=<path>       Override config.messagesDir (default: messages).
@@ -156,27 +157,50 @@ async function run() {
   const source = readJSON(SOURCE_FILE);
   const sourceFlat = flatten(source);
   const lock = loadLock();
-  const discovered = discoverTargetLocales();
-  const targets = args.locales === undefined
+  const sourceFile = statSync(SOURCE_FILE, { bigint: true });
+  const catalogPath = (locale) => join(MESSAGES_DIR, `${locale}.json`);
+  const isSourceAlias = (path) => {
+    const candidate = statSync(path, { bigint: true, throwIfNoEntry: false });
+    return candidate?.dev === sourceFile.dev && candidate.ino === sourceFile.ino;
+  };
+  const catalogs = discoverCatalogLocales();
+  const discovered = catalogs.filter((locale) =>
+    `${locale}.json` !== basename(SOURCE_FILE) && !isSourceAlias(catalogPath(locale))
+  );
+  const requested = args.locales === undefined
     ? discovered
     : typeof args.locales === "string"
-      ? [...new Set(args.locales.split(",").map((s) => s.trim()).filter(Boolean))]
+      ? args.locales.split(",").map((s) => s.trim()).filter(Boolean)
       : [];
-  if (args.locales !== undefined && targets.length === 0) {
+  if (args.locales !== undefined && requested.length === 0) {
     console.error("[translate] --locales requires a comma-separated list of target locale codes.");
     process.exit(1);
   }
-  for (const locale of targets) {
+  const selected = new Set();
+  for (const locale of requested) {
+    const path = catalogPath(locale);
     try {
-      if (join(MESSAGES_DIR, `${locale}.json`).toLowerCase() === SOURCE_FILE.toLowerCase()) {
+      Intl.getCanonicalLocales(locale);
+      if (path.toLowerCase() === SOURCE_FILE.toLowerCase() || isSourceAlias(path)) {
         throw new Error("matches the source file");
       }
-      Intl.getCanonicalLocales(locale);
     } catch {
       console.error(`[translate] Invalid target locale '${locale}'. Use a locale code different from the source locale file.`);
       process.exit(1);
     }
+    if (catalogs.includes(locale)) {
+      selected.add(locale);
+      continue;
+    }
+    const matches = catalogs.filter((name) => name.toLowerCase() === locale.toLowerCase());
+    if (matches.length > 1) {
+      console.error(`[translate] Ambiguous target locale '${locale}'. Use an exact catalog name: ${matches.join(", ")}.`);
+      process.exit(1);
+    }
+    // Use the directory entry's spelling when the requested path opens it.
+    selected.add(matches.length === 1 && existsSync(path) ? matches[0] : locale);
   }
+  const targets = [...selected];
 
   const sourceHashes = new Map(Object.entries(sourceFlat).map(([key, value]) => [key, hash(value)]));
   const newDelta = [];
@@ -187,7 +211,7 @@ async function run() {
   }
   const removed = Object.keys(lock.hashes).filter((key) => !sourceHashes.has(key));
   const plans = targets.map((locale) => {
-    const targetPath = join(MESSAGES_DIR, `${locale}.json`);
+    const targetPath = catalogPath(locale);
     const existing = existsSync(targetPath) ? readJSON(targetPath) : {};
     const existingFlat = flatten(existing);
     const allowed = allowedTopLevelNamespaces(source, locale, config);
@@ -296,7 +320,7 @@ async function run() {
     const completed = new Map(plans.filter((_, i) => results[i].status === "fulfilled")
       .map(({ locale, allowedKeys }) => [locale, allowedKeys]));
     if (!failure || completed.size) {
-      const unprocessed = [...new Set([...discovered, ...targets])].filter((locale) => !completed.has(locale));
+      const unprocessed = new Set([...discovered, ...targets].filter((locale) => !completed.has(locale)));
       saveLock(lock, source, sourceHashes, removed, completed, unprocessed);
     }
   }
@@ -458,12 +482,18 @@ function saveLock(lock, source, sourceHashes, removed, completed, unprocessed) {
       .map((key) => [key, sourceHashes.get(key)]);
     if (overrides.length) localeHashes[locale] = Object.fromEntries(overrides);
   }
-  for (const locale of unprocessed) {
+  for (const locale of new Set([...unprocessed, ...Object.keys(lock.localeHashes ?? {})])) {
+    if (completed.has(locale)) continue;
     // A removed key or an out-of-scope namespace can leave an untouched
-    // translation on disk. Preserve its history when the shared hash moves.
-    const keys = new Set([...Object.keys(lock.localeHashes?.[locale] ?? {}), ...changedShared]);
+    // translation on disk, so retain its history when the shared hash moves.
+    const previous = lock.localeHashes?.[locale] ?? {};
+    const keys = new Set([...Object.keys(previous), ...changedShared]);
     const overrides = [...keys].map((key) => [key, recordedHash(lock, locale, key)])
       .filter(([key, h]) => changedFromShared(key, h));
+    if (!overrides.length && !unprocessed.has(locale)) {
+      // An absent catalog needs one entry to stay tracked through convergence.
+      overrides.push(...Object.entries(previous).slice(0, 1));
+    }
     if (overrides.length) localeHashes[locale] = Object.fromEntries(overrides);
   }
 
@@ -478,11 +508,10 @@ function saveLock(lock, source, sourceHashes, removed, completed, unprocessed) {
 // loadConfig moved to ./config.mjs (shared with add/doctor; resolves
 // config-relative paths so monorepo invocations work from any subdir).
 
-function discoverTargetLocales() {
+function discoverCatalogLocales() {
   if (!existsSync(MESSAGES_DIR)) return [];
-  const sourceBasename = basename(SOURCE_FILE);
   return readdirSync(MESSAGES_DIR)
-    .filter((f) => f.endsWith(".json") && f !== sourceBasename)
+    .filter((f) => f.endsWith(".json"))
     .map((f) => f.slice(0, -5))
     .sort();
 }
