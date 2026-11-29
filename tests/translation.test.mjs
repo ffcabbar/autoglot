@@ -209,7 +209,7 @@ test("case-only catalog renames clear superseded overrides across successive sou
   passed(f.run(["--check"]));
 });
 
-test("a restored catalog carries prior history under its current filename casing", (t) => {
+test("a restored catalog with different casing stays pending when its history is ambiguous", (t) => {
   const f = fixture(t, { key: "Intermediate" }, { de: { key: "Alt" }, "pt-BR": { key: "Antigo" } }, { key: "Old" });
   if (!f.exists("messages/pt-br.json")) return t.skip("case-sensitive filesystem");
   passed(f.run(["--locales=pt-BR"], { key: true, replies: [{ input: { key: "Intermediário" } }] }));
@@ -223,11 +223,40 @@ test("a restored catalog carries prior history under its current filename casing
   assert.equal(check.status, 1);
   assert.match(check.stdout, /Locales needing updates: pt-br\n/);
   passed(f.run(["--locales=de"]));
-  assert.deepEqual(f.lock().localeHashes, { "pt-br": { key: hash("Intermediate") } });
+  assert.deepEqual(f.requests(), []);
+  assert.deepEqual(f.lock().localeHashes, { "pt-br": { key: null } });
   passed(f.run([], { key: true, replies: [{ input: { key: "Mais recente" } }] }));
   assert.equal(f.requests().length, 1);
   assert.deepEqual(f.locale("pt-br"), { key: "Mais recente" });
   assert.equal(f.lock().localeHashes, undefined);
+});
+
+test("a lock copied from a case-sensitive filesystem cannot mark the untranslated case variant current", (t) => {
+  const f = fixture(t, { key: "New" }, { "pt-br": { key: "Antigo" } });
+  if (!f.exists("messages/pt-BR.json")) return t.skip("case-sensitive filesystem");
+  // Emitted after translating only pt-BR with both case variants on disk.
+  f.write("translate.lock", `version: 1
+source: messages/en.json
+hashes:
+  key: c7268757fbabf48019f4984933539d8a
+localeHashes:
+  pt-BR:
+    key: 03c2e7e41ffc181a4e84080b4710e81e
+`);
+
+  const check = f.run(["--check", "--locales=pt-br"]);
+  assert.equal(check.status, 1);
+  assert.match(check.stdout, /Locales needing updates: pt-br\n/);
+  assert.deepEqual(f.requests(), []);
+
+  passed(f.run([], { key: true, replies: [{ input: { key: "Novo" } }] }));
+  assert.deepEqual(f.requests().map(({ payload }) => payload), [{ key: "New" }]);
+  assert.deepEqual(f.locale("pt-br"), { key: "Novo" });
+  assert.equal(f.lock().hashes.key, hash("New"));
+  assert.equal(f.lock().localeHashes, undefined);
+  passed(f.run(["--check"]));
+  passed(f.run());
+  assert.deepEqual(f.requests(), []);
 });
 
 test("conflicting saved case aliases leave uncertain keys pending", (t) => {

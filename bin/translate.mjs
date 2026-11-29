@@ -503,8 +503,10 @@ function normalizeLocaleHashes(lock, resolveCatalogLocale) {
     groups.get(catalog).push(locale);
   }
   return Object.fromEntries([...groups].map(([catalog, aliases]) => {
-    if (aliases.length === 1) return [catalog, lock.localeHashes[aliases[0]]];
+    if (aliases.length === 1 && aliases[0] === catalog) return [catalog, lock.localeHashes[catalog]];
     const keys = new Set(aliases.flatMap((locale) => Object.keys(lock.localeHashes[locale])));
+    // The on-disk spelling may have its own implicit shared history.
+    if (!aliases.includes(catalog)) aliases.push(catalog);
     const hashes = Object.fromEntries([...keys].map((key) => {
       // Each saved spelling implicitly inherits shared hashes for its other keys.
       const candidates = new Set(aliases.map((locale) => recordedHash(lock, locale, key)));
