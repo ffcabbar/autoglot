@@ -5,7 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## Unreleased (0.4.0)
+## Unreleased (0.4.1)
+
+### Fixed
+
+- Record completed translations per locale after a run with `--locales`, so a later full run calls the provider only for locales that still need those translations. Existing version 1 `translate.lock` files work without migration. ([#27](https://github.com/ffcabbar/autoglot/pull/27))
+
+## [0.4.0] - 2026-11-26
 
 ### Added
 
