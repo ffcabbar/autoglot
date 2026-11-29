@@ -20,7 +20,7 @@
 //   3. Run: npx <this-package>
 //
 // Flags
-//   --check                     CI gate: exit 1 if lock != source.
+//   --check                     Exit 1 if translations or the shared lock need updates.
 //   --dry-run                   Show plan, no AI call, no writes.
 //   --locales=de,fr             Restrict run to specific locales.
 //   --model=<id>                Override the Anthropic model.
@@ -56,7 +56,8 @@ Usage
   npx autoglot [flags]
 
 Flags
-  --check                     Exit 1 if the lock or selected locales need updates.
+  --check                     Exit 1 if translations or the shared lock need updates.
+                              With --locales, check only the selected catalogs.
   --dry-run                   Show the plan without calling AI or updating translations.
   --quiet                     Suppress per-locale progress (auto-disabled in CI).
   --locales=de,fr             Restrict run to specific locales.
@@ -177,15 +178,14 @@ async function run() {
     }
   }
 
+  const sourceHashes = new Map(Object.entries(sourceFlat).map(([key, value]) => [key, hash(value)]));
   const newDelta = [];
   const changedDelta = [];
-  for (const key of Object.keys(sourceFlat)) {
-    const h = hash(sourceFlat[key]);
+  for (const [key, h] of sourceHashes) {
     if (!Object.hasOwn(lock.hashes, key)) newDelta.push(key);
     else if (lock.hashes[key] !== h) changedDelta.push(key);
   }
-  const delta = new Set([...newDelta, ...changedDelta]);
-  const removed = Object.keys(lock.hashes).filter((key) => !Object.hasOwn(sourceFlat, key));
+  const removed = Object.keys(lock.hashes).filter((key) => !sourceHashes.has(key));
   const plans = targets.map((locale) => {
     const targetPath = join(MESSAGES_DIR, `${locale}.json`);
     const existing = existsSync(targetPath) ? readJSON(targetPath) : {};
@@ -193,9 +193,12 @@ async function run() {
     const allowed = allowedTopLevelNamespaces(source, locale, config);
     const filteredSource = pickAllowedSource(source, allowed);
     const allowedFlat = flatten(filteredSource);
-    const keysToTranslate = Object.keys(allowedFlat).filter((key) => delta.has(key) || !Object.hasOwn(existingFlat, key));
+    const allowedKeys = Object.keys(allowedFlat);
+    const keysToTranslate = allowedKeys.filter((key) =>
+      !Object.hasOwn(existingFlat, key) || recordedHash(lock, locale, key) !== sourceHashes.get(key)
+    );
     const hasOrphans = Object.keys(existingFlat).some((key) => !Object.hasOwn(allowedFlat, key));
-    return { locale, targetPath, existing, filteredSource, keysToTranslate, hasOrphans };
+    return { locale, targetPath, existing, filteredSource, allowedKeys, keysToTranslate, hasOrphans };
   });
 
   console.log(`[translate] source: ${newDelta.length} new keys, ${changedDelta.length} modified (${newDelta.length + changedDelta.length} total delta)`);
@@ -204,13 +207,15 @@ async function run() {
   }
 
   if (args.check) {
-    if (delta.size > 0) console.log("[translate] Delta keys:", [...delta].join(", "));
-    if (removed.length > 0) console.log("[translate] Removed source keys:", removed.join(", "));
+    const delta = [...newDelta, ...changedDelta];
+    const checkSharedLock = args.locales === undefined;
+    if (checkSharedLock && delta.length) console.log("[translate] Delta keys:", delta.join(", "));
+    if (checkSharedLock && removed.length) console.log("[translate] Removed source keys:", removed.join(", "));
     const pending = plans.filter(({ keysToTranslate, hasOrphans }) => keysToTranslate.length || hasOrphans);
     if (pending.length > 0) {
       console.log("[translate] Locales needing updates:", pending.map(({ locale }) => locale).join(", "));
     }
-    if (delta.size || removed.length || pending.length) process.exit(1);
+    if (pending.length || (checkSharedLock && (delta.length || removed.length))) process.exit(1);
     console.log("[translate] All selected locales up to date.");
     return;
   }
@@ -281,29 +286,21 @@ async function run() {
     verbose(`[translate] ${locale.padEnd(6)} → ${keysToTranslate.length} keys | in: ${usageIn} out: ${usageOut} | $${cost.toFixed(5)}`);
   }
 
-  await Promise.all(plans.map((plan) => limit(() => processLocale(plan))));
+  const results = await Promise.allSettled(plans.map((plan) => limit(() => processLocale(plan))));
+  const failure = results.find((result) => result.status === "rejected");
   // Sort perLocale alphabetically so the summary table is stable across runs
   // (parallel completion order would otherwise scramble it).
   perLocale.sort((a, b) => a.locale.localeCompare(b.locale));
 
   if (!dryRun) {
-    // A shared hash can only advance after every applicable existing locale has caught up.
-    const selected = new Set(targets);
-    const pending = new Set();
-    for (const locale of discovered.filter((locale) => !selected.has(locale))) {
-      const allowed = allowedTopLevelNamespaces(source, locale, config);
-      for (const key of Object.keys(flatten(pickAllowedSource(source, allowed)))) pending.add(key);
+    const completed = new Map(plans.filter((_, i) => results[i].status === "fulfilled")
+      .map(({ locale, allowedKeys }) => [locale, allowedKeys]));
+    if (!failure || completed.size) {
+      const unprocessed = [...new Set([...discovered, ...targets])].filter((locale) => !completed.has(locale));
+      saveLock(lock, source, sourceHashes, removed, completed, unprocessed);
     }
-    if (targets.length > 0) {
-      for (const key of Object.keys(sourceFlat)) {
-        if (!pending.has(key)) lock.hashes[key] = hash(sourceFlat[key]);
-      }
-    }
-    for (const key of removed) delete lock.hashes[key];
-    lock.source = LOCK_SOURCE;
-    mkdirSync(dirname(LOCK_FILE), { recursive: true });
-    writeFileSync(LOCK_FILE, dumpLockYaml(lock));
   }
+  if (failure) throw failure.reason;
 
   const summary = renderSummary({
     model: MODEL,
@@ -427,6 +424,55 @@ function readJSON(p) {
 function loadLock() {
   if (!existsSync(LOCK_FILE)) return { version: 1, source: LOCK_SOURCE, hashes: {} };
   return parseLockYaml(readFileSync(LOCK_FILE, "utf8"), LOCK_SOURCE);
+}
+
+function recordedHash(lock, locale, key) {
+  const overrides = lock.localeHashes?.[locale];
+  if (overrides && Object.hasOwn(overrides, key)) return overrides[key];
+  return Object.hasOwn(lock.hashes, key) ? lock.hashes[key] : null;
+}
+
+function saveLock(lock, source, sourceHashes, removed, completed, unprocessed) {
+  // Keep the v1 shared hash until every applicable locale has caught up.
+  const pending = new Set();
+  for (const locale of unprocessed) {
+    const allowed = allowedTopLevelNamespaces(source, locale, config);
+    for (const key of Object.keys(flatten(pickAllowedSource(source, allowed)))) {
+      if (recordedHash(lock, locale, key) !== sourceHashes.get(key)) pending.add(key);
+    }
+  }
+  const hashes = { ...lock.hashes };
+  const changedShared = new Set(removed);
+  for (const key of removed) delete hashes[key];
+  if (completed.size) {
+    for (const [key, h] of sourceHashes) {
+      if (pending.has(key) || (Object.hasOwn(hashes, key) && hashes[key] === h)) continue;
+      hashes[key] = h;
+      changedShared.add(key);
+    }
+  }
+
+  const localeHashes = {};
+  for (const [locale, keys] of completed) {
+    const overrides = keys.filter((key) => changedFromShared(key, sourceHashes.get(key)))
+      .map((key) => [key, sourceHashes.get(key)]);
+    if (overrides.length) localeHashes[locale] = Object.fromEntries(overrides);
+  }
+  for (const locale of unprocessed) {
+    // A removed key or an out-of-scope namespace can leave an untouched
+    // translation on disk. Preserve its history when the shared hash moves.
+    const keys = new Set([...Object.keys(lock.localeHashes?.[locale] ?? {}), ...changedShared]);
+    const overrides = [...keys].map((key) => [key, recordedHash(lock, locale, key)])
+      .filter(([key, h]) => changedFromShared(key, h));
+    if (overrides.length) localeHashes[locale] = Object.fromEntries(overrides);
+  }
+
+  function changedFromShared(key, h) {
+    return h !== (Object.hasOwn(hashes, key) ? hashes[key] : null);
+  }
+
+  mkdirSync(dirname(LOCK_FILE), { recursive: true });
+  writeFileSync(LOCK_FILE, dumpLockYaml({ ...lock, source: LOCK_SOURCE, hashes, localeHashes }));
 }
 
 // loadConfig moved to ./config.mjs (shared with add/doctor; resolves

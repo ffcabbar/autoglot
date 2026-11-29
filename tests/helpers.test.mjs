@@ -151,6 +151,22 @@ hashes:
   assert.deepEqual(Object.keys(parsed.hashes), ["zzz.last", "aaa.first", "middle"]);
 });
 
+test("parseLockYaml + dumpLockYaml: round-trip optional locale hashes and unknown values", () => {
+  const lock = {
+    version: 1,
+    source: "messages/en.json",
+    hashes: { "common.title": hash("Hello") },
+    localeHashes: {
+      "es-419": { "common.title": hash("Welcome"), "menu: open": hash("Open") },
+      de: { "common.title": null },
+    },
+  };
+  const yaml = dumpLockYaml(lock);
+  assert.match(yaml, /^localeHashes:\n  es-419:\n/m);
+  assert.deepEqual(parseLockYaml(yaml), lock);
+  assert.equal(parseLockYaml(yaml.split("localeHashes:\n")[0]).localeHashes, undefined);
+});
+
 test("parseLockYaml: comments and blank lines are ignored", () => {
   const yaml = `# header comment
 version: 1

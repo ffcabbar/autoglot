@@ -209,7 +209,7 @@ Works in any CI (GitLab, CircleCI, Jenkins) or on your laptop.
 ## CLI flags
 
 ```
---check                 Exit 1 when translation updates are pending. No API call.
+--check                 Exit 1 when translations or the shared lock need updates.
 --dry-run               Preview the translation plan without updating catalogs.
 --quiet                  Suppress per-locale and per-chunk progress. CI keeps verbose logs.
 --locales=de,fr          Restrict run to specific locales.
@@ -223,6 +223,10 @@ Works in any CI (GitLab, CircleCI, Jenkins) or on your laptop.
 -v, --version            Print version and exit.
 -h, --help               Print help and exit.
 ```
+
+Use `--locales=es` to translate only Spanish. Later runs reuse that work if the source string is still the same and the translation is present. After an English edit in a project with Spanish and German catalogs, running `--locales=es` and then running without the flag sends the changed string once for Spanish and once for German. Existing v1 lock files work as-is. Keep the updated lock file with the catalogs so later runs can reuse the recorded progress.
+
+With `--check --locales=es`, only the Spanish catalog is checked. Without `--locales`, `--check` also checks the shared lock and all discovered catalogs. Checks make no API calls.
 
 ## Models and cost
 
@@ -250,7 +254,7 @@ Keep your existing locale files and review the dry-run output before replacing t
 </p>
 
 1. **Flatten** your source JSON to dotted keys: `{ "checkout.cta": "Pay now" }`.
-2. **Diff** each value's md5 against the lock file → `new`, `changed`, `orphan` (deleted) keys.
+2. **Diff** each value's md5 against the lock file. The shared hashes track progress across all applicable locales, and optional per-locale hashes record progress when locales differ.
 3. **For each locale**: collect missing + changed keys, chunk into batches of 200, call Anthropic with forced [tool use](https://docs.anthropic.com/en/docs/build-with-claude/tool-use) so the response is structured JSON (not freeform).
 4. **Validate** placeholders (`{name}`) match between source and translation; retry on mismatch.
 5. **Merge** translations back into the locale's JSON, preserving source key order, dropping orphan keys.

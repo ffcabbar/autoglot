@@ -26,6 +26,7 @@ globalThis.fetch = async (url, { body, headers, method }) => {
   const reply = replies[cursor++];
   assert.ok(reply, "unexpected Anthropic call");
   if (reply.status === 429) return new Response("", { status: 429, headers: { "retry-after": "0.001" } });
+  if (reply.status) return new Response("simulated provider failure", { status: reply.status });
   const input = reply.echo ? payload : reply.input;
   return Response.json({
     content: reply.noTool ? [] : [{ type: "tool_use", name: "emit_translations", input }],
@@ -53,7 +54,14 @@ function fixture(t, source, locales = {}, lockSource) {
   }
   write("provider.mjs", preload);
   function run(args = [], { replies = [], key = false, ci = false } = {}) {
-    const env = { ...process.env, CI: ci ? "true" : "", ANTHROPIC_API_KEY: key ? "simulated" : "", GITHUB_STEP_SUMMARY: join(cwd, "step.md") };
+    const env = {
+      ...process.env,
+      TMPDIR: cwd,
+      TEMP: cwd,
+      CI: ci ? "true" : "",
+      ANTHROPIC_API_KEY: key ? "simulated" : "",
+      GITHUB_STEP_SUMMARY: join(cwd, "step.md"),
+    };
     json("replies.json", replies);
     rmSync(join(cwd, "requests.jsonl"), { force: true });
     return spawnSync(process.execPath, ["--import", "./provider.mjs", cli, ...args], { cwd, env, encoding: "utf8", timeout: 15000 });
@@ -90,17 +98,150 @@ test("translates a flat catalog, forwards config hints, writes summaries, and sk
   passed(f.run(["--check"]));
 });
 
-test("a locale-limited run keeps source changes pending for other locales", (t) => {
+test("a locale-limited run, full run, and replay make 1 Spanish, 1 German, and 0 requests", (t) => {
   const f = fixture(t, { key: "New" }, { es: { key: "Viejo" }, de: { key: "Alt" } }, { key: "Old" });
   passed(f.run(["--locales=es,es", "--summary-path=report.md"], { key: true, replies: [{ input: { key: "Nuevo" } }] }));
   assert.equal(f.requests().length, 1);
+  assert.match(f.requests()[0].user, /Spanish \(es\)/);
+  assert.deepEqual(f.requests()[0].payload, { key: "New" });
   assert.deepEqual(f.locale("es"), { key: "Nuevo" });
   assert.deepEqual(f.locale("de"), { key: "Alt" });
   assert.equal(f.lock().hashes.key, hash("Old"));
-  assert.equal(f.run(["--check"]).status, 1);
-  passed(f.run(["--summary-path=report.md"], { key: true, replies: [{ echo: true }, { echo: true }] }));
-  assert.equal(f.requests().length, 2);
+  assert.deepEqual(f.lock().localeHashes, { es: { key: hash("New") } });
+
+  const before = f.read("translate.lock");
+  passed(f.run(["--check", "--locales=es"]));
+  const check = f.run(["--check"]);
+  assert.equal(check.status, 1);
+  assert.match(check.stdout, /Locales needing updates: de\n/);
+  const preview = f.run(["--dry-run"], { ci: true });
+  passed(preview);
+  assert.match(preview.stdout, /de\s+→ 1 keys \(dry-run\)/);
+  assert.match(preview.stdout, /es\s+→ up to date \(skipped\)/);
+  assert.deepEqual(f.requests(), []);
+  assert.equal(f.read("translate.lock"), before);
+
+  passed(f.run(["--summary-path=report.md"], { key: true, replies: [{ input: { key: "Neu" } }] }));
+  assert.equal(f.requests().length, 1);
+  assert.match(f.requests()[0].user, /German \(de\)/);
+  assert.deepEqual(f.requests()[0].payload, { key: "New" });
+  assert.deepEqual(f.locale("es"), { key: "Nuevo" });
+  assert.deepEqual(f.locale("de"), { key: "Neu" });
   assert.equal(f.lock().hashes.key, hash("New"));
+  assert.equal(f.lock().version, 1);
+  assert.equal(f.lock().localeHashes, undefined);
+  const settled = f.read("translate.lock");
+  passed(f.run(["--summary-path=report.md"]));
+  assert.deepEqual(f.requests(), []);
+  assert.equal(f.read("translate.lock"), settled);
+  passed(f.run(["--check"]));
+});
+
+test("separate selected runs handle subsequent source edits and converge on the shared hash", (t) => {
+  const f = fixture(t, { key: "Second" }, { es: { key: "Primero" }, de: { key: "Erste" } }, { key: "First" });
+  const options = { key: true, replies: [{ echo: true }] };
+  passed(f.run(["--locales=es"], options));
+  f.json("messages/en.json", { key: "Third" });
+  passed(f.run(["--locales=de"], options));
+  assert.deepEqual(f.lock().localeHashes, { de: { key: hash("Third") }, es: { key: hash("Second") } });
+  passed(f.run(["--locales=es"], options));
+  assert.deepEqual(f.requests().map(({ payload }) => payload), [{ key: "Third" }]);
+  assert.equal(f.lock().hashes.key, hash("Third"));
+  assert.equal(f.lock().localeHashes, undefined);
+  passed(f.run(["--check"]));
+});
+
+test("a source revert updates only the locale that translated the intermediate value", (t) => {
+  const f = fixture(t, { key: "New" }, { es: { key: "Viejo" }, de: { key: "Alt" } }, { key: "Old" });
+  passed(f.run(["--locales=es"], { key: true, replies: [{ input: { key: "Nuevo" } }] }));
+  f.json("messages/en.json", { key: "Old" });
+  const check = f.run(["--check"]);
+  assert.equal(check.status, 1);
+  assert.match(check.stdout, /Locales needing updates: es\n/);
+  passed(f.run(["--check", "--locales=de"]));
+  passed(f.run([], { key: true, replies: [{ input: { key: "Viejo" } }] }));
+  assert.equal(f.requests().length, 1);
+  assert.match(f.requests()[0].user, /Spanish \(es\)/);
+  assert.deepEqual(f.requests()[0].payload, { key: "Old" });
+  assert.deepEqual(f.locale("de"), { key: "Alt" });
+  assert.equal(f.lock().localeHashes, undefined);
+  passed(f.run(["--check"]));
+});
+
+test("a missing locale or translation is filled even when its source hash is already recorded", (t) => {
+  const source = { key: "New", keep: "Keep" };
+  const f = fixture(t, source, { de: { key: "Alt", keep: "Behalten" } }, { ...source, key: "Old" });
+  const options = { key: true, replies: [{ echo: true }] };
+  assert.equal(f.run(["--check", "--locales=es"]).status, 1);
+  passed(f.run(["--locales=es"], options));
+  assert.deepEqual(f.requests().map(({ payload }) => payload), [source]);
+  assert.deepEqual(f.locale("es"), source);
+  f.json("messages/es.json", { keep: "Conservar" });
+  assert.equal(f.run(["--check", "--locales=es"]).status, 1);
+  passed(f.run(["--locales=es"], options));
+  assert.deepEqual(f.requests().map(({ payload }) => payload), [{ key: "New" }]);
+  passed(f.run([], options));
+  assert.equal(f.requests().length, 1);
+  assert.match(f.requests()[0].user, /German \(de\)/);
+  passed(f.run(["--check"]));
+});
+
+test("namespace restrictions leave shared keys pending only for applicable locales", (t) => {
+  const source = { common: { title: "New" }, account: { title: "Profile" }, "admin.title": "Admin" };
+  const f = fixture(t, source, { es: { "admin.title": "Admin" }, de: {} });
+  f.json("translate.config.json", { namespaces: { account: ["es"], admin: ["de"] } });
+  const options = { key: true, replies: [{ echo: true }] };
+  passed(f.run(["--locales=es"], options));
+  assert.deepEqual(f.requests().map(({ payload }) => payload), [{ "common.title": "New", "account.title": "Profile" }]);
+  assert.deepEqual(f.lock().hashes, { "account.title": hash("Profile") });
+  assert.equal(f.lock().localeHashes.es["common.title"], hash("New"));
+  assert.deepEqual(f.locale("es"), { common: source.common, account: source.account });
+  passed(f.run([], options));
+  assert.deepEqual(f.requests().map(({ payload }) => payload), [{ "common.title": "New", "admin.title": "Admin" }]);
+  assert.equal(f.lock().localeHashes, undefined);
+  passed(f.run(["--check"]));
+});
+
+test("untouched keys retain their locale history when a namespace is disabled or a source key is removed", (t) => {
+  const oldSource = { account: { title: "Account" }, restored: "Restored" };
+  const f = fixture(t, { account: { title: "Profile" } }, {
+    es: { account: { title: "Cuenta" }, restored: "Restaurado" },
+    de: { account: { title: "Konto" }, restored: "Wiederhergestellt" },
+  }, oldSource);
+  f.json("translate.config.json", { namespaces: { account: ["es"] } });
+  const options = { key: true, replies: [{ echo: true }] };
+  passed(f.run(["--locales=es"], options));
+  assert.deepEqual(f.lock().localeHashes, { de: { restored: hash("Restored"), "account.title": hash("Account") } });
+  assert.equal(f.lock().hashes["account.title"], hash("Profile"));
+  assert.equal(f.lock().hashes.restored, undefined);
+  f.json("translate.config.json", {});
+  f.json("messages/en.json", { account: { title: "Profile" }, restored: "Restored" });
+  passed(f.run([], { key: true, replies: [{ echo: true }, { echo: true }] }));
+  const requests = f.requests();
+  assert.equal(requests.length, 2);
+  assert.deepEqual(requests.find(({ user }) => user.includes("(de)")).payload, { "account.title": "Profile" });
+  assert.deepEqual(requests.find(({ user }) => user.includes("(es)")).payload, { restored: "Restored" });
+  assert.equal(f.locale("de").restored, "Wiederhergestellt");
+  assert.equal(f.lock().localeHashes, undefined);
+  passed(f.run(["--check"]));
+});
+
+test("a failed locale stays pending while successful work is recorded for the retry", (t) => {
+  const f = fixture(t, { key: "New" }, { es: { key: "Viejo" }, de: { key: "Alt" } }, { key: "Old" });
+  const failed = f.run([], { key: true, replies: [{ status: 500 }, { input: { key: "Nuevo" } }] });
+  assert.equal(failed.status, 1);
+  assert.match(failed.stderr, /Anthropic API 500: simulated provider failure/);
+  assert.equal(f.requests().length, 2);
+  assert.deepEqual(f.locale("de"), { key: "Alt" });
+  assert.deepEqual(f.locale("es"), { key: "Nuevo" });
+  assert.deepEqual(f.lock().localeHashes, { es: { key: hash("New") } });
+  const check = f.run(["--check"]);
+  assert.equal(check.status, 1);
+  assert.match(check.stdout, /Locales needing updates: de\n/);
+  passed(f.run([], { key: true, replies: [{ input: { key: "Neu" } }] }));
+  assert.equal(f.requests().length, 1);
+  assert.match(f.requests()[0].user, /German \(de\)/);
+  assert.equal(f.lock().localeHashes, undefined);
   passed(f.run(["--check"]));
 });
 
