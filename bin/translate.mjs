@@ -218,6 +218,9 @@ async function run() {
     return locale;
   }
 
+  if (lock.localeHashes) {
+    lock.localeHashes = normalizeLocaleHashes(lock, resolveCatalogLocale);
+  }
   const namespaceConfig = {
     namespaces: Object.fromEntries(Object.entries(config.namespaces).map(([name, locales]) => [
       name, Array.isArray(locales) ? locales.map((locale) => resolveCatalogLocale(locale)) : locales,
@@ -333,18 +336,31 @@ async function run() {
     verbose(`[translate] ${locale.padEnd(6)} → ${keysToTranslate.length} keys | in: ${usageIn} out: ${usageOut} | $${cost.toFixed(5)}`);
   }
 
-  const results = await Promise.allSettled(plans.map((plan) => limit(() => processLocale(plan))));
-  const failure = results.find((result) => result.status === "rejected");
+  let failure;
+  const results = await Promise.all(plans.map((plan) => limit(async () => {
+    if (failure) return;
+    try {
+      await processLocale(plan);
+      return [plan.locale, plan.allowedKeys];
+    } catch (reason) {
+      // Set this before the limiter frees the slot for the next locale.
+      failure ??= { reason };
+    }
+  })));
   // Sort perLocale alphabetically so the summary table is stable across runs
   // (parallel completion order would otherwise scramble it).
   perLocale.sort((a, b) => a.locale.localeCompare(b.locale));
 
   if (!dryRun) {
-    const completed = new Map(plans.filter((_, i) => results[i].status === "fulfilled")
-      .map(({ locale, allowedKeys }) => [locale, allowedKeys]));
+    const completed = new Map(results.filter(Boolean));
     if (!failure || completed.size) {
       const unprocessed = new Set([...discovered, ...targets].filter((locale) => !completed.has(locale)));
-      saveLock(lock, sourceForLocale, sourceHashes, removed, completed, unprocessed);
+      try {
+        saveLock(lock, sourceForLocale, sourceHashes, removed, completed, unprocessed);
+      } catch (error) {
+        if (!failure) throw error;
+        console.error(`[translate] Could not save translation progress: ${error.message}`);
+      }
     }
   }
   if (failure) throw failure.reason;
@@ -477,6 +493,25 @@ function recordedHash(lock, locale, key) {
   const overrides = lock.localeHashes?.[locale];
   if (overrides && Object.hasOwn(overrides, key)) return overrides[key];
   return Object.hasOwn(lock.hashes, key) ? lock.hashes[key] : null;
+}
+
+function normalizeLocaleHashes(lock, resolveCatalogLocale) {
+  const groups = new Map();
+  for (const locale of Object.keys(lock.localeHashes)) {
+    const catalog = resolveCatalogLocale(locale);
+    if (!groups.has(catalog)) groups.set(catalog, []);
+    groups.get(catalog).push(locale);
+  }
+  return Object.fromEntries([...groups].map(([catalog, aliases]) => {
+    if (aliases.length === 1) return [catalog, lock.localeHashes[aliases[0]]];
+    const keys = new Set(aliases.flatMap((locale) => Object.keys(lock.localeHashes[locale])));
+    const hashes = Object.fromEntries([...keys].map((key) => {
+      // Each saved spelling implicitly inherits shared hashes for its other keys.
+      const candidates = new Set(aliases.map((locale) => recordedHash(lock, locale, key)));
+      return [key, candidates.size === 1 ? candidates.values().next().value : null];
+    }));
+    return [catalog, hashes];
+  }));
 }
 
 function saveLock(lock, sourceForLocale, sourceHashes, removed, completed, unprocessed) {

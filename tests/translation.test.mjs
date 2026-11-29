@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { flatten, hash, parseLockYaml } from "../bin/helpers.mjs";
+import { dumpLockYaml, flatten, hash, parseLockYaml } from "../bin/helpers.mjs";
 
 const cli = fileURLToPath(new URL("../bin/cli.mjs", import.meta.url));
 const preload = `
@@ -25,6 +25,7 @@ globalThis.fetch = async (url, { body, headers, method }) => {
   appendFileSync("requests.jsonl", JSON.stringify({ model: request.model, system: request.system, user: request.messages[0].content, payload }) + "\\n");
   const reply = replies[cursor++];
   assert.ok(reply, "unexpected Anthropic call");
+  if (reply.defer) await new Promise((resolve) => setImmediate(resolve));
   if (reply.status === 429) return new Response("", { status: 429, headers: { "retry-after": "0.001" } });
   if (reply.status) return new Response("simulated provider failure", { status: reply.status });
   const input = reply.echo ? payload : reply.input;
@@ -40,6 +41,7 @@ function fixture(t, source, locales = {}, lockSource) {
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
   const exists = (path) => existsSync(join(cwd, path));
   const read = (path) => readFileSync(join(cwd, path), "utf8");
+  const rename = (from, to) => renameSync(join(cwd, from), join(cwd, to));
   const remove = (path) => rmSync(join(cwd, path));
   const link = (from, to) => linkSync(join(cwd, from), join(cwd, to));
   const symlink = (from, to) => symlinkSync(from, join(cwd, to), "file");
@@ -72,7 +74,7 @@ function fixture(t, source, locales = {}, lockSource) {
   const requests = () => exists("requests.jsonl") ? read("requests.jsonl").trim().split("\n").map(JSON.parse) : [];
   const lock = () => parseLockYaml(read("translate.lock"));
   const locale = (code) => JSON.parse(read(`messages/${code}.json`));
-  return { run, write, json, read, remove, link, symlink, exists, requests, lock, locale };
+  return { run, write, json, read, rename, remove, link, symlink, exists, requests, lock, locale };
 }
 
 function passed(result) {
@@ -175,6 +177,78 @@ test("case aliases share the discovered catalog's history on case-insensitive fi
   passed(f.run(["--check"]));
 });
 
+test("case-only catalog renames clear superseded overrides across successive source edits", (t) => {
+  const f = fixture(t, { key: "Intermediate" }, { de: { key: "Alt" }, "pt-BR": { key: "Antigo" } }, { key: "Old" });
+  if (!f.exists("messages/pt-br.json")) return t.skip("case-sensitive filesystem");
+  const renameCatalog = (from, to) => {
+    f.rename(`messages/${from}.json`, "portuguese.json");
+    f.rename("portuguese.json", `messages/${to}.json`);
+  };
+
+  passed(f.run(["--locales=pt-BR"], { key: true, replies: [{ input: { key: "Intermediário" } }] }));
+  assert.deepEqual(f.lock().localeHashes, { "pt-BR": { key: hash("Intermediate") } });
+  renameCatalog("pt-BR", "pt-br");
+
+  f.json("messages/en.json", { key: "Latest" });
+  passed(f.run([], { key: true, replies: [{ input: { key: "Neueste" } }, { input: { key: "Mais recente" } }] }));
+  assert.equal(f.requests().length, 2);
+  assert.match(f.requests()[1].user, /\(pt-br\)/);
+  assert.deepEqual(f.locale("pt-br"), { key: "Mais recente" });
+  const latestLock = f.lock();
+
+  renameCatalog("pt-br", "pt-BR");
+  f.json("messages/en.json", { key: "Intermediate" });
+  const check = f.run(["--check", "--locales=pt-BR"]);
+  assert.equal(check.status, 1);
+  assert.match(check.stdout, /Locales needing updates: pt-BR\n/);
+  assert.equal(latestLock.hashes.key, hash("Latest"));
+  assert.equal(latestLock.localeHashes, undefined);
+  passed(f.run([], { key: true, replies: [{ input: { key: "Zwischenstand" } }, { input: { key: "Intermediário" } }] }));
+  assert.equal(f.requests().length, 2);
+  assert.deepEqual(f.locale("pt-BR"), { key: "Intermediário" });
+  passed(f.run(["--check"]));
+});
+
+test("a restored catalog carries prior history under its current filename casing", (t) => {
+  const f = fixture(t, { key: "Intermediate" }, { de: { key: "Alt" }, "pt-BR": { key: "Antigo" } }, { key: "Old" });
+  if (!f.exists("messages/pt-br.json")) return t.skip("case-sensitive filesystem");
+  passed(f.run(["--locales=pt-BR"], { key: true, replies: [{ input: { key: "Intermediário" } }] }));
+  f.rename("messages/pt-BR.json", "portuguese.json");
+  f.json("messages/en.json", { key: "Latest" });
+  passed(f.run([], { key: true, replies: [{ input: { key: "Neueste" } }] }));
+  assert.deepEqual(f.lock().localeHashes, { "pt-BR": { key: hash("Intermediate") } });
+
+  f.rename("portuguese.json", "messages/pt-br.json");
+  const check = f.run(["--check", "--locales=pt-br"]);
+  assert.equal(check.status, 1);
+  assert.match(check.stdout, /Locales needing updates: pt-br\n/);
+  passed(f.run(["--locales=de"]));
+  assert.deepEqual(f.lock().localeHashes, { "pt-br": { key: hash("Intermediate") } });
+  passed(f.run([], { key: true, replies: [{ input: { key: "Mais recente" } }] }));
+  assert.equal(f.requests().length, 1);
+  assert.deepEqual(f.locale("pt-br"), { key: "Mais recente" });
+  assert.equal(f.lock().localeHashes, undefined);
+});
+
+test("conflicting saved case aliases leave uncertain keys pending", (t) => {
+  const source = { key: "Latest", keep: "Same" };
+  const f = fixture(t, source, { de: source, "pt-BR": { key: "Stale", keep: "Igual" } }, source);
+  if (!f.exists("messages/pt-br.json")) return t.skip("case-sensitive filesystem");
+  const lock = f.lock();
+  lock.localeHashes = { "pt-BR": { key: hash("Latest") }, "pt-br": { key: hash("Intermediate") } };
+  f.write("translate.lock", dumpLockYaml(lock));
+
+  const check = f.run(["--check", "--locales=pt-BR"]);
+  assert.equal(check.status, 1);
+  assert.match(check.stdout, /Locales needing updates: pt-BR\n/);
+  passed(f.run(["--locales=de"]));
+  assert.deepEqual(f.lock().localeHashes, { "pt-BR": { key: null } });
+  passed(f.run([], { key: true, replies: [{ input: { key: "Mais recente" } }] }));
+  assert.deepEqual(f.requests().map(({ payload }) => payload), [{ key: "Latest" }]);
+  assert.deepEqual(f.locale("pt-BR"), { key: "Mais recente", keep: "Igual" });
+  assert.equal(f.lock().localeHashes, undefined);
+});
+
 test("namespace aliases keep an unselected catalog pending and translate its selected spelling", (t) => {
   const f = fixture(t, { title: "New" }, { "pt-BR": { title: "Antigo" }, es: {} }, { title: "Old" });
   if (!f.exists("messages/pt-br.json")) return t.skip("case-sensitive filesystem");
@@ -219,6 +293,26 @@ test("exact case-sensitive catalog names stay distinct and ambiguous spellings a
   passed(f.run(["--locales=pt-br"], { key: true, replies: [{ input: { title: "Título" } }] }));
   assert.deepEqual(f.requests().map(({ payload }) => payload), [{ title: "Title" }]);
   passed(f.run(["--check"]));
+});
+
+test("an absent case variant keeps its own history when a distinct catalog advances", (t) => {
+  const f = fixture(t, { key: "Intermediate" }, { "pt-BR": { key: "Antigo BR" } }, { key: "Old" });
+  if (f.exists("messages/pt-br.json")) return t.skip("case-insensitive filesystem");
+  f.json("messages/pt-br.json", { key: "Antigo" });
+  passed(f.run(["--locales=pt-BR"], { key: true, replies: [{ input: { key: "Intermediário" } }] }));
+  f.rename("messages/pt-BR.json", "portuguese.json");
+  f.json("messages/en.json", { key: "Latest" });
+  passed(f.run([], { key: true, replies: [{ input: { key: "Mais recente" } }] }));
+  assert.deepEqual(f.lock().localeHashes, { "pt-BR": { key: hash("Intermediate") } });
+
+  f.rename("portuguese.json", "messages/pt-BR.json");
+  const check = f.run(["--check"]);
+  assert.equal(check.status, 1);
+  assert.match(check.stdout, /Locales needing updates: pt-BR\n/);
+  passed(f.run([], { key: true, replies: [{ input: { key: "Mais recente BR" } }] }));
+  assert.equal(f.requests().length, 1);
+  assert.deepEqual(f.locale("pt-BR"), { key: "Mais recente BR" });
+  assert.deepEqual(f.locale("pt-br"), { key: "Mais recente" });
 });
 
 test("source aliases are excluded from discovery and rejected when selected", (t) => {
@@ -415,6 +509,45 @@ test("a failed locale stays pending while successful work is recorded for the re
   assert.match(f.requests()[0].user, /German \(de\)/);
   assert.equal(f.lock().localeHashes, undefined);
   passed(f.run(["--check"]));
+});
+
+test("a fatal provider error leaves queued locales unstarted and saves the in-flight successes", (t) => {
+  const locales = ["de", "es", "fr", "it", "ja", "ko", "nl", "pl", "pt", "sv", "tr"];
+  const catalogs = Object.fromEntries(locales.map((locale) => [locale, { key: `Old ${locale}` }]));
+  const f = fixture(t, { key: "New" }, catalogs, { key: "Old" });
+  const requestedLocales = () => f.requests().map(({ user }) => user.match(/\(([^()]+)\)\./)[1]);
+  // Defer successes to the next event-loop turn so the first error is observed
+  // before any successful job can free a slot.
+  const replies = [{ status: 500 }, ...locales.slice(1).map(() => ({ echo: true, defer: true }))];
+  const failed = f.run([], { key: true, replies });
+  assert.equal(failed.status, 1);
+  assert.match(failed.stderr, /Anthropic API 500: simulated provider failure/);
+  const completed = locales.slice(1, 8);
+  const pending = [locales[0], ...locales.slice(8)];
+  assert.deepEqual(requestedLocales(), locales.slice(0, 8));
+  for (const locale of completed) assert.deepEqual(f.locale(locale), { key: "New" });
+  for (const locale of pending) assert.deepEqual(f.locale(locale), { key: `Old ${locale}` });
+  assert.equal(f.lock().hashes.key, hash("Old"));
+  assert.deepEqual(f.lock().localeHashes, Object.fromEntries(completed.map((locale) => [locale, { key: hash("New") }])));
+
+  const check = f.run(["--check"]);
+  assert.equal(check.status, 1);
+  assert.match(check.stdout, /Locales needing updates: de, pt, sv, tr\n/);
+  passed(f.run([], { key: true, replies: pending.map(() => ({ echo: true })) }));
+  assert.deepEqual(requestedLocales(), pending);
+  assert.equal(f.lock().hashes.key, hash("New"));
+  assert.equal(f.lock().localeHashes, undefined);
+  passed(f.run(["--check"]));
+});
+
+test("a later in-flight failure does not replace the first provider error", (t) => {
+  const f = fixture(t, { key: "New" }, { de: { key: "Alt" }, es: { key: "Viejo" } }, { key: "Old" });
+  const before = f.read("translate.lock");
+  const failed = f.run([], { key: true, replies: [{ status: 503, defer: true }, { status: 500 }] });
+  assert.equal(failed.status, 1);
+  assert.match(failed.stderr, /Anthropic API 500: simulated provider failure/);
+  assert.equal(f.requests().length, 2);
+  assert.equal(f.read("translate.lock"), before);
 });
 
 test("check catches deleted keys, missing translations and orphans; pruning uses zero API calls", (t) => {
