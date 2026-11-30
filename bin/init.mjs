@@ -68,8 +68,16 @@ const CONFIG_NAME = "translate.config.json";
 function checkoutPath(root, full) {
   const path = relative(root, full);
   if (path === ".." || path.startsWith(`..${sep}`) || isAbsolute(path)) return null;
-  if (path === ".git" || path.startsWith(`.git${sep}`)) return null;
-  return path.split(sep).join("/");
+  const segments = path.split(sep);
+  if (segments.some((segment) => {
+    const name = segment.toLowerCase();
+    if (process.platform === "win32") {
+      // Win32 ignores trailing dots and spaces and can expose a DOS short name.
+      return /^(?:\.git|git~1)[. ]*$/.test(name);
+    }
+    return name === ".git";
+  })) return null;
+  return segments.join("/");
 }
 
 function workflowFor(root, appDir, catalogs) {

@@ -320,6 +320,41 @@ test("nested init leaves catalogs outside the checkout for manual setup", (t) =>
   assert.equal(existsSync(join(app, "messages")), false);
 });
 
+test("nested init leaves mixed-case Git metadata paths for manual setup", (t) => {
+  const root = fixture(t);
+  const app = join(root, "apps", "web");
+  mkdirSync(app, { recursive: true });
+  git(root, "init");
+  writeFileSync(join(app, "translate.config.json"), JSON.stringify({
+    source: "../../.GIT/en.json", messagesDir: "../../.GIT",
+  }));
+
+  const result = runInit(app, "--locales=de");
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /Configured catalog paths require manual setup/);
+  assert.match(result.stdout, /configure the workflow manually/);
+  assert.equal(existsSync(join(root, ".GIT", "en.json")), false);
+  assert.equal(existsSync(join(root, ".GIT", "de.json")), false);
+  assert.equal(existsSync(join(root, ".github")), false);
+});
+
+test("nested init leaves a default messages directory linked to Git metadata for manual setup", (t) => {
+  const root = fixture(t);
+  const app = join(root, "apps", "web");
+  mkdirSync(app, { recursive: true });
+  git(root, "init");
+  const metadata = join(root, ".git");
+  const entries = readdirSync(metadata).sort();
+  symlinkSync(metadata, join(app, "messages"), "junction");
+
+  const result = runInit(app, "--locales=de");
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /Configured catalog paths require manual setup/);
+  assert.match(result.stdout, /configure the workflow manually/);
+  assert.deepEqual(readdirSync(metadata).sort(), entries);
+  assert.equal(existsSync(join(root, ".github")), false);
+});
+
 test("nested init leaves workflow setup manual for expression-like paths", (t) => {
   const root = fixture(t);
   git(root, "init");
