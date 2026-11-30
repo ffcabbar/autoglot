@@ -108,13 +108,38 @@ export async function run(argv = []) {
   const opts = parseInitArgs(argv);
   const defaultLocale = "en";
   const nonInteractive = opts.locales !== null;
-  if (nonInteractive && opts.locales.some((locale) => !LOCALE_CODE.test(locale) || locale === defaultLocale)) {
-    process.stderr.write("autoglot init: expected target locale codes other than en, e.g. --locales=de,pt-BR.\n");
+  const cwd = process.cwd();
+  const root = findRepoRoot(cwd) || cwd;
+  const appDir = checkoutPath(root, cwd);
+  if (appDir === null) {
+    err("Run init from a working tree directory.");
+    process.exitCode = 1;
+    closePrompts();
+    return;
+  }
+  const configPath = join(cwd, CONFIG_NAME);
+  const defaultSource = join(cwd, "messages/en.json");
+  const defaultMessagesDir = join(cwd, "messages");
+  let resolved;
+  const existingConfig = existsSync(configPath);
+  let rawConfig = {};
+  try {
+    resolved = resolvePaths({ config: configPath }, cwd);
+    if (existingConfig) rawConfig = JSON.parse(readFileSync(configPath, "utf8"));
+  } catch (error) {
+    err(error.message);
+    process.exitCode = 1;
+    closePrompts();
+    return;
+  }
+  const { source, messagesDir, lockFile } = resolved;
+  const sourceLocale = basename(source, ".json");
+  if (nonInteractive && opts.locales.some((locale) => !LOCALE_CODE.test(locale) || locale === sourceLocale)) {
+    process.stderr.write(`autoglot init: expected target locale codes other than ${sourceLocale}, e.g. --locales=de,pt-BR.\n`);
     process.exitCode = 1;
     return;
   }
 
-  const cwd = process.cwd();
   step("autoglot init");
   info(`cwd: ${c.dim}${cwd}${c.reset}`);
 
@@ -145,7 +170,10 @@ export async function run(argv = []) {
   step("Locales");
   let targetLocales = opts.locales;
   if (!nonInteractive) {
-    const localeChoices = LOCALE_CATALOG.map((l) => ({
+    const localeCatalog = sourceLocale === defaultLocale
+      ? LOCALE_CATALOG
+      : [{ code: "en", label: "English (en)" }, ...LOCALE_CATALOG];
+    const localeChoices = localeCatalog.filter((l) => l.code !== sourceLocale).map((l) => ({
       label: l.label,
       value: l.code,
       default: ["es", "de", "tr"].includes(l.code),
@@ -168,32 +196,6 @@ export async function run(argv = []) {
     }
   }
 
-  const root = findRepoRoot(cwd) || cwd;
-  const appDir = checkoutPath(root, cwd);
-  if (appDir === null) {
-    err("Run init from a working tree directory.");
-    process.exitCode = 1;
-    closePrompts();
-    return;
-  }
-  const configPath = join(cwd, CONFIG_NAME);
-  const defaultSource = join(cwd, "messages/en.json");
-  const defaultMessagesDir = join(cwd, "messages");
-  let resolved = { source: defaultSource, messagesDir: defaultMessagesDir };
-  let rawConfig = {};
-  if (appDir && existsSync(configPath)) {
-    try {
-      // The workflow invokes the CLI from the checkout root.
-      resolved = resolvePaths({ config: configPath }, root);
-      rawConfig = JSON.parse(readFileSync(configPath, "utf8"));
-    } catch (error) {
-      err(error.message);
-      process.exitCode = 1;
-      closePrompts();
-      return;
-    }
-  }
-  const { source, messagesDir, lockFile } = resolved;
   const customCatalogs = source !== defaultSource || messagesDir !== defaultMessagesDir;
   const sourcePath = checkoutPath(root, source);
   const targetDir = checkoutPath(root, messagesDir);
@@ -204,11 +206,10 @@ export async function run(argv = []) {
   const symlinkedCatalogs = customCatalogs && localCatalogs &&
     catalogPaths.some((path) => path && symlinkInPath(root, path));
   const scaffoldCatalogs = localCatalogs && !symlinkedCatalogs;
-  const lockPath = lockFile ? checkoutPath(root, lockFile) : "";
+  const lockPath = checkoutPath(root, lockFile);
   const localLock = lockPath !== null && !(rawConfig.lockFile && isAbsolute(rawConfig.lockFile)) &&
     !(lockPath && symlinkInPath(root, lockPath));
 
-  const sourceLocale = basename(source, ".json");
   if (targetLocales.includes(sourceLocale)) {
     warn(`Skipping ${sourceLocale} because it is the configured source locale.`);
     targetLocales = targetLocales.filter((locale) => locale !== sourceLocale);
@@ -264,9 +265,16 @@ export async function run(argv = []) {
     content: common.translateConfig(),
   });
 
+  const missingPaths = appDir && existingConfig && scaffoldCatalogs && localLock
+    ? Object.entries({ source, messagesDir, lockFile })
+      .filter(([key]) => !rawConfig[key])
+    : [];
   let workflow;
-  if (scaffoldCatalogs && localLock && ![...catalogPaths, appConfig].some((path) => path.includes("${{"))) {
-    workflow = workflowFor(root, appDir, { sourcePath, targetDir });
+  if (missingPaths.length) {
+    const fields = missingPaths.map(([key, value]) => `${JSON.stringify(key)}: ${JSON.stringify(checkoutPath(cwd, value))}`).join(", ");
+    warn(`Add the missing app-relative paths to ${CONFIG_NAME} and rerun init to generate the workflow: ${fields}`);
+  } else if (scaffoldCatalogs && localLock && ![...catalogPaths, appConfig].some((path) => path.includes("${{"))) {
+    workflow = workflowFor(root, appDir, { sourcePath, targetDir, customCatalogs });
     filesToWrite.push(workflow);
   } else {
     warn("Autoglot could not generate scoped checkout paths. Review the configured paths and configure the workflow manually.");

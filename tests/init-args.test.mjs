@@ -211,26 +211,30 @@ test("nested init watches the configured source and target catalogs", (t) => {
   const targets = join(root, "packages", "copy");
   mkdirSync(join(app, "locales"), { recursive: true });
   mkdirSync(targets, { recursive: true });
-  const config = JSON.stringify({ source: "locales/en-US.json", messagesDir: "../../packages/copy" });
+  const config = JSON.stringify({ source: "locales/es.json", messagesDir: "../../packages/copy", lockFile: "translate.lock" });
   writeFileSync(join(app, "translate.config.json"), config);
-  writeFileSync(join(app, "locales", "en-US.json"), '{"welcome":"Hello"}\n');
+  writeFileSync(join(app, "locales", "es.json"), '{"welcome":"Hello"}\n');
   writeFileSync(join(targets, "de.json"), '{"welcome":"Hallo"}\n');
 
-  const result = runInit(app, "--locales=de,fr");
+  const sourceAsTarget = runInit(app, "--locales=es");
+  assert.equal(sourceAsTarget.status, 1);
+  assert.match(sourceAsTarget.stderr, /expected target locale codes other than es/);
+
+  const result = runInit(app, "--locales=de,en");
   assert.equal(result.status, 0, result.stderr);
   const workflowDir = join(root, ".github", "workflows");
   const [workflowName] = readdirSync(workflowDir);
   const workflow = readFileSync(join(workflowDir, workflowName), "utf8");
   assert.deepEqual(workflowFilters(workflow), [
     "packages/copy/*.json",
-    "apps/web/locales/en-US.json",
+    "apps/web/locales/es.json",
     "apps/web/translate.config.json",
   ]);
   assert.equal(readFileSync(join(app, "translate.config.json"), "utf8"), config);
   assert.equal(existsSync(join(app, "messages")), false);
 
   assert.equal(readFileSync(join(targets, "de.json"), "utf8"), '{"welcome":"Hallo"}\n');
-  assert.equal(readFileSync(join(targets, "fr.json"), "utf8"), "{}\n");
+  assert.equal(readFileSync(join(targets, "en.json"), "utf8"), "{}\n");
 
   const configInput = JSON.parse(workflow.match(/^ {10}config: (.+)$/m)[1]);
   const preview = spawnSync(process.execPath, [CLI, "--dry-run", `--config=${configInput}`], {
@@ -238,7 +242,61 @@ test("nested init watches the configured source and target catalogs", (t) => {
   });
   assert.ifError(preview.error);
   assert.equal(preview.status, 0, preview.stderr);
-  assert.match(preview.stdout, /fr\s+→ 1 keys/);
+  assert.match(preview.stdout, /en\s+→ 1 keys/);
+});
+
+test("nested init scaffolds app-local defaults for a partial config and waits for explicit paths before writing CI", (t) => {
+  const root = fixture(t);
+  git(root, "init");
+  const app = join(root, "apps", "web");
+  mkdirSync(app, { recursive: true });
+  const config = { glossary: ["MyApp"], lockFile: "state/catalog.lock" };
+  const configFile = join(app, "translate.config.json");
+  const originalConfig = JSON.stringify(config);
+  writeFileSync(configFile, originalConfig);
+
+  const first = runInit(app, "--locales=de");
+  assert.equal(first.status, 0, first.stderr);
+  assert.match(first.stdout, /"source": "messages\/en\.json", "messagesDir": "messages"/);
+  assert.doesNotMatch(first.stdout, /"lockFile":/);
+  assert.equal(readFileSync(configFile, "utf8"), originalConfig);
+  assert.deepEqual(readdirSync(join(app, "messages")).sort(), ["de.json", "en.json"]);
+  assert.equal(existsSync(join(root, "messages")), false);
+  assert.equal(existsSync(join(root, ".github")), false);
+
+  const local = spawnSync(process.execPath, [CLI, "--dry-run"], {
+    cwd: app, encoding: "utf8", timeout: 5000,
+  });
+  assert.ifError(local.error);
+  assert.equal(local.status, 0, local.stderr);
+  assert.match(local.stdout, /de\s+→ 3 keys/);
+
+  writeFileSync(configFile, JSON.stringify({
+    ...config, source: "messages/en.json", messagesDir: "messages",
+  }));
+  const second = runInit(app, "--locales=de");
+  assert.equal(second.status, 0, second.stderr);
+  const workflowDir = join(root, ".github", "workflows");
+  const [workflowName] = readdirSync(workflowDir);
+  const workflow = readFileSync(join(workflowDir, workflowName), "utf8");
+  const configInput = JSON.parse(workflow.match(/^ {10}config: (.+)$/m)[1]);
+
+  const preview = spawnSync(process.execPath, [CLI, "--dry-run", `--config=${configInput}`], {
+    cwd: root, encoding: "utf8", timeout: 5000,
+  });
+  assert.ifError(preview.error);
+  assert.equal(preview.status, 0, preview.stderr);
+  assert.equal(preview.stdout, local.stdout);
+
+  mkdirSync(join(app, "state"));
+  writeFileSync(join(app, config.lockFile), "");
+  writeFileSync(join(root, "translate.lock"), "");
+  const stage = spawnSync(process.execPath, [ACTION_CLI, "stage"], {
+    cwd: root, encoding: "utf8", timeout: 5000, env: { ...process.env, AUTOGLOT_CONFIG: configInput },
+  });
+  assert.ifError(stage.error);
+  assert.equal(stage.status, 0, stage.stderr);
+  assert.equal(git(root, "diff", "--cached", "--name-only"), "apps/web/messages/de.json\napps/web/state/catalog.lock");
 });
 
 test("nested init leaves catalogs outside the checkout for manual setup", (t) => {

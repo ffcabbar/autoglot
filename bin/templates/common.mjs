@@ -6,12 +6,12 @@
  */
 export function workflow(opts = {}) {
   const { messagesDir = "messages", appDir = "", workflowName = "translate",
-    sourcePath = `${appDir}/${messagesDir}/en.json`, targetDir = `${appDir}/${messagesDir}` } = opts;
+    customCatalogs = false, sourcePath = `${appDir}/${messagesDir}/en.json`, targetDir = `${appDir}/${messagesDir}` } = opts;
   const config = appDir ? `${appDir}/translate.config.json` : "translate.config.json";
   // Escape GitHub's glob operators in the literal part of each path filter.
   const pattern = (path) => path.replace(/[\\*?+![\]]/g, "\\$&");
   const targetPrefix = targetDir ? `${targetDir}/` : "";
-  const paths = appDir
+  const paths = appDir || customCatalogs
     ? [
       `${pattern(targetPrefix)}*.json`,
       ...(sourcePath.startsWith(targetPrefix) && /^[^/]+\.json$/.test(sourcePath.slice(targetPrefix.length))
