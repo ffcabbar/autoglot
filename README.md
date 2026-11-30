@@ -87,7 +87,11 @@ npx autoglot --help              # full flag list
 
 ### Monorepo
 
-Keep `translate.config.json` next to each app’s catalog. Translation, `add`, and `doctor` look for the config in the current directory and its parents. To select an app from the repository root, pass `--config=apps/mobile/translate.config.json`. Paths inside the config are relative to the config file. Keep GitHub workflows in the repository root’s `.github/workflows/` directory.
+Run `autoglot init` in each app directory within your Git checkout. For example, run `npx autoglot init --locales=de` from `apps/web`.
+
+Init keeps the catalogs and `translate.config.json` in the app directory and creates an app-specific `translate-<id>.yml` in the repository root’s `.github/workflows/` directory. That workflow passes the app’s config to the Action and runs when the app’s config or a locale JSON file changes. Each app gets its own workflow, and init skips existing files. If you already have a workflow for this app, keep only the one you want to run. If an earlier init put a workflow in the app’s own `.github/workflows/` directory, review the new root workflow before removing the old copy.
+
+Translation, `add`, and `doctor` look for the config in the current directory and its parents. To select an app from the repository root, pass `--config=apps/web/translate.config.json`. Paths inside the config are relative to the config file. See the [monorepo example](https://github.com/ffcabbar/autoglot/tree/main/examples/monorepo) for an offline dry run.
 
 ## Quickstart — GitHub Action (manual setup)
 

@@ -20,6 +20,27 @@ describe("common templates", () => {
     assert.match(w, /paths:\s+- i18n\/en\.json/);
   });
 
+  test("nested workflow quotes config paths and escapes glob metacharacters", () => {
+    const appDir = "apps/web: Bob's [beta]+";
+    const w = common.workflow({ appDir, workflowName: "translate-example" });
+    const filters = [...w.matchAll(/^      - ("[^\n]+")$/gm)].map(([, value]) => JSON.parse(value));
+    assert.deepEqual(filters, [
+      "apps/web: Bob's \\[beta\\]\\+/messages/*.json",
+      "apps/web: Bob's \\[beta\\]\\+/translate.config.json",
+    ]);
+    assert.equal(JSON.parse(w.match(/^ {10}config: (.+)$/m)[1]), `${appDir}/translate.config.json`);
+  });
+
+  test("nested workflow treats expression-like directory names as literal input", () => {
+    const appDir = "apps/${{ github.actor }}'s web";
+    const w = common.workflow({ appDir, workflowName: "translate-example" });
+    assert.doesNotMatch(w, /\$\{\{ github\.actor/);
+    assert.match(w, /"apps\/\*\/messages\/\*\.json"/);
+    const input = JSON.parse(w.match(/^ {10}config: (.+)$/m)[1]);
+    const encoded = input.match(/^\$\{\{ fromJSON\('(.*)'\) \}\}$/)[1];
+    assert.equal(JSON.parse(encoded.replaceAll("''", "'")), `${appDir}/translate.config.json`);
+  });
+
   test("translateConfig is valid JSON with sensible defaults", () => {
     const cfg = JSON.parse(common.translateConfig());
     assert.equal(cfg.source, "messages/en.json");

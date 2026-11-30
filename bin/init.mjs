@@ -9,8 +9,10 @@
 //
 // Skips existing files.
 
-import { readFileSync, writeFileSync, existsSync, mkdirSync, readdirSync } from "node:fs";
-import { join, dirname, resolve } from "node:path";
+import { readFileSync, writeFileSync, existsSync, mkdirSync, lstatSync } from "node:fs";
+import { join, dirname, relative, sep } from "node:path";
+import { createHash } from "node:crypto";
+import { findRepoRoot } from "./config.mjs";
 import { spawnSync } from "node:child_process";
 import { ask, select, multiselect, confirm, info, ok, warn, err, step, c, closePrompts } from "./prompts.mjs";
 import { detect, LOCALE_CATALOG } from "./detect.mjs";
@@ -59,6 +61,32 @@ export function parseInitArgs(argv) {
     }
   }
   return opts;
+}
+
+function workflowFor(cwd) {
+  const root = findRepoRoot(cwd) || cwd;
+  const appDir = relative(root, cwd).split(sep).join("/");
+  const workflowName = appDir
+    ? `translate-${createHash("sha256").update(appDir).digest("hex").slice(0, 12)}`
+    : "translate";
+  const path = `.github/workflows/${workflowName}.yml`;
+  return {
+    baseDir: root,
+    path,
+    content: common.workflow({ appDir, workflowName }),
+  };
+}
+
+// Check parents before mkdir so repository-controlled symlinks cannot redirect writes.
+function scaffoldExists(baseDir, path) {
+  let full = baseDir;
+  for (const segment of path.split("/")) {
+    full = join(full, segment);
+    const entry = lstatSync(full, { throwIfNoEntry: false });
+    if (!entry) return false;
+    if (entry.isSymbolicLink()) throw new Error(`refusing to follow symbolic link: ${full}`);
+  }
+  return true;
 }
 
 export async function run(argv = []) {
@@ -156,25 +184,19 @@ export async function run(argv = []) {
   filesToWrite.push({
     path: "messages/en.json",
     content: common.exampleEnJson(),
-    skipIfExists: true,
   });
   for (const loc of targetLocales) {
     filesToWrite.push({
       path: `messages/${loc}.json`,
       content: common.emptyLocale(),
-      skipIfExists: true,
-    });
+      });
   }
   filesToWrite.push({
     path: "translate.config.json",
     content: common.translateConfig({ source: "messages/en.json", messagesDir: "messages" }),
-    skipIfExists: true,
   });
-  filesToWrite.push({
-    path: ".github/workflows/translate.yml",
-    content: common.workflow({ messagesDir: "messages" }),
-    skipIfExists: true,
-  });
+  const workflow = workflowFor(cwd);
+  filesToWrite.push(workflow);
 
   // Framework-specific files
   let followupNotes = [];
@@ -183,17 +205,24 @@ export async function run(argv = []) {
     const hasExistingApp = present.has("src/app") || present.has("app");
     const ctx = { defaultLocale, locales: [defaultLocale, ...targetLocales], hasExistingApp };
     for (const f of tpl.files(ctx)) {
-      filesToWrite.push({ path: f.path, content: f.content, skipIfExists: true });
+      filesToWrite.push({ path: f.path, content: f.content });
     }
     followupNotes = tpl.followupNotes(ctx);
   }
 
   // Show plan
   for (const f of filesToWrite) {
-    const full = join(cwd, f.path);
-    const exists = existsSync(full);
-    const status = exists ? `${c.yellow}EXISTS (will skip)${c.reset}` : `${c.green}CREATE${c.reset}`;
-    process.stdout.write(`  ${status}  ${f.path}\n`);
+    const baseDir = f.baseDir || cwd;
+    try {
+      const exists = scaffoldExists(baseDir, f.path);
+      const status = exists ? `${c.yellow}EXISTS (will skip)${c.reset}` : `${c.green}CREATE${c.reset}`;
+      process.stdout.write(`  ${status}  ${relative(cwd, join(baseDir, f.path))}\n`);
+    } catch (error) {
+      err(error.message);
+      process.exitCode = 1;
+      closePrompts();
+      return;
+    }
   }
 
   if (!nonInteractive && !(await confirm("\nProceed?", true))) {
@@ -207,8 +236,9 @@ export async function run(argv = []) {
   let written = 0;
   let skipped = 0;
   for (const f of filesToWrite) {
-    const full = join(cwd, f.path);
-    if (existsSync(full)) {
+    const baseDir = f.baseDir || cwd;
+    const full = join(baseDir, f.path);
+    if (scaffoldExists(baseDir, f.path)) {
       skipped++;
       continue;
     }
@@ -220,7 +250,7 @@ export async function run(argv = []) {
       skipped++;
       continue;
     }
-    ok(f.path);
+    ok(relative(cwd, full));
     written++;
   }
 
@@ -271,7 +301,9 @@ export async function run(argv = []) {
   numbered.push(
     `Add ${c.bold}ANTHROPIC_API_KEY${c.reset} to your repo secrets:\n      ${c.dim}gh secret set ANTHROPIC_API_KEY${c.reset}`,
     `Edit ${c.bold}messages/en.json${c.reset} with real strings.`,
-    `Push to a branch — autoglot will translate and commit \`messages/<locale>.json\` files.`,
+    workflow.baseDir === cwd
+      ? `Push to a branch — autoglot will translate and commit \`messages/<locale>.json\` files.`
+      : `Review ${relative(cwd, join(workflow.baseDir, workflow.path))}, then push to a branch.`,
   );
   for (const note of followupNotes) numbered.push(note);
   numbered.forEach((note, i) => {
