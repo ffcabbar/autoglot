@@ -9,8 +9,10 @@
 //
 // Skips existing files.
 
-import { readFileSync, writeFileSync, existsSync, mkdirSync, readdirSync } from "node:fs";
-import { join, dirname, resolve } from "node:path";
+import { readFileSync, writeFileSync, existsSync, mkdirSync, lstatSync, realpathSync } from "node:fs";
+import { basename, join, dirname, relative, sep, isAbsolute } from "node:path";
+import { createHash } from "node:crypto";
+import { findRepoRoot, resolvePaths } from "./config.mjs";
 import { spawnSync } from "node:child_process";
 import { ask, select, multiselect, confirm, info, ok, warn, err, step, c, closePrompts } from "./prompts.mjs";
 import { detect, LOCALE_CATALOG } from "./detect.mjs";
@@ -61,17 +63,92 @@ export function parseInitArgs(argv) {
   return opts;
 }
 
+const CONFIG_NAME = "translate.config.json";
+
+function checkoutPath(root, full) {
+  const path = relative(root, full);
+  if (path === ".." || path.startsWith(`..${sep}`) || isAbsolute(path)) return null;
+  const segments = path.split(sep);
+  if (segments.some((segment) => {
+    const name = segment.toLowerCase();
+    if (process.platform === "win32") {
+      // Win32 ignores trailing dots and spaces and can expose a DOS short name.
+      return /^(?:\.git|git~1)[. ]*$/.test(name);
+    }
+    return name === ".git";
+  })) return null;
+  return segments.join("/");
+}
+
+function workflowFor(root, appDir, catalogs) {
+  const workflowName = appDir
+    ? `translate-${createHash("sha256").update(appDir).digest("hex").slice(0, 12)}`
+    : "translate";
+  return {
+    baseDir: root,
+    path: `.github/workflows/${workflowName}.yml`,
+    content: common.workflow({ appDir, workflowName, ...catalogs }),
+    protectParents: Boolean(appDir),
+  };
+}
+
+function symlinkInPath(baseDir, path) {
+  let full = baseDir;
+  for (const segment of path.split("/")) {
+    full = join(full, segment);
+    const entry = lstatSync(full, { throwIfNoEntry: false });
+    if (!entry) return null;
+    if (entry.isSymbolicLink()) return full;
+  }
+  return null;
+}
+
+function scaffoldExists(file, cwd) {
+  const baseDir = file.baseDir || cwd;
+  if (file.protectParents) {
+    const symlink = symlinkInPath(baseDir, dirname(file.path).split(sep).join("/"));
+    if (symlink) throw new Error(`refusing to follow symbolic link: ${symlink}`);
+  }
+  // Preserve the entry itself, including a symbolic link with a missing target.
+  return lstatSync(join(baseDir, file.path), { throwIfNoEntry: false }) !== undefined;
+}
+
 export async function run(argv = []) {
   const opts = parseInitArgs(argv);
   const defaultLocale = "en";
   const nonInteractive = opts.locales !== null;
-  if (nonInteractive && opts.locales.some((locale) => !LOCALE_CODE.test(locale) || locale === defaultLocale)) {
-    process.stderr.write("autoglot init: expected target locale codes other than en, e.g. --locales=de,pt-BR.\n");
+  const cwd = process.cwd();
+  const root = findRepoRoot(cwd) || cwd;
+  const appDir = checkoutPath(root, cwd);
+  if (appDir === null) {
+    err("Run init from a working tree directory.");
+    process.exitCode = 1;
+    closePrompts();
+    return;
+  }
+  const configPath = join(cwd, CONFIG_NAME);
+  const defaultSource = join(cwd, "messages/en.json");
+  const defaultMessagesDir = join(cwd, "messages");
+  let resolved;
+  const existingConfig = existsSync(configPath);
+  let rawConfig = {};
+  try {
+    resolved = resolvePaths({ config: configPath }, cwd);
+    if (existingConfig) rawConfig = JSON.parse(readFileSync(configPath, "utf8"));
+  } catch (error) {
+    err(error.message);
+    process.exitCode = 1;
+    closePrompts();
+    return;
+  }
+  const { source, messagesDir, lockFile } = resolved;
+  const sourceLocale = basename(source, ".json");
+  if (nonInteractive && opts.locales.some((locale) => !LOCALE_CODE.test(locale) || locale === sourceLocale)) {
+    process.stderr.write(`autoglot init: expected target locale codes other than ${sourceLocale}, e.g. --locales=de,pt-BR.\n`);
     process.exitCode = 1;
     return;
   }
 
-  const cwd = process.cwd();
   step("autoglot init");
   info(`cwd: ${c.dim}${cwd}${c.reset}`);
 
@@ -102,7 +179,10 @@ export async function run(argv = []) {
   step("Locales");
   let targetLocales = opts.locales;
   if (!nonInteractive) {
-    const localeChoices = LOCALE_CATALOG.map((l) => ({
+    const localeCatalog = sourceLocale === defaultLocale
+      ? LOCALE_CATALOG
+      : [{ code: "en", label: "English (en)" }, ...LOCALE_CATALOG];
+    const localeChoices = localeCatalog.filter((l) => l.code !== sourceLocale).map((l) => ({
       label: l.label,
       value: l.code,
       default: ["es", "de", "tr"].includes(l.code),
@@ -125,7 +205,35 @@ export async function run(argv = []) {
     }
   }
 
-  ok(`Source: ${defaultLocale} → Targets: ${targetLocales.join(", ")}`);
+  const customCatalogs = source !== defaultSource || messagesDir !== defaultMessagesDir;
+  const sourcePath = checkoutPath(root, source);
+  const targetDir = checkoutPath(root, messagesDir);
+  const appConfig = checkoutPath(root, configPath);
+  const catalogPaths = [sourcePath, targetDir];
+  const localCatalogs = !catalogPaths.includes(null) &&
+    ![rawConfig.source, rawConfig.messagesDir].some((path) => path && isAbsolute(path));
+  const symlinkedCatalogs = (customCatalogs || appDir) && localCatalogs &&
+    catalogPaths.some((path) => path && symlinkInPath(root, path));
+  const externalDefaultMessagesDir = appDir && !customCatalogs && existsSync(defaultMessagesDir) &&
+    checkoutPath(realpathSync(root), realpathSync(defaultMessagesDir)) === null;
+  const scaffoldCatalogs = localCatalogs && !(customCatalogs && symlinkedCatalogs) &&
+    !externalDefaultMessagesDir;
+  const lockPath = checkoutPath(root, lockFile);
+  const localLock = lockPath !== null && !(rawConfig.lockFile && isAbsolute(rawConfig.lockFile)) &&
+    !(lockPath && symlinkInPath(root, lockPath));
+
+  if (targetLocales.includes(sourceLocale)) {
+    warn(`Skipping ${sourceLocale} because it is the configured source locale.`);
+    targetLocales = targetLocales.filter((locale) => locale !== sourceLocale);
+  }
+  if (!targetLocales.length) {
+    err("Need at least one target locale different from the source.");
+    process.exitCode = 1;
+    closePrompts();
+    return;
+  }
+
+  ok(`Source: ${customCatalogs ? relative(cwd, source) : defaultLocale} → Targets: ${targetLocales.join(", ")}`);
 
   // Note: we deliberately do NOT run `npm install` here. Auto-install of a
   // runtime i18n library is fragile (peer-dep mismatches across React 18/19,
@@ -135,7 +243,7 @@ export async function run(argv = []) {
   // Use the template's full runtimePackages list (e.g. RN needs both i18next
   // AND react-i18next, not just one) instead of the single fw.runtime label.
   let runtimeInstallHint = null;
-  if (fw.runtime) {
+  if (fw.runtime && !customCatalogs) {
     const templateForHint = TEMPLATES[fw.key];
     const pkgs = templateForHint?.runtimePackages || [fw.runtime];
     const installed = hasPkg
@@ -152,48 +260,66 @@ export async function run(argv = []) {
   step("Plan");
   const filesToWrite = [];
 
-  // Common files
-  filesToWrite.push({
-    path: "messages/en.json",
-    content: common.exampleEnJson(),
-    skipIfExists: true,
-  });
-  for (const loc of targetLocales) {
-    filesToWrite.push({
-      path: `messages/${loc}.json`,
-      content: common.emptyLocale(),
-      skipIfExists: true,
-    });
+  if (scaffoldCatalogs) {
+    filesToWrite.push({ baseDir: root, path: sourcePath, content: common.exampleEnJson() });
+    for (const loc of targetLocales) {
+      filesToWrite.push({
+        baseDir: root,
+        path: checkoutPath(root, join(messagesDir, `${loc}.json`)),
+        content: common.emptyLocale(),
+      });
+    }
+  } else {
+    warn("Configured catalog paths require manual setup. Add any missing locale files in the configured messages directory.");
   }
   filesToWrite.push({
-    path: "translate.config.json",
-    content: common.translateConfig({ source: "messages/en.json", messagesDir: "messages" }),
-    skipIfExists: true,
-  });
-  filesToWrite.push({
-    path: ".github/workflows/translate.yml",
-    content: common.workflow({ messagesDir: "messages" }),
-    skipIfExists: true,
+    path: CONFIG_NAME,
+    content: common.translateConfig(),
   });
 
-  // Framework-specific files
+  const symlinkedWorkflowPaths = appDir && (symlinkedCatalogs || symlinkInPath(root, appConfig));
+  const workflowPathsSupported = scaffoldCatalogs && localLock && !symlinkedWorkflowPaths &&
+    ![...catalogPaths, appConfig].some((path) => path.includes("${{"));
+  const missingPaths = appDir && existingConfig && workflowPathsSupported
+    ? Object.entries({ source, messagesDir, lockFile })
+      .filter(([key]) => !rawConfig[key])
+    : [];
+  let workflow;
+  if (missingPaths.length) {
+    const fields = missingPaths.map(([key, value]) => `${JSON.stringify(key)}: ${JSON.stringify(checkoutPath(cwd, value))}`).join(", ");
+    warn(`Add the missing app-relative paths to ${CONFIG_NAME} and rerun init to generate the workflow: ${fields}`);
+  } else if (workflowPathsSupported) {
+    workflow = workflowFor(root, appDir, { sourcePath, targetDir, customCatalogs });
+    filesToWrite.push(workflow);
+  } else {
+    warn("Autoglot could not generate scoped checkout paths. Review the configured paths and configure the workflow manually.");
+  }
+
+  // Framework templates import the default catalog paths.
   let followupNotes = [];
   const tpl = TEMPLATES[fw.key];
-  if (tpl) {
+  if (tpl && !customCatalogs) {
     const hasExistingApp = present.has("src/app") || present.has("app");
     const ctx = { defaultLocale, locales: [defaultLocale, ...targetLocales], hasExistingApp };
     for (const f of tpl.files(ctx)) {
-      filesToWrite.push({ path: f.path, content: f.content, skipIfExists: true });
+      filesToWrite.push({ path: f.path, content: f.content });
     }
     followupNotes = tpl.followupNotes(ctx);
   }
 
   // Show plan
   for (const f of filesToWrite) {
-    const full = join(cwd, f.path);
-    const exists = existsSync(full);
-    const status = exists ? `${c.yellow}EXISTS (will skip)${c.reset}` : `${c.green}CREATE${c.reset}`;
-    process.stdout.write(`  ${status}  ${f.path}\n`);
+    const baseDir = f.baseDir || cwd;
+    try {
+      const exists = scaffoldExists(f, cwd);
+      const status = exists ? `${c.yellow}EXISTS (will skip)${c.reset}` : `${c.green}CREATE${c.reset}`;
+      process.stdout.write(`  ${status}  ${relative(cwd, join(baseDir, f.path))}\n`);
+    } catch (error) {
+      err(error.message);
+      process.exitCode = 1;
+      closePrompts();
+      return;
+    }
   }
 
   if (!nonInteractive && !(await confirm("\nProceed?", true))) {
@@ -207,8 +333,9 @@ export async function run(argv = []) {
   let written = 0;
   let skipped = 0;
   for (const f of filesToWrite) {
-    const full = join(cwd, f.path);
-    if (existsSync(full)) {
+    const baseDir = f.baseDir || cwd;
+    const full = join(baseDir, f.path);
+    if (scaffoldExists(f, cwd)) {
       skipped++;
       continue;
     }
@@ -220,7 +347,7 @@ export async function run(argv = []) {
       skipped++;
       continue;
     }
-    ok(f.path);
+    ok(relative(cwd, full));
     written++;
   }
 
@@ -270,9 +397,13 @@ export async function run(argv = []) {
   }
   numbered.push(
     `Add ${c.bold}ANTHROPIC_API_KEY${c.reset} to your repo secrets:\n      ${c.dim}gh secret set ANTHROPIC_API_KEY${c.reset}`,
-    `Edit ${c.bold}messages/en.json${c.reset} with real strings.`,
-    `Push to a branch — autoglot will translate and commit \`messages/<locale>.json\` files.`,
   );
+  if (scaffoldCatalogs) numbered.push(`Edit ${c.bold}${relative(cwd, source)}${c.reset} with real strings.`);
+  if (workflow) {
+    numbered.push(appDir
+      ? `Review ${relative(cwd, join(root, workflow.path))}, then push to a branch.`
+      : "Push to a branch — autoglot will translate and commit `messages/<locale>.json` files.");
+  }
   for (const note of followupNotes) numbered.push(note);
   numbered.forEach((note, i) => {
     process.stdout.write(`  ${c.dim}${i + 1}.${c.reset} ${note}\n`);

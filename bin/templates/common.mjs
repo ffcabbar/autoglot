@@ -3,20 +3,32 @@
 
 /**
  * Generate the GitHub Actions workflow.
- * @param {{ messagesDir?: string }} [opts]
  */
 export function workflow(opts = {}) {
-  const messagesDir = opts.messagesDir || "messages";
-  return `name: translate
+  const { messagesDir = "messages", appDir = "", workflowName = "translate",
+    customCatalogs = false, sourcePath = `${appDir}/${messagesDir}/en.json`, targetDir = `${appDir}/${messagesDir}` } = opts;
+  const config = appDir ? `${appDir}/translate.config.json` : "translate.config.json";
+  // Escape GitHub's glob operators in the literal part of each path filter.
+  const pattern = (path) => path.replace(/[\\*?+![\]]/g, "\\$&");
+  const targetPrefix = targetDir ? `${targetDir}/` : "";
+  const paths = appDir || customCatalogs
+    ? [
+      `${pattern(targetPrefix)}*.json`,
+      ...(sourcePath.startsWith(targetPrefix) && /^[^/]+\.json$/.test(sourcePath.slice(targetPrefix.length))
+        ? [] : [pattern(sourcePath)]),
+      pattern(config),
+    ].map((path) => JSON.stringify(path))
+    : [`${messagesDir}/en.json`, config];
+  const configInput = /^\s/.test(config) ? `./${config}` : config;
+  return `name: ${workflowName}
 on:
   push:
     branches: ["**"]
     paths:
-      - ${messagesDir}/en.json
-      - translate.config.json
+${paths.map((path) => `      - ${path}`).join("\n")}
 
 concurrency:
-  group: translate-\${{ github.ref }}
+  group: ${workflowName}-\${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -30,7 +42,7 @@ jobs:
       - uses: ffcabbar/autoglot@v1
         with:
           anthropic-api-key: \${{ secrets.ANTHROPIC_API_KEY }}
-`;
+${appDir ? `          config: ${JSON.stringify(configInput)}\n` : ""}`;
 }
 
 /**

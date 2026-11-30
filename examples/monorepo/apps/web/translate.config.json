@@ -1,0 +1,7 @@
+{
+  "source": "messages/en.json",
+  "messagesDir": "messages",
+  "lockFile": "translate.lock",
+  "model": "claude-haiku-4-5",
+  "glossary": []
+}

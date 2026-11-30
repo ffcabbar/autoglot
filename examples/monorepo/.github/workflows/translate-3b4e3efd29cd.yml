@@ -1,0 +1,24 @@
+name: translate-3b4e3efd29cd
+on:
+  push:
+    branches: ["**"]
+    paths:
+      - "apps/web/messages/*.json"
+      - "apps/web/translate.config.json"
+
+concurrency:
+  group: translate-3b4e3efd29cd-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  translate:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ffcabbar/autoglot@v1
+        with:
+          anthropic-api-key: ${{ secrets.ANTHROPIC_API_KEY }}
+          config: "apps/web/translate.config.json"

@@ -1,0 +1,9 @@
+{
+  "common": {
+    "appName": "MyApp"
+  },
+  "home": {
+    "title": "Welcome",
+    "cta": "Get started"
+  }
+}
