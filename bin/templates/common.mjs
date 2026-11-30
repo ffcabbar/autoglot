@@ -3,24 +3,23 @@
 
 /**
  * Generate the GitHub Actions workflow.
- * @param {{ messagesDir?: string, appDir?: string, workflowName?: string }} [opts]
  */
 export function workflow(opts = {}) {
-  const { messagesDir = "messages", appDir = "", workflowName = "translate" } = opts;
+  const { messagesDir = "messages", appDir = "", workflowName = "translate",
+    sourcePath = `${appDir}/${messagesDir}/en.json`, targetDir = `${appDir}/${messagesDir}` } = opts;
   const config = appDir ? `${appDir}/translate.config.json` : "translate.config.json";
   // Escape GitHub's glob operators in the literal part of each path filter.
   const pattern = (path) => path.replace(/[\\*?+![\]]/g, "\\$&");
-  // Fall back to a directory glob for expression-like names so GitHub sees a
-  // literal filter, and decode the config input only after expression parsing.
-  const appPattern = appDir.split("/").map((part) =>
-    part.includes("${{") ? "*" : pattern(part)).join("/");
+  const targetPrefix = targetDir ? `${targetDir}/` : "";
   const paths = appDir
-    ? [`${appPattern}/${pattern(messagesDir)}/*.json`, `${appPattern}/translate.config.json`].map((path) => JSON.stringify(path))
+    ? [
+      `${pattern(targetPrefix)}*.json`,
+      ...(sourcePath.startsWith(targetPrefix) && /^[^/]+\.json$/.test(sourcePath.slice(targetPrefix.length))
+        ? [] : [pattern(sourcePath)]),
+      pattern(config),
+    ].map((path) => JSON.stringify(path))
     : [`${messagesDir}/en.json`, config];
-  const configPath = /^\s/.test(config) ? `./${config}` : config;
-  const configInput = configPath.includes("${{")
-    ? `\${{ fromJSON('${JSON.stringify(configPath).replaceAll("$", "\\u0024").replaceAll("'", "''")}') }}`
-    : configPath;
+  const configInput = /^\s/.test(config) ? `./${config}` : config;
   return `name: ${workflowName}
 on:
   push:

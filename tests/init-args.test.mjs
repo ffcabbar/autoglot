@@ -199,3 +199,91 @@ test("nested init refuses a symlinked workflow directory before writing scaffold
   assert.deepEqual(readdirSync(outside), []);
   assert.deepEqual(readdirSync(app), []);
 });
+
+function workflowFilters(workflow) {
+  return [...workflow.matchAll(/^      - ("[^\n]+")$/gm)].map(([, value]) => JSON.parse(value));
+}
+
+test("nested init watches the configured source and target catalogs", (t) => {
+  const root = fixture(t);
+  git(root, "init");
+  const app = join(root, "apps", "web");
+  const targets = join(root, "packages", "copy");
+  mkdirSync(join(app, "locales"), { recursive: true });
+  mkdirSync(targets, { recursive: true });
+  const config = JSON.stringify({ source: "locales/en-US.json", messagesDir: "../../packages/copy" });
+  writeFileSync(join(app, "translate.config.json"), config);
+  writeFileSync(join(app, "locales", "en-US.json"), '{"welcome":"Hello"}\n');
+  writeFileSync(join(targets, "de.json"), '{"welcome":"Hallo"}\n');
+
+  const result = runInit(app, "--locales=de,fr");
+  assert.equal(result.status, 0, result.stderr);
+  const workflowDir = join(root, ".github", "workflows");
+  const [workflowName] = readdirSync(workflowDir);
+  const workflow = readFileSync(join(workflowDir, workflowName), "utf8");
+  assert.deepEqual(workflowFilters(workflow), [
+    "packages/copy/*.json",
+    "apps/web/locales/en-US.json",
+    "apps/web/translate.config.json",
+  ]);
+  assert.equal(readFileSync(join(app, "translate.config.json"), "utf8"), config);
+  assert.equal(existsSync(join(app, "messages")), false);
+
+  assert.equal(readFileSync(join(targets, "de.json"), "utf8"), '{"welcome":"Hallo"}\n');
+  assert.equal(readFileSync(join(targets, "fr.json"), "utf8"), "{}\n");
+
+  const configInput = JSON.parse(workflow.match(/^ {10}config: (.+)$/m)[1]);
+  const preview = spawnSync(process.execPath, [CLI, "--dry-run", `--config=${configInput}`], {
+    cwd: root, encoding: "utf8", timeout: 5000,
+  });
+  assert.ifError(preview.error);
+  assert.equal(preview.status, 0, preview.stderr);
+  assert.match(preview.stdout, /fr\s+→ 1 keys/);
+});
+
+test("nested init leaves catalogs outside the checkout for manual setup", (t) => {
+  const parent = fixture(t);
+  const root = join(parent, "repo");
+  const app = join(root, "apps", "web");
+  const outside = join(parent, "outside");
+  mkdirSync(app, { recursive: true });
+  mkdirSync(outside);
+  git(root, "init");
+  writeFileSync(join(app, "translate.config.json"), JSON.stringify({
+    source: "../../../outside/en.json", messagesDir: "../../../outside",
+  }));
+
+  const result = runInit(app, "--locales=de");
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /configure the workflow manually/);
+  assert.deepEqual(readdirSync(outside), []);
+  assert.equal(existsSync(join(root, ".github")), false);
+  assert.equal(existsSync(join(app, "messages")), false);
+});
+
+test("nested init leaves workflow setup manual for expression-like paths", (t) => {
+  const root = fixture(t);
+  git(root, "init");
+  const app = join(root, "apps", '${{ github.actor }}');
+  mkdirSync(app, { recursive: true });
+
+  const result = runInit(app, "--locales=de");
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /configure the workflow manually/);
+  assert.equal(existsSync(join(root, ".github")), false);
+  assert.equal(readFileSync(join(app, "messages", "de.json"), "utf8"), "{}\n");
+});
+
+test("nested init scaffolds app catalogs through a symlinked messages directory", (t) => {
+  const root = fixture(t);
+  git(root, "init");
+  const app = join(root, "apps", "web");
+  const shared = join(root, "shared");
+  mkdirSync(app, { recursive: true });
+  mkdirSync(shared);
+  symlinkSync(shared, join(app, "messages"), "junction");
+
+  const result = runInit(app, "--locales=de");
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(readdirSync(shared).sort(), ["de.json", "en.json"]);
+});
