@@ -9,7 +9,7 @@
 //
 // Skips existing files.
 
-import { readFileSync, writeFileSync, existsSync, mkdirSync, lstatSync } from "node:fs";
+import { readFileSync, writeFileSync, existsSync, mkdirSync, lstatSync, realpathSync } from "node:fs";
 import { basename, join, dirname, relative, sep, isAbsolute } from "node:path";
 import { createHash } from "node:crypto";
 import { findRepoRoot, resolvePaths } from "./config.mjs";
@@ -206,7 +206,10 @@ export async function run(argv = []) {
     ![rawConfig.source, rawConfig.messagesDir].some((path) => path && isAbsolute(path));
   const symlinkedCatalogs = (customCatalogs || appDir) && localCatalogs &&
     catalogPaths.some((path) => path && symlinkInPath(root, path));
-  const scaffoldCatalogs = localCatalogs && !(customCatalogs && symlinkedCatalogs);
+  const externalDefaultMessagesDir = appDir && !customCatalogs && existsSync(defaultMessagesDir) &&
+    checkoutPath(realpathSync(root), realpathSync(defaultMessagesDir)) === null;
+  const scaffoldCatalogs = localCatalogs && !(customCatalogs && symlinkedCatalogs) &&
+    !externalDefaultMessagesDir;
   const lockPath = checkoutPath(root, lockFile);
   const localLock = lockPath !== null && !(rawConfig.lockFile && isAbsolute(rawConfig.lockFile)) &&
     !(lockPath && symlinkInPath(root, lockPath));

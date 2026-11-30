@@ -349,6 +349,24 @@ test("nested init scaffolds app catalogs through a symlinked messages directory"
   assert.equal(existsSync(join(root, ".github")), false);
 });
 
+test("nested init leaves a default messages directory linked outside the checkout for manual setup", (t) => {
+  const parent = fixture(t);
+  const root = join(parent, "repo");
+  const app = join(root, "apps", "web");
+  const outside = join(parent, "outside");
+  mkdirSync(app, { recursive: true });
+  mkdirSync(outside);
+  git(root, "init");
+  symlinkSync(outside, join(app, "messages"), "junction");
+
+  const result = runInit(app, "--locales=de");
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /Configured catalog paths require manual setup/);
+  assert.match(result.stdout, /configure the workflow manually/);
+  assert.deepEqual(readdirSync(outside), []);
+  assert.equal(existsSync(join(root, ".github")), false);
+});
+
 test("nested init preserves a linked source and leaves workflow setup manual", (t) => {
   const root = fixture(t);
   git(root, "init");
