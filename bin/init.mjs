@@ -101,7 +101,8 @@ function scaffoldExists(file, cwd) {
     const symlink = symlinkInPath(baseDir, dirname(file.path).split(sep).join("/"));
     if (symlink) throw new Error(`refusing to follow symbolic link: ${symlink}`);
   }
-  return existsSync(join(baseDir, file.path));
+  // Preserve the entry itself, including a symbolic link with a missing target.
+  return lstatSync(join(baseDir, file.path), { throwIfNoEntry: false }) !== undefined;
 }
 
 export async function run(argv = []) {

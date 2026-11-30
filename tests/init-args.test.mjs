@@ -5,6 +5,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlink
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { stripVTControlCharacters } from "node:util";
 import { parseInitArgs } from "../bin/init.mjs";
 
 const ACTION_CLI = fileURLToPath(new URL("../.github/scripts/action-cli.mjs", import.meta.url));
@@ -388,6 +389,7 @@ for (const dangling of [false, true]) {
     assert.equal(readlinkSync(configPath), target);
     if (dangling) assert.equal(existsSync(target), false);
     else assert.equal(readFileSync(target, "utf8"), contents);
+    assert.match(stripVTControlCharacters(result.stdout), /EXISTS \(will skip\)  translate\.config\.json/);
     assert.equal(readFileSync(join(app, "messages", "de.json"), "utf8"), "{}\n");
   });
 }
