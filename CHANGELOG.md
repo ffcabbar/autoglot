@@ -5,7 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## Unreleased (0.4.1)
+## [0.4.2] - 2026-11-30
+
+### Fixed
+
+- When `autoglot init` runs inside a monorepo app, create its GitHub Actions workflow at the repository root with paths targeting that app's configuration and catalogs. Preserve existing workflows on reruns. ([#29](https://github.com/ffcabbar/autoglot/pull/29))
+
+## [0.4.1] - 2026-11-29
 
 ### Fixed
 
@@ -152,3 +158,6 @@ Bug-fix release driven by real-world testing on a monorepo (Expo app inside `app
 - Multi-OS / multi-Node CI matrix (`.github/workflows/ci.yml`).
 - Community files: `CONTRIBUTING.md`, `SECURITY.md`, `CODE_OF_CONDUCT.md`, issue templates, PR template, dependabot config.
 - Placeholder SVG assets (`hero.svg`, `logo.svg`, `how-it-works.svg`, `pr-comment.svg`) so the README renders before real images are produced.
+
+[0.4.2]: https://www.npmjs.com/package/autoglot/v/0.4.2
+[0.4.1]: https://github.com/ffcabbar/autoglot/releases/tag/v0.4.1
