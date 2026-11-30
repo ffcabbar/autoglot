@@ -203,9 +203,9 @@ export async function run(argv = []) {
   const catalogPaths = [sourcePath, targetDir];
   const localCatalogs = !catalogPaths.includes(null) &&
     ![rawConfig.source, rawConfig.messagesDir].some((path) => path && isAbsolute(path));
-  const symlinkedCatalogs = customCatalogs && localCatalogs &&
+  const symlinkedCatalogs = (customCatalogs || appDir) && localCatalogs &&
     catalogPaths.some((path) => path && symlinkInPath(root, path));
-  const scaffoldCatalogs = localCatalogs && !symlinkedCatalogs;
+  const scaffoldCatalogs = localCatalogs && !(customCatalogs && symlinkedCatalogs);
   const lockPath = checkoutPath(root, lockFile);
   const localLock = lockPath !== null && !(rawConfig.lockFile && isAbsolute(rawConfig.lockFile)) &&
     !(lockPath && symlinkInPath(root, lockPath));
@@ -265,7 +265,10 @@ export async function run(argv = []) {
     content: common.translateConfig(),
   });
 
-  const missingPaths = appDir && existingConfig && scaffoldCatalogs && localLock
+  const symlinkedWorkflowPaths = appDir && (symlinkedCatalogs || symlinkInPath(root, appConfig));
+  const workflowPathsSupported = scaffoldCatalogs && localLock && !symlinkedWorkflowPaths &&
+    ![...catalogPaths, appConfig].some((path) => path.includes("${{"));
+  const missingPaths = appDir && existingConfig && workflowPathsSupported
     ? Object.entries({ source, messagesDir, lockFile })
       .filter(([key]) => !rawConfig[key])
     : [];
@@ -273,7 +276,7 @@ export async function run(argv = []) {
   if (missingPaths.length) {
     const fields = missingPaths.map(([key, value]) => `${JSON.stringify(key)}: ${JSON.stringify(checkoutPath(cwd, value))}`).join(", ");
     warn(`Add the missing app-relative paths to ${CONFIG_NAME} and rerun init to generate the workflow: ${fields}`);
-  } else if (scaffoldCatalogs && localLock && ![...catalogPaths, appConfig].some((path) => path.includes("${{"))) {
+  } else if (workflowPathsSupported) {
     workflow = workflowFor(root, appDir, { sourcePath, targetDir, customCatalogs });
     filesToWrite.push(workflow);
   } else {

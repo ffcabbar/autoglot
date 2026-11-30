@@ -1,7 +1,7 @@
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -344,4 +344,50 @@ test("nested init scaffolds app catalogs through a symlinked messages directory"
   const result = runInit(app, "--locales=de");
   assert.equal(result.status, 0, result.stderr);
   assert.deepEqual(readdirSync(shared).sort(), ["de.json", "en.json"]);
+  assert.match(result.stdout, /configure the workflow manually/);
+  assert.equal(existsSync(join(root, ".github")), false);
 });
+
+test("nested init preserves a linked source and leaves workflow setup manual", (t) => {
+  const root = fixture(t);
+  git(root, "init");
+  const app = join(root, "apps", "web");
+  const messages = join(app, "messages");
+  mkdirSync(messages, { recursive: true });
+  writeFileSync(join(root, "shared-en.json"), '{"hello":"Hello"}');
+  symlinkSync("../../../shared-en.json", join(messages, "en.json"), "file");
+
+  const result = runInit(app, "--locales=de");
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /configure the workflow manually/);
+  assert.equal(existsSync(join(root, ".github")), false);
+  assert.equal(readFileSync(join(messages, "en.json"), "utf8"), '{"hello":"Hello"}');
+  assert.equal(readFileSync(join(messages, "de.json"), "utf8"), "{}\n");
+});
+
+for (const dangling of [false, true]) {
+  test(`nested init leaves workflow setup manual for a ${dangling ? "dangling" : "valid"} config symlink`, (t) => {
+    const parent = fixture(t);
+    const root = join(parent, "repo");
+    const app = join(root, "apps", "web");
+    mkdirSync(app, { recursive: true });
+    git(root, "init");
+
+    const target = join(parent, "outside.config.json");
+    const contents = JSON.stringify({
+      source: "messages/en.json", messagesDir: "messages", lockFile: "translate.lock",
+    });
+    if (!dangling) writeFileSync(target, contents);
+    const configPath = join(app, "translate.config.json");
+    symlinkSync(target, configPath, "file");
+
+    const result = runInit(app, "--locales=de");
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, /configure the workflow manually/);
+    assert.equal(existsSync(join(root, ".github")), false);
+    assert.equal(readlinkSync(configPath), target);
+    if (dangling) assert.equal(existsSync(target), false);
+    else assert.equal(readFileSync(target, "utf8"), contents);
+    assert.equal(readFileSync(join(app, "messages", "de.json"), "utf8"), "{}\n");
+  });
+}
