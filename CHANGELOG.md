@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.3] - 2026-12-01
+
+### Fixed
+
+- Document how to initialize the standalone CLI quickstart before previewing translations without a GitHub account or API key, and how to run the existing basic example. ([#31](https://github.com/ffcabbar/autoglot/pull/31))
+
 ## [0.4.2] - 2026-11-30
 
 ### Fixed
@@ -159,5 +165,6 @@ Bug-fix release driven by real-world testing on a monorepo (Expo app inside `app
 - Community files: `CONTRIBUTING.md`, `SECURITY.md`, `CODE_OF_CONDUCT.md`, issue templates, PR template, dependabot config.
 - Placeholder SVG assets (`hero.svg`, `logo.svg`, `how-it-works.svg`, `pr-comment.svg`) so the README renders before real images are produced.
 
+[0.4.3]: https://www.npmjs.com/package/autoglot/v/0.4.3
 [0.4.2]: https://www.npmjs.com/package/autoglot/v/0.4.2
 [0.4.1]: https://github.com/ffcabbar/autoglot/releases/tag/v0.4.1
