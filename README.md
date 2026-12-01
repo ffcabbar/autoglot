@@ -28,24 +28,47 @@ autoglot translates JSON message catalogs with Claude. Edit your source locale, 
 
 ## Quickstart
 
-Run this in your app directory and choose your target locales.
+### Quickstart — CLI (no GitHub)
+
+With Node.js 20 or newer, create an empty directory and preview German translations. The preview needs no Git repository, GitHub account, or API key.
 
 ```bash
-npx autoglot init
-```
-
-Review the generated files, install the suggested i18n library, and add `ANTHROPIC_API_KEY` to your GitHub repository secrets. Edit `messages/en.json` and push your branch. For a local preview of the translation plan, run `npx autoglot --dry-run`.
-
-### Non-interactive setup
-
-Autoglot 0.4.0 adds unattended setup. From your app directory, pass a comma-separated list of target locales.
-
-```bash
-npx --yes autoglot@0.4.2 init --locales=de,pt-BR
+mkdir autoglot-demo
+cd autoglot-demo
+npx --yes autoglot@0.4.2 init --locales=de
 npx --yes autoglot@0.4.2 --dry-run
 ```
 
-Setup creates the missing files and skips paths that already exist. The dry run lists the keys to translate for `de` and `pt-BR` without an API key. Add `--install` to opt into installing the runtime libraries. If that install fails, unattended setup exits with an error after printing the retry command.
+`init` creates the English and German JSON catalogs and `translate.config.json`. It also generates a GitHub workflow file that you can ignore for local use. The dry run exits with status `0` and includes these lines for the fresh starter catalog.
+
+```text
+[translate] de     → 3 keys (dry-run)
+[translate] Tokens:   0 in / 0 out
+```
+
+To check whether translations are up to date, run this separately.
+
+```bash
+npx --yes autoglot@0.4.2 --check
+```
+
+On this fresh catalog, the check prints `Locales needing updates: de` and exits with status `1` because the German translations are pending. Both commands leave the catalogs and lock file untouched.
+
+#### Generate translations
+
+When you're ready to translate, edit `messages/en.json`, set `ANTHROPIC_API_KEY` in your environment, and run the CLI without a preview flag. This sends requests to Anthropic and can incur API charges.
+
+```bash
+npx --yes autoglot@0.4.2
+```
+
+For a dry run with existing catalogs, see the [basic example](https://github.com/ffcabbar/autoglot/tree/main/examples/basic).
+
+### Set up an existing app
+
+Run `npx autoglot init` in your app directory and choose your target locales. To set them without prompts, use `npx --yes autoglot@0.4.2 init --locales=de,pt-BR`. Setup creates missing files and skips existing paths. Add `--install` to install the suggested runtime libraries. If that install fails, unattended setup exits with an error after printing the retry command.
+
+For GitHub automation, add `ANTHROPIC_API_KEY` to your repository secrets before pushing changes to the source catalog.
 
 ### Supported frameworks
 
@@ -153,16 +176,6 @@ jobs:
 ```
 
 The action detects pull_request events automatically and pushes translations to the PR's source branch. If you forget the `ref:` line, autoglot prints an error explaining how to fix it instead of silently doing the wrong thing.
-
-## Quickstart — CLI (no GitHub)
-
-```bash
-npm install -D autoglot
-npx autoglot --dry-run
-npx autoglot       # Set ANTHROPIC_API_KEY in your environment first
-```
-
-Works in any CI (GitLab, CircleCI, Jenkins) or on your laptop.
 
 ## vs. the alternatives
 
@@ -342,7 +355,7 @@ Issues, PRs, and bug reports welcome. The codebase is intentionally tiny:
 git clone https://github.com/ffcabbar/autoglot
 cd autoglot
 npm test                                    # offline
-cd examples/basic && node ../../bin/translate.mjs --dry-run
+cd examples/basic && node ../../bin/cli.mjs --dry-run
 ```
 
 ## Sponsor
