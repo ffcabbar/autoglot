@@ -181,16 +181,19 @@ The action detects pull_request events automatically and pushes translations to 
 
 | | **autoglot** | Languine | Lokalise / Crowdin / Phrase | i18n-ai-translate |
 |---|:---:|:---:|:---:|:---:|
-| License | **MIT** | AGPL-3.0 | Proprietary | MIT |
-| SaaS account required | **No** | No (CLI) | **Yes** | No |
-| Hosted dashboard | None | Optional | Required | None |
-| GitHub Action | **Yes (built-in)** | Yes | Plugin | No |
+| License | **MIT** | MIT | Proprietary | MIT |
+| Accounts needed | Model provider | Vercel (hosting, database, AI Gateway) | Vendor account | Model provider (none with local Ollama) |
+| Server to deploy | **None** | Your own Vercel app + Postgres | n/a (vendor-hosted) | None |
+| Dashboard | None | On your deployment | Vendor-hosted (required) | None |
+| GitHub Action | **Yes (built-in)** | Yes (calls your deployment) | Plugin | No |
 | Bot commits the diff back | **Yes** | Yes | Manual | No |
-| Cost per ~1k-key PR | **<$0.01** | <$0.01 | $5–$50 | <$0.01 |
-| Dependencies | **0** | many | n/a (SaaS) | several |
+| Cost | Model usage at provider rates | Model usage via Vercel AI Gateway, plus hosting | $5–$50 per ~1k-key PR | Model usage at provider rates |
+| Dependencies | **0** | 30 (CLI) | n/a (SaaS) | several |
 | Multi-provider | v0.2 | Yes | n/a | Yes |
 | Formats | JSON | 15+ | 15+ | JSON |
 | Self-hosted | **Yes** | Yes | No | Yes |
+
+[Languine](https://github.com/languine-ai/languine) v4 is MIT-licensed and self-hosted: you deploy its web app to your own Vercel account with a Postgres database, then point its CLI and Action at that deployment. It reads many more file formats than autoglot. autoglot has no deployment, database, or login: one `npx` command and your own provider key.
 
 ## Configuration
 
@@ -266,7 +269,9 @@ npx autoglot --import-languine=languine.lock
 npx autoglot --dry-run
 ```
 
-Keep your existing locale files and review the dry-run output before replacing the Languine workflow. Missing translations and strings that changed since the imported hashes will appear in the plan.
+`languine.lock` sits next to `languine.json`. The importer reads the entry for your source JSON catalog and ignores entries for other files.
+
+Keep your existing locale files and review the dry-run output before replacing the Languine workflow: it lists what will be translated. Any key the importer could not match to your source catalog appears as new and is re-translated, and array values are re-translated once after import because the two tools hash them differently.
 
 ## How it works
 
@@ -347,7 +352,7 @@ See the [roadmap](ROADMAP.md) for upcoming work and the [open issues](https://gi
 
 Issues, PRs, and bug reports welcome. The codebase is intentionally tiny:
 
-- `bin/translate.mjs` (≈ 500 lines) — the entire engine
+- `bin/translate.mjs` (≈ 650 lines) — the translation engine
 - `bin/helpers.mjs` — pure helpers
 - `tests/helpers.test.mjs` — `node:test` suite, runs offline
 
@@ -360,7 +365,7 @@ cd examples/basic && node ../../bin/cli.mjs --dry-run
 
 ## Sponsor
 
-If `autoglot` saves you the cost of a Languine subscription, consider [sponsoring on GitHub](https://github.com/sponsors/ffcabbar). The whole project is one person's evenings.
+If `autoglot` saves you the cost of a translation SaaS subscription, consider [sponsoring on GitHub](https://github.com/sponsors/ffcabbar). The whole project is one person's evenings.
 
 ## License
 

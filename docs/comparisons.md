@@ -6,36 +6,41 @@ Plain-English comparison so people choosing between tools can pick fast. Pasteab
 
 ## autoglot vs Languine
 
-**Short version:** Same idea, different license and footprint. autoglot is MIT and ~500 lines; Languine is AGPL-3.0 with a separate commercial license and supports more file formats.
+**Short version:** Both are MIT-licensed and neither is a hosted translation service you sign up for. [Languine](https://github.com/languine-ai/languine) v4 is a web app you deploy to your own Vercel account, plus a CLI and Action that talk to it; it reads many file formats. autoglot is a zero-dependency CLI that calls your model provider directly; it reads JSON.
 
 | | **autoglot** | **Languine** |
 |---|---|---|
-| License | MIT | AGPL-3.0 + commercial |
-| Source size | ~500 LoC, single file | thousands of LoC, multi-package |
-| npm dependencies | 0 | many |
-| File formats | JSON only | 15+ (JSON, YAML, .strings, Android XML, MD, ...) |
-| Lock file | YAML md5 fingerprints | similar |
-| Provider | Anthropic (v0.2: + OpenAI/Gemini) | OpenAI / Anthropic / DeepSeek / others |
-| GitHub Action | yes | yes |
-| Bot commits + PR comment | yes | yes |
-| Hosted dashboard | none | optional |
+| License | MIT | MIT |
+| What you run | `npx autoglot` and nothing else | A Next.js app on your own Vercel account with a Postgres database, plus the CLI |
+| Setup | Set `ANTHROPIC_API_KEY`, run the CLI | Deploy the app, turn on Deployment Protection, `languine login --url <your deployment>`, `languine init` |
+| Credentials | Your provider API key | A `LANGUINE_API_KEY` you choose at deploy time; model calls go through Vercel AI Gateway |
+| Source size | ~3,000 lines across 19 `.mjs` files in `bin/` | Monorepo: web app, CLI, Action, SDK |
+| npm dependencies | 0 | 30 in the CLI package |
+| File formats | JSON only | 17 parsers (JSON, YAML, PO, XLIFF, Xcode strings, Android XML, ARB, Markdown/MDX, ...) |
+| Lock file | YAML, md5 per source key | YAML, md5 per source key, grouped by file |
+| Provider | Anthropic (v0.2: + OpenAI/Gemini) | One configurable model through Vercel AI Gateway (default `openai/gpt-4.1`) |
+| GitHub Action | yes, runs the CLI in the job | yes, sends strings to your deployment |
+| Bot commits + PR comment | yes | commits to the branch or opens a pull request |
+| Dashboard | none | yes, on your deployment |
 | Migration path | `npx autoglot --import-languine` | n/a |
-| Best for | JS/TS apps, MIT-only stacks, evenings-only maintainers | teams that need many file formats and don't mind AGPL/commercial licensing |
+| Best for | JS/TS apps with JSON catalogs that want no server to run | teams that need many file formats or a dashboard, and are fine running a Vercel deployment |
 
-**Pick autoglot if:** you're a Next.js / React / Vue / SvelteKit shop, you ship JSON locale files, and AGPL-or-pay friction matters to you.
+**Pick autoglot if:** you ship JSON locale files and want nothing to deploy: no server, no database, no login. One `npx` command and your own provider key.
 
-**Pick Languine if:** you have iOS/Android native apps, .strings/Android XML files, or your team wants a more polished CLI with more options.
+**Pick Languine if:** you have iOS/Android native apps, `.strings`, Android XML, PO, or Markdown content to translate, you want a dashboard, or you already run your stack on Vercel.
+
+**Versions:** this describes Languine v4, which the project publishes under the `selfhosted` npm dist-tag. Its README says `npx languine@latest` still resolves to the 3.x CLI for the earlier hosted service. Checked against the Languine repository on 2026-12-03.
 
 ---
 
 ## autoglot vs Lokalise / Crowdin / Phrase / Transifex
 
-**Short version:** SaaS i18n platforms charge per key, per seat, or both, and require a hosted account. autoglot is one Node script in your CI, no account, no SaaS markup.
+**Short version:** SaaS i18n platforms charge per key, per seat, or both, and require a hosted account. autoglot is a zero-dependency CLI in your CI, no vendor account, no SaaS markup.
 
 | | **autoglot** | Lokalise / Crowdin / Phrase / Transifex |
 |---|---|---|
 | Pricing model | $0 + Anthropic API at cost | Per-key, per-seat, per-feature; $50–$1500/mo typical |
-| Account required | no | yes |
+| Translation-vendor account required | no | yes |
 | Hosted dashboard | none | required |
 | Source code visible | yes (MIT) | no (proprietary) |
 | Translation memory | lock file in your repo | hosted database |
@@ -100,7 +105,7 @@ autoglot vs Languine — open-source i18n translation bot comparison
 
 **Meta description:**
 ```
-autoglot is a MIT-licensed, single-file alternative to Languine. JSON, GitHub Action, Anthropic, $0/month + API at cost. 5-minute setup.
+autoglot is a zero-dependency alternative to Languine with nothing to deploy. JSON, GitHub Action, Anthropic, your own API key. 5-minute setup.
 ```
 
 Repeat this pattern for each comparison page (`vs-lokalise`, `vs-crowdin`, etc.) at Stage 3. These pages rank for buying-intent queries.
