@@ -7,9 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Translate with OpenAI, Google Gemini, xAI, DeepSeek, OpenRouter, Groq, Mistral, Together AI, a local Ollama server, or any OpenAI-compatible endpoint. Select one with `--provider=<name>`, `"provider"` in `translate.config.json`, or the Action's `provider` input, and set `--model` to one of that provider's model ids. Anthropic remains the default, and existing projects need no changes.
+- `--base-url` and `"baseUrl"` point a provider at another endpoint. `openai-compatible` requires one.
+- Each provider reads its own key variable (`OPENAI_API_KEY`, `GEMINI_API_KEY` or `GOOGLE_API_KEY`, `XAI_API_KEY`, `DEEPSEEK_API_KEY`, and so on). `AUTOGLOT_API_KEY` works for every provider and wins over the provider's variable. Keys are read from the environment only; a config file that contains `apiKey` is refused.
+- Action inputs `api-key`, `provider`, and `base-url`. `anthropic-api-key` keeps working and is no longer marked required, so workflows for other providers can omit it. A missing key still stops the run with an error that names the variable.
+- `"pricing": { "input": <usd>, "output": <usd> }` in the config, in USD per 1M tokens, enables cost reporting for any model.
+- `--chunk-size` / `"chunkSize"` and `--max-output-tokens` / `"maxOutputTokens"` control request size. `"temperature"` in the config sets or removes the sampling temperature.
+- `autoglot init --provider=<name>` writes the provider to the config and the matching secret to the workflow. `autoglot doctor` checks the selected provider's secret and key variable.
+
 ### Changed
 
 - Update the Languine comparison in the README and `docs/comparisons.md`: Languine is now MIT-licensed and self-hosted on your own Vercel deployment with Postgres. Correct the stale source-size figures for autoglot, and describe autoglot as an open-source alternative in the package and Action descriptions.
+- Any model id is accepted. A model without a known price used to stop the run with `Unknown model`; it now runs and reports its cost as `n/a`.
+- A reply that is cut off at the output token limit fails immediately with an error that says to lower `chunkSize` or raise `maxOutputTokens`. It used to be retried once and then reported as an omitted translation.
 
 ### Fixed
 

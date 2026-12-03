@@ -575,6 +575,21 @@ test("help lists the providers, their key variables and the new flags", (t) => {
   }
 });
 
+test("examples/providers previews a non-default provider without a key, a request or a write", (t) => {
+  const example = fileURLToPath(new URL("../examples/providers/", import.meta.url));
+  const f = fixture(t);
+  f.write("no-network.mjs", 'globalThis.fetch = async () => { throw new Error("unexpected provider call"); };\n');
+  const result = spawnSync(process.execPath, ["--import", pathToFileURL(join(f.cwd, "no-network.mjs")).href, cli, "--dry-run"], {
+    cwd: example, env: { ...process.env, ...BLANK, TMPDIR: f.cwd, TEMP: f.cwd, CI: "", GITHUB_STEP_SUMMARY: "" }, encoding: "utf8", timeout: 15000,
+  });
+  passed(result);
+  assert.match(result.stdout, /de {5}→ 3 keys \(dry-run\)\n/);
+  assert.match(result.stdout, /Provider: Ollama\n.*Model: {4}example-model \(dry-run\)\n/);
+  assert.match(result.stdout, /Cost: {5}n\/a\n/);
+  assert.equal(existsSync(join(example, "translate.lock")), false);
+  assert.equal(readFileSync(join(example, "messages/de.json"), "utf8"), "{}\n");
+});
+
 // --- GitHub Action wrapper -------------------------------------------------
 // The wrapper starts the CLI as a second process. The fake fetch has to be
 // loaded there too, so it goes in NODE_OPTIONS exactly as the CI job does it;
