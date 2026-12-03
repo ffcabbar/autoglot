@@ -744,3 +744,41 @@ test("reports Languine entries it cannot import and leaves them pending", (t) =>
   assert.match(check.stdout, /Delta keys: items, steps\n/);
   assert.doesNotMatch(check.stdout, /Removed source keys/);
 });
+
+test("matches Languine paths against the lock's directory before the working directory", (t) => {
+  const f = fixture(t, { a: "Hello" }, { es: { a: "Viejo" } });
+  const entry = (path, value) => [`  ${path}:`, `    a: ${hash(value)}`];
+  // The second path means sub/messages/en.json, a different catalog.
+  f.write("sub/languine.lock", ["version: 1", "files:", ...entry("../messages/en.json", "Old"), ...entry("messages/en.json", "Hello"), ""].join("\n"));
+  passed(f.run(["--import-languine=sub/languine.lock"]));
+  assert.deepEqual(f.lock().hashes, { a: hash("Old") });
+  assert.match(f.run(["--dry-run"]).stdout, /source: 0 new keys, 1 modified/);
+
+  // With no match beside the lock, a path relative to the working directory still works.
+  f.write("sub/languine.lock", ["version: 1", "files:", ...entry("messages/en.json", "Hello"), ""].join("\n"));
+  passed(f.run(["--import-languine=sub/languine.lock"]));
+  assert.deepEqual(f.lock().hashes, { a: hash("Hello") });
+
+  const before = f.read("translate.lock");
+  f.write("languine.lock", ["version: 1", "files:", ...entry("messages/en.json", "Old"), ...entry("./messages/en.json", "Hello"), ""].join("\n"));
+  const ambiguous = f.run(["--import-languine"]);
+  assert.equal(ambiguous.status, 1);
+  assert.match(ambiguous.stderr, /\[translate\] 2 entries in .*languine\.lock match .*en\.json: "messages\/en\.json", "\.\/messages\/en\.json"\. Keep one and run the import again\.\n$/);
+  assert.equal(f.read("translate.lock"), before);
+});
+
+test("rejects a Languine import when the source catalog is not a JSON object", (t) => {
+  const f = fixture(t, { a: "Hello" });
+  f.write("languine.lock", ["version: 1", "files:", "  messages/en.json:", `    a: ${hash("Hello")}`, ""].join("\n"));
+  for (const [content, error] of [
+    ["{ not json", /^\[translate\] Could not read .*en\.json as JSON: .+\n$/],
+    ['["Hello"]', /^\[translate\] .*en\.json must contain a JSON object at its root\.\n$/],
+    ["null", /^\[translate\] .*en\.json must contain a JSON object at its root\.\n$/],
+  ]) {
+    f.write("messages/en.json", content);
+    const result = f.run(["--import-languine"]);
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, error);
+    assert.equal(f.exists("translate.lock"), false);
+  }
+});
