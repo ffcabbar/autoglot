@@ -268,6 +268,8 @@ npx autoglot --dry-run
 
 Keep your existing locale files and review the dry-run output before replacing the Languine workflow. Missing translations and strings that changed since the imported hashes will appear in the plan.
 
+The import prints what it could not carry over: Languine tracks array items one by one while autoglot hashes a whole array as one value, so keys holding arrays are translated again on the first run.
+
 ## How it works
 
 <p align="center">
