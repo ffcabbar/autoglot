@@ -582,19 +582,38 @@ function importLanguineLock(srcPath) {
     console.error(`[translate] ${srcPath} not found.`);
     process.exit(1);
   }
-  const files = parseLanguineLock(readFileSync(srcPath, "utf8")).filter(({ path }) =>
-    [dirname(srcPath), CWD].some((base) => resolve(base, path) === SOURCE_FILE));
+  // Languine writes paths relative to the lock's own directory. Fall back to
+  // the working directory only when nothing matches there, and never merge
+  // entries: a path meant for another catalog must not supply a hash.
+  const all = parseLanguineLock(readFileSync(srcPath, "utf8"));
+  const matching = (base) => all.filter(({ path }) => resolve(base, path) === SOURCE_FILE);
+  let files = matching(dirname(srcPath));
+  if (!files.length) files = matching(CWD);
   if (!files.length) {
     console.error(`[translate] No entry in ${srcPath} matches ${SOURCE_FILE}. Check --source or --config.`);
+    process.exit(1);
+  }
+  if (files.length > 1) {
+    console.error(`[translate] ${files.length} entries in ${srcPath} match ${SOURCE_FILE}: ${files.map(({ path }) => JSON.stringify(path)).join(", ")}. Keep one and run the import again.`);
     process.exit(1);
   }
   if (!existsSync(SOURCE_FILE)) {
     console.error(`[translate] Source file not found: ${SOURCE_FILE}`);
     process.exit(1);
   }
-  const entries = new Map(files.flatMap((file) => [...file.entries]));
-  const unreadable = files.reduce((n, file) => n + file.unreadable, 0);
-  const { hashes, arrays, unstorable, stale } = mapLanguineHashes(readJSON(SOURCE_FILE), entries);
+  let source;
+  try {
+    source = readJSON(SOURCE_FILE);
+  } catch (error) {
+    console.error(`[translate] Could not read ${SOURCE_FILE} as JSON: ${error.message}`);
+    process.exit(1);
+  }
+  if (!source || typeof source !== "object" || Array.isArray(source)) {
+    console.error(`[translate] ${SOURCE_FILE} must contain a JSON object at its root.`);
+    process.exit(1);
+  }
+  const [{ entries, unreadable }] = files;
+  const { hashes, arrays, unstorable, stale } = mapLanguineHashes(source, entries);
   const lock = { version: 1, source: LOCK_SOURCE, hashes };
   mkdirSync(dirname(LOCK_FILE), { recursive: true });
   writeFileSync(LOCK_FILE, dumpLockYaml(lock));
