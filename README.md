@@ -182,7 +182,7 @@ The action detects pull_request events automatically and pushes translations to 
 | | **autoglot** | Languine | Lokalise / Crowdin / Phrase | i18n-ai-translate |
 |---|:---:|:---:|:---:|:---:|
 | License | **MIT** | MIT | Proprietary | MIT |
-| Accounts needed | Model provider | Vercel (hosting, database, AI Gateway) | Vendor account | Model provider |
+| Accounts needed | Model provider | Vercel (hosting, database, AI Gateway) | Vendor account | Model provider (none with local Ollama) |
 | Server to deploy | **None** | Your own Vercel app + Postgres | n/a (vendor-hosted) | None |
 | Dashboard | None | On your deployment | Vendor-hosted (required) | None |
 | GitHub Action | **Yes (built-in)** | Yes (calls your deployment) | Plugin | No |
@@ -271,7 +271,7 @@ npx autoglot --dry-run
 
 `languine.lock` sits next to `languine.json`. The importer reads the entry for your source JSON catalog and ignores entries for other files.
 
-Keep your existing locale files and review the dry-run output before replacing the Languine workflow: it lists what will be translated. Any key the importer could not match to your source catalog appears as new and is re-translated, and array values are always re-translated because the two tools hash them differently.
+Keep your existing locale files and review the dry-run output before replacing the Languine workflow: it lists what will be translated. Any key the importer could not match to your source catalog appears as new and is re-translated, and array values are re-translated once after import because the two tools hash them differently.
 
 ## How it works
 

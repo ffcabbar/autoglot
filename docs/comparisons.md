@@ -6,7 +6,7 @@ Plain-English comparison so people choosing between tools can pick fast. Pasteab
 
 ## autoglot vs Languine
 
-**Short version:** Both are MIT-licensed and neither needs a vendor-hosted service. [Languine](https://github.com/languine-ai/languine) v4 is a web app you deploy to your own Vercel account, plus a CLI and Action that talk to it; it reads many file formats. autoglot is a zero-dependency CLI that calls your model provider directly; it reads JSON.
+**Short version:** Both are MIT-licensed and neither is a hosted translation service you sign up for. [Languine](https://github.com/languine-ai/languine) v4 is a web app you deploy to your own Vercel account, plus a CLI and Action that talk to it; it reads many file formats. autoglot is a zero-dependency CLI that calls your model provider directly; it reads JSON.
 
 | | **autoglot** | **Languine** |
 |---|---|---|
@@ -35,12 +35,12 @@ Plain-English comparison so people choosing between tools can pick fast. Pasteab
 
 ## autoglot vs Lokalise / Crowdin / Phrase / Transifex
 
-**Short version:** SaaS i18n platforms charge per key, per seat, or both, and require a hosted account. autoglot is a zero-dependency CLI in your CI, no account, no SaaS markup.
+**Short version:** SaaS i18n platforms charge per key, per seat, or both, and require a hosted account. autoglot is a zero-dependency CLI in your CI, no vendor account, no SaaS markup.
 
 | | **autoglot** | Lokalise / Crowdin / Phrase / Transifex |
 |---|---|---|
 | Pricing model | $0 + Anthropic API at cost | Per-key, per-seat, per-feature; $50–$1500/mo typical |
-| Account required | no | yes |
+| Translation-vendor account required | no | yes |
 | Hosted dashboard | none | required |
 | Source code visible | yes (MIT) | no (proprietary) |
 | Translation memory | lock file in your repo | hosted database |
