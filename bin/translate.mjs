@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // AI translation runner for i18n locale JSON files.
-// Zero runtime deps. Uses Anthropic's messages API + a tiny YAML lock file.
+// Zero runtime deps. Talks to Anthropic by default, or to OpenAI, Gemini and
+// OpenAI-compatible endpoints (see ./providers/), and keeps a tiny YAML lock file.
 //
 // What it does
 //   Reads <source> (your en.json), diffs it against <lock-file> (md5 per key),
@@ -16,14 +17,16 @@
 //          "messagesDir": "messages",
 //          "lockFile": "translate.lock"
 //        }
-//   2. Set ANTHROPIC_API_KEY in your env.
+//   2. Set ANTHROPIC_API_KEY in your env (or pick another provider: --help).
 //   3. Run: npx <this-package>
 //
 // Flags
 //   --check                     Exit 1 if translations or the shared lock need updates.
 //   --dry-run                   Show plan, no AI call, no writes.
 //   --locales=de,fr             Restrict run to specific locales.
-//   --model=<id>                Override the Anthropic model.
+//   --provider=<name>           Pick the AI provider (default: anthropic).
+//   --model=<id>                Override the model.
+//   --base-url=<url>            Override the provider's API base URL.
 //   --config=<path>             Custom config file path.
 //   --source=<path>             Override config.source.
 //   --messages-dir=<path>       Override config.messagesDir.
@@ -50,6 +53,7 @@ import {
   pLimit,
 } from "./helpers.mjs";
 import { resolvePaths } from "./config.mjs";
+import { GENERIC_KEY_ENV, ProviderError, keyNames, providerHelpLines, resolveApiKey, resolveProvider } from "./providers/index.mjs";
 
 // --- Constants ------------------------------------------------------------
 const HELP_TEXT = `autoglot — AI-powered i18n translation bot
@@ -64,7 +68,13 @@ Flags
   --quiet                     Suppress per-locale progress (auto-disabled in CI).
   --locales=de,fr             Restrict run to specific locales.
                               Match filename casing to distinguish case variants.
+  --provider=<name>           AI provider (default: anthropic). See Providers below.
   --model=<id>                Override the configured model (default: claude-haiku-4-5).
+                              Required for every provider except anthropic.
+  --base-url=<url>            Override the provider's API base URL.
+                              Required for --provider=openai-compatible.
+  --chunk-size=<n>            Keys per request (default: 200).
+  --max-output-tokens=<n>     Output token limit per request.
   --source=<path>             Override config.source (default: messages/en.json).
   --messages-dir=<path>       Override config.messagesDir (default: messages).
   --lock-file=<path>          Override config.lockFile (default: translate.lock).
@@ -74,18 +84,28 @@ Flags
   -v, --version               Print version and exit.
   -h, --help                  Print this help and exit.
 
+Providers (--provider=<name>, with the API key variable each one reads)
+${providerHelpLines().join("\n")}
+
 Environment
-  ANTHROPIC_API_KEY           Required when sending translation requests.
+  ANTHROPIC_API_KEY           Required when sending translation requests to Anthropic.
+  AUTOGLOT_API_KEY            API key for the selected provider. Wins over the
+                              provider's own variable.
+  AUTOGLOT_PROVIDER, AUTOGLOT_MODEL, AUTOGLOT_BASE_URL
+                              Defaults for --provider, --model and --base-url.
+  API keys are read from the environment only, never from translate.config.json.
 
 Docs
   https://github.com/ffcabbar/autoglot
 `;
-const CHUNK_SIZE = 200;
+const DEFAULT_CHUNK_SIZE = 200;
 const RATE_LIMIT_MAX_RETRIES = 5;
 const LOCALE_CONCURRENCY = 8;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-// USD per 1M tokens. Update when Anthropic pricing changes.
+// USD per 1M tokens for Anthropic models. Update when Anthropic pricing changes.
+// Any other model runs with its cost reported as "n/a" unless the config sets
+// "pricing": { "input": <usd>, "output": <usd> }.
 const PRICING = {
   "claude-haiku-4-5": { input: 1.0, output: 5.0 },
   "claude-sonnet-4-6": { input: 3.0, output: 15.0 },
@@ -126,17 +146,26 @@ const SUMMARY_FILE = args["summary-path"]
   ? resolvePath(args["summary-path"])
   : join(tmpdir(), "translate-summary.md");
 const STEP_SUMMARY = process.env.GITHUB_STEP_SUMMARY;
-const MODEL = args.model || config.model || "claude-haiku-4-5";
+let PROVIDER, PRICE, CHUNK_SIZE;
+// Resolved from the environment right before the first request. Never printed.
+let API_KEY = "";
+try {
+  if (["apiKey", "api_key", "apikey"].some((field) => Object.hasOwn(config, field))) {
+    throw new Error(`Remove the API key from ${CONFIG_PATH}. Keys are read from the environment only (${GENERIC_KEY_ENV} or the provider's own variable).`);
+  }
+  PROVIDER = resolveProvider({ args, config, env: process.env });
+  PRICE = resolvePrice(PROVIDER, config.pricing);
+  CHUNK_SIZE = resolveChunkSize(args["chunk-size"], config.chunkSize);
+} catch (err) {
+  console.error(`[translate] ${err.message}`);
+  process.exit(1);
+}
+const MODEL = PROVIDER.model;
 // --quiet suppresses per-locale and per-chunk progress lines. The summary
 // (totals + per-locale table) always prints. CI runs default to verbose so
 // workflow logs stay actionable when something goes wrong.
 const QUIET = args.quiet === true && !process.env.CI;
 const verbose = (...m) => { if (!QUIET) console.log(...m); };
-
-if (!PRICING[MODEL]) {
-  console.error(`[translate] Unknown model '${MODEL}'. Known: ${Object.keys(PRICING).join(", ")}`);
-  process.exit(1);
-}
 
 if ("import-languine" in args) {
   const src = typeof args["import-languine"] === "string"
@@ -273,9 +302,15 @@ async function run() {
   }
 
   const dryRun = Boolean(args["dry-run"]);
-  if (!dryRun && plans.some(({ keysToTranslate }) => keysToTranslate.length) && !process.env.ANTHROPIC_API_KEY) {
-    console.error("[translate] ANTHROPIC_API_KEY is not set.");
-    process.exit(1);
+  if (!dryRun && plans.some(({ keysToTranslate }) => keysToTranslate.length)) {
+    API_KEY = resolveApiKey(PROVIDER.def).key;
+    if (!API_KEY && PROVIDER.def.keyRequired) {
+      const [name, ...others] = keyNames(PROVIDER.def);
+      console.error(PROVIDER.name === "anthropic"
+        ? `[translate] ${name} is not set.`
+        : `[translate] ${name} is not set. Provider '${PROVIDER.name}' needs an API key: set ${name} (or ${others.join(" or ")}).`);
+      process.exit(1);
+    }
   }
 
   if (!dryRun && targets.length) mkdirSync(MESSAGES_DIR, { recursive: true });
@@ -330,12 +365,12 @@ async function run() {
     const merged = mergeOrdered(filteredSource, existing, translations);
     writeFileSync(targetPath, JSON.stringify(merged, null, 2) + "\n");
 
-    const cost = (usageIn / 1e6) * PRICING[MODEL].input + (usageOut / 1e6) * PRICING[MODEL].output;
+    const cost = PRICE ? (usageIn / 1e6) * PRICE.input + (usageOut / 1e6) * PRICE.output : 0;
     totalIn += usageIn;
     totalOut += usageOut;
     totalCost += cost;
     perLocale.push({ locale, keys: keysToTranslate.length, inTok: usageIn, outTok: usageOut, cost });
-    verbose(`[translate] ${locale.padEnd(6)} → ${keysToTranslate.length} keys | in: ${usageIn} out: ${usageOut} | $${cost.toFixed(5)}`);
+    verbose(`[translate] ${locale.padEnd(6)} → ${keysToTranslate.length} keys | in: ${usageIn} out: ${usageOut} | ${formatCost(cost, 5)}`);
   }
 
   let failure;
@@ -368,6 +403,7 @@ async function run() {
   if (failure) throw failure.reason;
 
   const summary = renderSummary({
+    provider: PROVIDER.name === "anthropic" ? null : PROVIDER.label,
     model: MODEL,
     processed: perLocale.length,
     skipped,
@@ -385,11 +421,16 @@ async function run() {
   if (!dryRun || args["summary-path"]) writeFileSync(SUMMARY_FILE, summary.markdown);
 }
 
-// --- Anthropic call -------------------------------------------------------
-// Uses tool use (structured outputs) so the model can't corrupt the wire
-// format with unescaped characters — the API returns `input` as a pre-parsed
-// object, eliminating a whole class of JSON parse failures (e.g. a Lithuanian
-// translation closing a quoted word with ASCII " instead of U+201D).
+// --- Provider call --------------------------------------------------------
+// Everything provider-independent lives here: the prompt, the 429 back-off,
+// the retry-once on a missing or invalid structured reply, and the placeholder
+// and line-break validation. The wire format is in ./providers/.
+//
+// Every provider is asked for a forced tool/function call (structured output)
+// so the model can't corrupt the wire format with unescaped characters (e.g. a
+// Lithuanian translation closing a quoted word with ASCII " instead of U+201D).
+// A reply without a usable call is retried once and then fails; prose is never
+// scraped for translations.
 async function translate(locale, payload, attempt = 1, rateAttempt = 0, usage = { input_tokens: 0, output_tokens: 0 }) {
   const localeName = LOCALE_DISPLAY.of(locale) || locale;
   let sourceLanguage = "the source language";
@@ -409,51 +450,46 @@ async function translate(locale, payload, attempt = 1, rateAttempt = 0, usage = 
 
   const user = `Target locale: ${localeName} (${locale}).\nNamespace context:\n${nsCtx}\n\nTranslate:\n${JSON.stringify(payload, null, 2)}`;
 
-  const res = await fetch("https://api.anthropic.com/v1/messages", {
-    method: "POST",
-    headers: {
-      "content-type": "application/json",
-      "x-api-key": process.env.ANTHROPIC_API_KEY,
-      "anthropic-version": "2023-06-01",
-    },
-    body: JSON.stringify({
+  let reply;
+  try {
+    reply = await PROVIDER.request({
       model: MODEL,
-      max_tokens: 8192,
-      temperature: 0,
       system,
-      messages: [{ role: "user", content: user }],
-      tools: [{
-        name: "emit_translations",
-        description: `Emit ${localeName} translations keyed by the exact input dotted keys.`,
-        input_schema: {
-          type: "object",
-          additionalProperties: { type: "string" },
-        },
-      }],
-      tool_choice: { type: "tool", name: "emit_translations" },
-    }),
-  });
-
-  if (!res.ok) {
-    if (res.status === 429 && rateAttempt < RATE_LIMIT_MAX_RETRIES) {
-      const retryAfterSec = Number(res.headers.get("retry-after")) || 60;
+      user,
+      toolDescription: `Emit ${localeName} translations keyed by the exact input dotted keys.`,
+      apiKey: API_KEY,
+      baseUrl: PROVIDER.baseUrl,
+      maxOutputTokens: PROVIDER.maxOutputTokens,
+      temperature: PROVIDER.temperature,
+      options: PROVIDER.options,
+    });
+  } catch (error) {
+    if (!(error instanceof ProviderError)) throw error;
+    if (error.status === 429 && rateAttempt < RATE_LIMIT_MAX_RETRIES) {
+      const retryAfterSec = error.retryAfterSec || 60;
       console.warn(`[translate] ${locale}: rate limited (429), sleeping ${retryAfterSec}s (retry ${rateAttempt + 1}/${RATE_LIMIT_MAX_RETRIES})`);
       await sleep(retryAfterSec * 1000 + 500);
       return translate(locale, payload, attempt, rateAttempt + 1, usage);
     }
-    throw new Error(`Anthropic API ${res.status}: ${await res.text()}`);
+    throw new Error(`${PROVIDER.label} API ${error.status}: ${scrub(error.body)}`);
   }
 
-  const body = await res.json();
-  usage.input_tokens += body.usage?.input_tokens ?? 0;
-  usage.output_tokens += body.usage?.output_tokens ?? 0;
-  const toolUse = body.content?.find((c) => c.type === "tool_use" && c.name === "emit_translations");
-  if (!toolUse || typeof toolUse.input !== "object" || toolUse.input === null) {
-    if (attempt >= 2) throw new Error(`${locale}: no tool_use block in response\nRaw:\n${JSON.stringify(body.content)}`);
-    console.warn(`[translate] ${locale} → missing tool_use block, retrying once`);
+  usage.input_tokens += reply.usage.input_tokens;
+  usage.output_tokens += reply.usage.output_tokens;
+  // A cut-off reply is incomplete by definition. Asking again with the same
+  // limit would cut it off again, so fail now instead of paying for a retry.
+  if (reply.truncated) {
+    const limit = PROVIDER.maxOutputTokens ? `the ${PROVIDER.maxOutputTokens}-token output limit` : "the model's output limit";
+    throw new Error(`${locale}: ${PROVIDER.label} stopped at ${limit} before finishing ${Object.keys(payload).length} keys. Nothing was written for this locale. Lower "chunkSize" (now ${CHUNK_SIZE}) or raise "maxOutputTokens" in translate.config.json.`);
+  }
+  if (!reply.translations) {
+    // Anthropic wording is kept as it always was; other providers name themselves.
+    const missing = PROVIDER.name === "anthropic" ? "tool_use block" : `emit_translations call from ${PROVIDER.label}`;
+    if (attempt >= 2) throw new Error(`${locale}: no ${missing} in response\nRaw:\n${scrub(reply.raw)}`);
+    console.warn(`[translate] ${locale} → missing ${missing}, retrying once`);
     return translate(locale, payload, attempt + 1, rateAttempt, usage);
   }
-  const translations = toolUse.input;
+  const translations = reply.translations;
 
   for (const key of Object.keys(payload)) {
     if (!Object.hasOwn(translations, key) || typeof translations[key] !== "string") {
@@ -478,6 +514,36 @@ async function translate(locale, payload, attempt = 1, rateAttempt = 0, usage = 
 }
 
 // --- Helpers --------------------------------------------------------------
+// A provider can echo request details in an error body. Keys are never
+// interpolated into our own messages; this covers the provider's text.
+function scrub(text) {
+  const value = String(text ?? "");
+  return API_KEY.length >= 12 ? value.replaceAll(API_KEY, "[redacted]") : value;
+}
+
+function resolvePrice(provider, pricing) {
+  if (pricing !== undefined) {
+    const valid = typeof pricing === "object" && pricing !== null &&
+      ["input", "output"].every((field) => Number.isFinite(pricing[field]) && pricing[field] >= 0);
+    if (!valid) throw new Error('"pricing" must look like { "input": 1.0, "output": 5.0 } (USD per 1M tokens).');
+    return { input: pricing.input, output: pricing.output };
+  }
+  return provider.name === "anthropic" && Object.hasOwn(PRICING, provider.model) ? PRICING[provider.model] : null;
+}
+
+function resolveChunkSize(flag, configured) {
+  const [raw, name] = flag !== undefined ? [flag, "--chunk-size"] : [configured, '"chunkSize"'];
+  if (raw === undefined) return DEFAULT_CHUNK_SIZE;
+  const n = typeof raw === "string" && /^\d+$/.test(raw) ? Number(raw) : raw;
+  if (!Number.isSafeInteger(n) || n < 1) throw new Error(`${name} must be a positive integer.`);
+  return n;
+}
+
+// "n/a" when the model has no known price, so an unpriced model never throws.
+function formatCost(cost, digits) {
+  return PRICE ? `$${cost.toFixed(digits)}` : "n/a";
+}
+
 function resolvePath(p) {
   return isAbsolute(p) ? p : resolve(CWD, p);
 }
@@ -638,24 +704,26 @@ function importLanguineLock(srcPath) {
   }
 }
 
-function renderSummary({ model, processed, skipped, totalIn, totalOut, totalCost, perLocale, dryRun, newKeys, modifiedKeys }) {
+function renderSummary({ provider, model, processed, skipped, totalIn, totalOut, totalCost, perLocale, dryRun, newKeys, modifiedKeys }) {
   const stdout = [
+    ...(provider ? [`[translate] Provider: ${provider}`] : []),
     `[translate] Model:    ${model}${dryRun ? " (dry-run)" : ""}`,
     `[translate] Locales:  ${processed} processed, ${skipped} skipped`,
     `[translate] Tokens:   ${totalIn.toLocaleString()} in / ${totalOut.toLocaleString()} out`,
-    `[translate] Cost:     $${totalCost.toFixed(4)}`,
+    `[translate] Cost:     ${formatCost(totalCost, 4)}`,
   ].join("\n");
 
-  const rows = perLocale.map((r) => `| \`${r.locale}\` | ${r.keys} | ${r.inTok} | ${r.outTok} | $${r.cost.toFixed(5)} |`).join("\n");
+  const rows = perLocale.map((r) => `| \`${r.locale}\` | ${r.keys} | ${r.inTok} | ${r.outTok} | ${formatCost(r.cost, 5)} |`).join("\n");
   const markdown = [
     "## Translation run summary",
     "",
     describeDelta(newKeys, modifiedKeys),
     "",
+    ...(provider ? [`- **Provider:** ${provider}`] : []),
     `- **Model:** \`${model}\`${dryRun ? " (dry-run)" : ""}`,
     `- **Locales:** ${processed} processed, ${skipped} skipped (up to date)`,
     `- **Tokens:** ${totalIn.toLocaleString()} in / ${totalOut.toLocaleString()} out`,
-    `- **Cost:** $${totalCost.toFixed(4)}`,
+    `- **Cost:** ${formatCost(totalCost, 4)}`,
     "",
     "| Locale | Keys | Input tokens | Output tokens | Cost |",
     "|---|---|---|---|---|",

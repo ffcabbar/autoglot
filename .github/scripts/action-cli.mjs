@@ -10,10 +10,24 @@ const overrides = {
   "lock-file": process.env.AUTOGLOT_LOCK_FILE,
   config: process.env.AUTOGLOT_CONFIG,
   model: process.env.AUTOGLOT_MODEL,
+  provider: process.env.AUTOGLOT_PROVIDER,
+  "base-url": process.env.AUTOGLOT_BASE_URL,
 };
 
+// The action passes its key inputs under private names so an input that was
+// left empty cannot blank out a key the workflow set with `env:`. Keys reach
+// the CLI through its environment only, never as an argument.
+const env = { ...process.env };
+for (const [input, name] of [
+  ["AUTOGLOT_INPUT_ANTHROPIC_API_KEY", "ANTHROPIC_API_KEY"],
+  ["AUTOGLOT_INPUT_API_KEY", "AUTOGLOT_API_KEY"],
+]) {
+  if (env[input]) env[name] = env[input];
+  delete env[input];
+}
+
 function run(command, args) {
-  const result = spawnSync(command, args, { stdio: "inherit" });
+  const result = spawnSync(command, args, { stdio: "inherit", env });
   if (result.error) {
     console.error(result.error.message);
     process.exit(1);

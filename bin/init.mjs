@@ -17,6 +17,7 @@ import { spawnSync } from "node:child_process";
 import { ask, select, multiselect, confirm, info, ok, warn, err, step, c, closePrompts } from "./prompts.mjs";
 import { detect, LOCALE_CATALOG } from "./detect.mjs";
 import { detectPackageManager, installCommand, PACKAGE_MANAGERS } from "./pm.mjs";
+import { PROVIDERS, PROVIDER_NAMES } from "./providers/index.mjs";
 import * as common from "./templates/common.mjs";
 import * as nextAppRouter from "./templates/nextjs-app-router.mjs";
 import * as nextPagesRouter from "./templates/nextjs-pages-router.mjs";
@@ -42,6 +43,11 @@ const LOCALE_CODE = /^[a-z]{2,3}(-[A-Z]{2})?$/;
  *   --install            opt-in: run the package manager to install runtime deps
  *   --pm=npm|yarn|pnpm|bun  override the auto-detected package manager
  *   --no-install         force off (useful in CI if a default ever flips)
+ *   --provider=<name>    scaffold for an AI provider other than Anthropic
+ *   --model=<id>         model id to write to translate.config.json
+ *   --base-url=<url>     API base URL to write to translate.config.json
+ *
+ * `provider`, `model` and `baseUrl` appear in the result only when passed.
  */
 export function parseInitArgs(argv) {
   const opts = { install: false, installExplicit: false, pm: null, locales: null };
@@ -58,12 +64,22 @@ export function parseInitArgs(argv) {
     } else if (arg === "--locales" || arg.startsWith("--locales=")) {
       const values = arg.slice("--locales=".length).split(",");
       opts.locales = [...new Set(values.map((value) => value.trim()))];
+    } else if (arg.startsWith("--provider=")) {
+      opts.provider = arg.slice("--provider=".length).trim();
+    } else if (arg.startsWith("--model=")) {
+      opts.model = arg.slice("--model=".length).trim();
+    } else if (arg.startsWith("--base-url=")) {
+      opts.baseUrl = arg.slice("--base-url=".length).trim();
     }
   }
   return opts;
 }
 
 const CONFIG_NAME = "translate.config.json";
+
+function keySecretName(provider) {
+  return provider.keyEnv[0] || "AUTOGLOT_API_KEY";
+}
 
 function checkoutPath(root, full) {
   const path = relative(root, full);
@@ -115,6 +131,13 @@ function scaffoldExists(file, cwd) {
 
 export async function run(argv = []) {
   const opts = parseInitArgs(argv);
+  if (opts.provider !== undefined && !Object.hasOwn(PROVIDERS, opts.provider)) {
+    process.stderr.write(`autoglot init: unknown provider '${opts.provider}'. Known: ${PROVIDER_NAMES.join(", ")}.\n`);
+    process.exitCode = 1;
+    return;
+  }
+  const providerName = opts.provider || "anthropic";
+  const provider = PROVIDERS[providerName];
   const defaultLocale = "en";
   const nonInteractive = opts.locales !== null;
   const cwd = process.cwd();
@@ -274,7 +297,7 @@ export async function run(argv = []) {
   }
   filesToWrite.push({
     path: CONFIG_NAME,
-    content: common.translateConfig(),
+    content: common.translateConfig({ provider: providerName, model: opts.model, baseUrl: opts.baseUrl }),
   });
 
   const symlinkedWorkflowPaths = appDir && (symlinkedCatalogs || symlinkInPath(root, appConfig));
@@ -289,7 +312,11 @@ export async function run(argv = []) {
     const fields = missingPaths.map(([key, value]) => `${JSON.stringify(key)}: ${JSON.stringify(checkoutPath(cwd, value))}`).join(", ");
     warn(`Add the missing app-relative paths to ${CONFIG_NAME} and rerun init to generate the workflow: ${fields}`);
   } else if (workflowPathsSupported) {
-    workflow = workflowFor(root, appDir, { sourcePath, targetDir, customCatalogs });
+    workflow = workflowFor(root, appDir, {
+      sourcePath, targetDir, customCatalogs,
+      // null keeps the original Anthropic input; "" means the provider needs no key.
+      ...(providerName === "anthropic" ? {} : { keySecret: provider.keyRequired ? keySecretName(provider) : "" }),
+    });
     filesToWrite.push(workflow);
   } else {
     warn("Autoglot could not generate scoped checkout paths. Review the configured paths and configure the workflow manually.");
@@ -395,9 +422,27 @@ export async function run(argv = []) {
       : `Install the runtime i18n library:`;
     numbered.push(`${label}\n      ${c.dim}${bin} ${args.join(" ")}${c.reset}`);
   }
-  numbered.push(
-    `Add ${c.bold}ANTHROPIC_API_KEY${c.reset} to your repo secrets:\n      ${c.dim}gh secret set ANTHROPIC_API_KEY${c.reset}`,
-  );
+  if (providerName !== "anthropic") {
+    // An existing config is never overwritten, so compare with what is on disk.
+    let saved = {};
+    try {
+      saved = JSON.parse(readFileSync(configPath, "utf8"));
+    } catch { /* reported by the translation run */ }
+    const missing = [
+      ...(saved.provider === providerName ? [] : [`"provider": "${providerName}"`]),
+      ...(saved.model ? [] : ['"model": "<model-id>"']),
+      ...(provider.baseUrl || saved.baseUrl ? [] : ['"baseUrl": "<url>"']),
+    ];
+    if (missing.length) {
+      numbered.push(`Set ${missing.join(" and ")} in ${c.bold}${CONFIG_NAME}${c.reset} for ${provider.label}.`);
+    }
+  }
+  if (provider.keyRequired) {
+    const secret = keySecretName(provider);
+    numbered.push(
+      `Add ${c.bold}${secret}${c.reset} to your repo secrets:\n      ${c.dim}gh secret set ${secret}${c.reset}`,
+    );
+  }
   if (scaffoldCatalogs) numbered.push(`Edit ${c.bold}${relative(cwd, source)}${c.reset} with real strings.`);
   if (workflow) {
     numbered.push(appDir
