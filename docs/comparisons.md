@@ -6,7 +6,7 @@ Plain-English comparison so people choosing between tools can pick fast. Pasteab
 
 ## autoglot vs Languine
 
-**Short version:** Both are MIT-licensed and both run with your own infrastructure. [Languine](https://github.com/languine-ai/languine) v4 is a web app you deploy to your own Vercel account, plus a CLI and Action that talk to it; it reads many file formats. autoglot is a zero-dependency CLI that calls your model provider directly; it reads JSON.
+**Short version:** Both are MIT-licensed and neither needs a vendor-hosted service. [Languine](https://github.com/languine-ai/languine) v4 is a web app you deploy to your own Vercel account, plus a CLI and Action that talk to it; it reads many file formats. autoglot is a zero-dependency CLI that calls your model provider directly; it reads JSON.
 
 | | **autoglot** | **Languine** |
 |---|---|---|
@@ -14,7 +14,7 @@ Plain-English comparison so people choosing between tools can pick fast. Pasteab
 | What you run | `npx autoglot` and nothing else | A Next.js app on your own Vercel account with a Postgres database, plus the CLI |
 | Setup | Set `ANTHROPIC_API_KEY`, run the CLI | Deploy the app, turn on Deployment Protection, `languine login --url <your deployment>`, `languine init` |
 | Credentials | Your provider API key | A `LANGUINE_API_KEY` you choose at deploy time; model calls go through Vercel AI Gateway |
-| Source size | ~2,500 lines across 12 modules in `bin/` | Monorepo: web app, CLI, Action, SDK |
+| Source size | ~3,000 lines across 19 `.mjs` files in `bin/` | Monorepo: web app, CLI, Action, SDK |
 | npm dependencies | 0 | 30 in the CLI package |
 | File formats | JSON only | 17 parsers (JSON, YAML, PO, XLIFF, Xcode strings, Android XML, ARB, Markdown/MDX, ...) |
 | Lock file | YAML, md5 per source key | YAML, md5 per source key, grouped by file |

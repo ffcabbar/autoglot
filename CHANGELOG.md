@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- Update the Languine comparison in the README and `docs/comparisons.md`: Languine is now MIT-licensed and self-hosted on your own Vercel deployment with Postgres. Correct the stale source-size figures for autoglot.
+- Update the Languine comparison in the README and `docs/comparisons.md`: Languine is now MIT-licensed and self-hosted on your own Vercel deployment with Postgres. Correct the stale source-size figures for autoglot, and describe autoglot as an open-source alternative in the package and Action descriptions.
 
 ## [0.4.3] - 2026-12-01
 

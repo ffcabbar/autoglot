@@ -15,7 +15,7 @@ There is no build step. The script runs straight from source.
 
 ## Where the code lives
 
-- **`bin/translate.mjs`** — the entry point and main loop. About 500 lines, top-to-bottom.
+- **`bin/translate.mjs`** — the entry point and main loop. About 650 lines, top-to-bottom.
 - **`bin/helpers.mjs`** — pure helpers (`flatten`, `mergeOrdered`, `extractPlaceholders`, `parseLockYaml`, `dumpLockYaml`, `pLimit`, etc.). No I/O. Easy to test.
 - **`tests/helpers.test.mjs`** — `node:test` suite for the helpers. Runs offline.
 - **`action.yml`** — composite GitHub Action that wraps the CLI.
