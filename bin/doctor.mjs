@@ -106,7 +106,8 @@ export async function run(argv = []) {
       }
     } else {
       const referenced = keyVars.find((name) => foundWorkflow.content.includes(name));
-      const passesKey = /^\s*(api-key|anthropic-api-key)\s*:/m.test(foundWorkflow.content);
+      // `anthropic-api-key` only fills ANTHROPIC_API_KEY, so it does not count here.
+      const passesKey = /^\s*api-key\s*:/m.test(foundWorkflow.content);
       if (referenced) ok(`Workflow references ${referenced} secret.`);
       else if (passesKey) ok("Workflow passes an API key to the action.");
       else if (keyRequired) w(`Workflow doesn't reference ${keyVars.join(" or ")}. Provider ${provider.name} will fail without a key.`);

@@ -490,23 +490,26 @@ async function translate(locale, payload, attempt = 1, rateAttempt = 0, usage = 
     return translate(locale, payload, attempt + 1, rateAttempt, usage);
   }
   const translations = reply.translations;
+  // Validation errors name the provider too, except for Anthropic, whose
+  // messages stay exactly as they were.
+  const where = PROVIDER.name === "anthropic" ? locale : `${locale} (${PROVIDER.label})`;
 
   for (const key of Object.keys(payload)) {
     if (!Object.hasOwn(translations, key) || typeof translations[key] !== "string") {
       if (attempt < 2) return translate(locale, payload, attempt + 1, rateAttempt, usage);
-      throw new Error(`${locale}: model omitted a translation for '${key}'`);
+      throw new Error(`${where}: model omitted a translation for '${key}'`);
     }
     const srcP = extractPlaceholders(payload[key]);
     const outP = extractPlaceholders(translations[key]);
     if (!setsEqual(srcP, outP)) {
-      if (attempt >= 2) throw new Error(`${locale}: placeholder mismatch on '${key}'. source=[${[...srcP].join(",")}] got=[${[...outP].join(",")}]`);
+      if (attempt >= 2) throw new Error(`${where}: placeholder mismatch on '${key}'. source=[${[...srcP].join(",")}] got=[${[...outP].join(",")}]`);
       return translate(locale, payload, attempt + 1, rateAttempt, usage);
     }
     const sourceBreaks = String(payload[key]).match(/\n/g)?.length ?? 0;
     const translatedBreaks = translations[key].match(/\n/g)?.length ?? 0;
     if (sourceBreaks > 0 && sourceBreaks !== translatedBreaks) {
       if (attempt < 2) return translate(locale, payload, attempt + 1, rateAttempt, usage);
-      throw new Error(`${locale}: newline mismatch on '${key}'`);
+      throw new Error(`${where}: newline mismatch on '${key}'`);
     }
   }
 

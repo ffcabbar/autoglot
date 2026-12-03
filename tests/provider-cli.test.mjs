@@ -266,7 +266,7 @@ for (const [name, kind] of Object.entries(kinds)) {
     assert.equal(f.requests().length, 2);
     assert.equal(f.locale("es").greeting, "Hola, {name}!");
     assert.match(f.read("report.md"), /\| `es` \| 2 \| 160 \| 40 \| n\/a \|/);
-    failed(fixture(t).run(kind.args, options([kind.ok({ ...ES, greeting: "Hola!" }), kind.ok({ ...ES, greeting: "Hola!" })])), /es: placeholder mismatch on 'greeting'/);
+    failed(fixture(t).run(kind.args, options([kind.ok({ ...ES, greeting: "Hola!" }), kind.ok({ ...ES, greeting: "Hola!" })])), new RegExp(`es \\(${kind.label}\\): placeholder mismatch on 'greeting'`));
   });
 
   test(`${name}: a missing key stops the run before any request and names the variable`, (t) => {
@@ -514,7 +514,7 @@ test("arguments returned as an object (Mistral's documented alternative) are acc
 test("non-string values in the structured reply are retried, then rejected", (t) => {
   const f = fixture(t);
   const bad = kinds.openai.ok({ greeting: { text: "Hola, {name}!" }, "nav.home": "Inicio" });
-  failed(f.run(kinds.openai.args, { replies: [bad, bad], env: kinds.openai.env }), /es: model omitted a translation for 'greeting'/);
+  failed(f.run(kinds.openai.args, { replies: [bad, bad], env: kinds.openai.env }), /es \(OpenAI\): model omitted a translation for 'greeting'/);
   assert.equal(f.requests().length, 2);
   assert.deepEqual(f.locale("es"), {});
 });
@@ -578,6 +578,7 @@ test("help lists the providers, their key variables and the new flags", (t) => {
 test("examples/providers previews a non-default provider without a key, a request or a write", (t) => {
   const example = fileURLToPath(new URL("../examples/providers/", import.meta.url));
   const f = fixture(t);
+  const before = readFileSync(join(example, "messages/de.json"), "utf8");
   f.write("no-network.mjs", 'globalThis.fetch = async () => { throw new Error("unexpected provider call"); };\n');
   const result = spawnSync(process.execPath, ["--import", pathToFileURL(join(f.cwd, "no-network.mjs")).href, cli, "--dry-run"], {
     cwd: example, env: { ...process.env, ...BLANK, TMPDIR: f.cwd, TEMP: f.cwd, CI: "", GITHUB_STEP_SUMMARY: "" }, encoding: "utf8", timeout: 15000,
@@ -587,7 +588,7 @@ test("examples/providers previews a non-default provider without a key, a reques
   assert.match(result.stdout, /Provider: Ollama\n.*Model: {4}example-model \(dry-run\)\n/);
   assert.match(result.stdout, /Cost: {5}n\/a\n/);
   assert.equal(existsSync(join(example, "translate.lock")), false);
-  assert.equal(readFileSync(join(example, "messages/de.json"), "utf8"), "{}\n");
+  assert.equal(readFileSync(join(example, "messages/de.json"), "utf8"), before);
 });
 
 // --- GitHub Action wrapper -------------------------------------------------
@@ -718,6 +719,12 @@ test("doctor checks the selected provider's secret and key variable without prin
   f.json("translate.config.json", { provider: "openai", model: "simulated-model" });
   const stale = plain(f.run(["doctor"]));
   assert.match(stale, /OPENAI_API_KEY not set in this shell/);
+  // anthropic-api-key does not carry a key to another provider.
+  assert.match(stale, /Workflow doesn't reference OPENAI_API_KEY or AUTOGLOT_API_KEY\. Provider openai will fail without a key\./);
+  assert.doesNotMatch(stale, /Workflow passes an API key/);
+
+  f.write(".github/workflows/translate.yml", "steps:\n  - uses: ffcabbar/autoglot@v1\n    with:\n      api-key: ${{ secrets.LLM_KEY }}\n");
+  assert.match(plain(f.run(["doctor"])), /Workflow passes an API key to the action\./);
 
   f.write(".github/workflows/translate.yml", "steps:\n  - uses: ffcabbar/autoglot@v1\n");
   assert.match(plain(f.run(["doctor"])), /Workflow doesn't reference OPENAI_API_KEY or AUTOGLOT_API_KEY\. Provider openai will fail without a key\./);
