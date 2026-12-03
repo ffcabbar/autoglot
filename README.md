@@ -271,7 +271,7 @@ npx autoglot --dry-run
 
 `languine.lock` sits next to `languine.json`. The importer reads the entry for your source JSON catalog and ignores entries for other files.
 
-Keep your existing locale files and review the dry-run output before replacing the Languine workflow: it lists what will be translated. Any key the importer could not match to your source catalog appears as new and is re-translated, and array values are re-translated once after import because the two tools hash them differently.
+Keep your existing locale files and review the dry-run output before replacing the Languine workflow: it lists what will be translated. The import prints the entries it did not carry over. Any key it could not match to your source catalog appears as new and is re-translated, and array values are re-translated on the first run because Languine hashes each array item while autoglot hashes the whole array as one value.
 
 ## How it works
 
