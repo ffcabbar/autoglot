@@ -357,7 +357,7 @@ test("parseLanguineLock: groups hashes by file and counts unreadable lines", () 
   ]);
 });
 
-test("mapLanguineHashes: maps escaped dots, leaves out arrays, stale and unstorable keys", () => {
+test("mapLanguineHashes: maps escaped dots and odd keys, leaves out arrays and stale keys", () => {
   const source = {
     "404": "Not found",
     "a.b": "dotted",
@@ -385,9 +385,11 @@ test("mapLanguineHashes: maps escaped dots, leaves out arrays, stale and unstora
     ["count", "b".repeat(32)],
   ]);
   assert.deepEqual(mapLanguineHashes(source, entries), {
-    hashes: { "404": "1".repeat(32), "a.b": "2".repeat(32), "nested.c.d": "3".repeat(32), "items[9]": "7".repeat(32) },
+    hashes: {
+      "404": "1".repeat(32), "a.b": "2".repeat(32), "nested.c.d": "3".repeat(32), "items[9]": "7".repeat(32),
+      "nl\nline": "8".repeat(32), "": "c".repeat(32), "#note": "d".repeat(32),
+    },
     arrays: ["nested.list[0]", "nested.list[1].title", "items[0]"],
-    unstorable: ["nl\nline", "", "#note"],
     stale: ["a.b", "gone", "count"],
   });
 });

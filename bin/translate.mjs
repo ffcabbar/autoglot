@@ -736,7 +736,7 @@ function importLanguineLock(srcPath) {
     process.exit(1);
   }
   const [{ entries, unreadable }] = files;
-  const { hashes, arrays, unstorable, stale } = mapLanguineHashes(source, entries);
+  const { hashes, arrays, stale } = mapLanguineHashes(source, entries);
   const lock = { version: 1, source: LOCK_SOURCE, hashes };
   mkdirSync(dirname(LOCK_FILE), { recursive: true });
   writeFileSync(LOCK_FILE, dumpLockYaml(lock));
@@ -749,9 +749,6 @@ function importLanguineLock(srcPath) {
   const again = "will be translated again on the next run";
   if (arrays.length) {
     console.log(`[translate] Not imported: ${arrays.length} array entries (autoglot hashes a whole array as one value; those arrays ${again}): ${examples(arrays)}`);
-  }
-  if (unstorable.length) {
-    console.log(`[translate] Not imported: ${unstorable.length} entries whose key the lock file cannot store (they ${again}): ${examples(unstorable)}`);
   }
   if (unreadable) {
     console.log(`[translate] Not imported: ${unreadable} lines in ${srcPath} that could not be read (their keys ${again}).`);

@@ -107,6 +107,33 @@ test("translates a flat catalog, forwards config hints, writes summaries, and sk
   passed(f.run(["--check"]));
 });
 
+test("keys the plain lock line cannot hold are translated once", (t) => {
+  const source = { "#tag": "Tag", "": "Empty", " lead": "Lead", "trail ": "Trail", "a: b": "Colon", "a\nb": "Line" };
+  const f = fixture(t, source, { es: {}, de: {} });
+  passed(f.run(["--locales=es"], { key: true, replies: [{ echo: true }] }));
+  assert.equal(f.requests().length, 1);
+  assert.deepEqual(f.locale("es"), source);
+  passed(f.run(["--check", "--locales=es"]));
+  passed(f.run([], { key: true, replies: [{ echo: true }] }));
+  assert.equal(f.requests().length, 1);
+  assert.match(f.requests()[0].user, /German \(de\)/);
+  const hashes = Object.fromEntries(Object.entries(source).map(([key, value]) => [key, hash(value)]));
+  assert.deepEqual(f.lock(), { version: 1, source: "messages/en.json", hashes });
+  const lock = f.read("translate.lock");
+  passed(f.run([], { key: true }));
+  assert.deepEqual(f.requests(), []);
+  assert.equal(f.read("translate.lock"), lock);
+  passed(f.run(["--check"]));
+
+  // A lock written by 0.4.3 for the same catalog costs one more pass, then settles.
+  f.write("translate.lock", ["version: 1", "source: messages/en.json", "hashes:", ...Object.entries(hashes).map(([key, h]) => `  ${key}: ${h}`), ""].join("\n"));
+  assert.equal(f.run(["--check"]).status, 1);
+  passed(f.run([], { key: true, replies: [{ echo: true }, { echo: true }] }));
+  assert.deepEqual(f.requests().map(({ payload }) => payload), [{ "#tag": "Tag", "": "Empty", "a\nb": "Line" }, { "#tag": "Tag", "": "Empty", "a\nb": "Line" }]);
+  assert.equal(f.read("translate.lock"), lock);
+  passed(f.run(["--check"]));
+});
+
 test("a locale-limited run, full run, and replay make 1 Spanish, 1 German, and 0 requests", (t) => {
   const f = fixture(t, { key: "New" }, { es: { key: "Viejo" }, de: { key: "Alt" } }, { key: "Old" });
   passed(f.run(["--locales=es,es", "--summary-path=report.md"], { key: true, replies: [{ input: { key: "Nuevo" } }] }));
