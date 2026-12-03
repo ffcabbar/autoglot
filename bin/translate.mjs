@@ -43,6 +43,8 @@ import {
   chunk,
   parseLockYaml,
   dumpLockYaml,
+  parseLanguineLock,
+  mapLanguineHashes,
   allowedTopLevelNamespaces,
   pickAllowedSource,
   pLimit,
@@ -580,33 +582,60 @@ function importLanguineLock(srcPath) {
     console.error(`[translate] ${srcPath} not found.`);
     process.exit(1);
   }
-  const raw = readFileSync(srcPath, "utf8");
-  const hashes = {};
-  let inFiles = false;
-  let inFile = false;
-  let matchedFile = false;
-  for (const line of raw.split("\n")) {
-    if (/^files:\s*$/.test(line)) { inFiles = true; continue; }
-    if (/^\S/.test(line)) inFiles = false;
-    if (!inFiles) continue;
-    const file = line.match(/^ {2}(\S.*\.json):\s*$/)?.[1];
-    if (/^ {2}\S/.test(line)) {
-      inFile = Boolean(file) && [dirname(srcPath), CWD].some((base) => resolve(base, file) === SOURCE_FILE);
-      matchedFile ||= inFile;
-      continue;
-    }
-    if (!inFile) continue;
-    const m = line.match(/^ {4}(.+):\s*([0-9a-f]{32})\s*$/i);
-    if (m) hashes[m[1].trim().replaceAll("\\.", ".")] = m[2].toLowerCase();
-  }
-  if (!matchedFile) {
+  // Languine writes paths relative to the lock's own directory. Fall back to
+  // the working directory only when nothing matches there, and never merge
+  // entries: a path meant for another catalog must not supply a hash.
+  const all = parseLanguineLock(readFileSync(srcPath, "utf8"));
+  const matching = (base) => all.filter(({ path }) => resolve(base, path) === SOURCE_FILE);
+  let files = matching(dirname(srcPath));
+  if (!files.length) files = matching(CWD);
+  if (!files.length) {
     console.error(`[translate] No entry in ${srcPath} matches ${SOURCE_FILE}. Check --source or --config.`);
     process.exit(1);
   }
+  if (files.length > 1) {
+    console.error(`[translate] ${files.length} entries in ${srcPath} match ${SOURCE_FILE}: ${files.map(({ path }) => JSON.stringify(path)).join(", ")}. Keep one and run the import again.`);
+    process.exit(1);
+  }
+  if (!existsSync(SOURCE_FILE)) {
+    console.error(`[translate] Source file not found: ${SOURCE_FILE}`);
+    process.exit(1);
+  }
+  let source;
+  try {
+    source = readJSON(SOURCE_FILE);
+  } catch (error) {
+    console.error(`[translate] Could not read ${SOURCE_FILE} as JSON: ${error.message}`);
+    process.exit(1);
+  }
+  if (!source || typeof source !== "object" || Array.isArray(source)) {
+    console.error(`[translate] ${SOURCE_FILE} must contain a JSON object at its root.`);
+    process.exit(1);
+  }
+  const [{ entries, unreadable }] = files;
+  const { hashes, arrays, unstorable, stale } = mapLanguineHashes(source, entries);
   const lock = { version: 1, source: LOCK_SOURCE, hashes };
   mkdirSync(dirname(LOCK_FILE), { recursive: true });
   writeFileSync(LOCK_FILE, dumpLockYaml(lock));
   console.log(`[translate] Imported ${Object.keys(hashes).length} hashes from ${srcPath} → ${LOCK_FILE}`);
+  // Say what was left out so the next run's cost is not a surprise.
+  const examples = (keys) => {
+    const shown = keys.slice(0, 3).map((key) => JSON.stringify(key)).join(", ");
+    return keys.length > 3 ? `${shown} (+${keys.length - 3} more)` : shown;
+  };
+  const again = "will be translated again on the next run";
+  if (arrays.length) {
+    console.log(`[translate] Not imported: ${arrays.length} array entries (autoglot hashes a whole array as one value; those arrays ${again}): ${examples(arrays)}`);
+  }
+  if (unstorable.length) {
+    console.log(`[translate] Not imported: ${unstorable.length} entries whose key the lock file cannot store (they ${again}): ${examples(unstorable)}`);
+  }
+  if (unreadable) {
+    console.log(`[translate] Not imported: ${unreadable} lines in ${srcPath} that could not be read (their keys ${again}).`);
+  }
+  if (stale.length) {
+    console.log(`[translate] Ignored: ${stale.length} entries that match no key in ${SOURCE_FILE}: ${examples(stale)}`);
+  }
 }
 
 function renderSummary({ model, processed, skipped, totalIn, totalOut, totalCost, perLocale, dryRun, newKeys, modifiedKeys }) {

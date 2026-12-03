@@ -5,6 +5,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+### Fixed
+
+- `--import-languine` now reads keys that Languine's YAML writer quotes or escapes (such as `"404"`, `"true"`, `"a: b"`, `"@scope"` and keys with quotes or control characters), quoted catalog paths and quoted hashes, so those keys are no longer imported under a wrong name and translated again. Only hashes for keys in the current source catalog are written; Languine's per-item array entries, unreadable lines and stale entries are left out and listed in the output instead of being counted as imported.
+- `--import-languine` matches catalog paths against the Languine lock's own directory before the working directory and stops when more than one entry matches the source, instead of merging hashes from a different catalog and skipping a changed string.
+- `--import-languine` reports a source catalog that is invalid JSON or not a JSON object with a clear message instead of a stack trace.
+
 ## [0.4.3] - 2026-12-01
 
 ### Fixed
