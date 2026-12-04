@@ -9,19 +9,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Translate with OpenAI, Google Gemini, xAI, DeepSeek, OpenRouter, Groq, Mistral, Together AI, a local Ollama server, or any OpenAI-compatible endpoint. Select one with `--provider=<name>`, `"provider"` in `translate.config.json`, or the Action's `provider` input, and set `--model` to one of that provider's model ids. Anthropic remains the default, and existing projects need no changes.
-- `--base-url` and `"baseUrl"` point a provider at another endpoint. `openai-compatible` requires one.
-- Each provider reads its own key variable (`OPENAI_API_KEY`, `GEMINI_API_KEY` or `GOOGLE_API_KEY`, `XAI_API_KEY`, `DEEPSEEK_API_KEY`, and so on). `AUTOGLOT_API_KEY` works for every provider and wins over the provider's variable. Keys are read from the environment only; a config file that contains `apiKey` is refused.
+- Translate with OpenAI, Google Gemini, xAI, DeepSeek, OpenRouter, Groq, Mistral, Together AI, a local Ollama server, or any OpenAI-compatible endpoint. Select one with `--provider=<name>`, `"provider"` in `translate.config.json`, or the Action's `provider` input, and set `--model` to one of that provider's model ids. Anthropic remains the default, and existing projects need no changes. **These providers are verified against simulated responses only. None has been run against its live API yet.**
+- OpenAI and xAI requests use the Responses API with `store: false`. The other presets and `openai-compatible` use Chat Completions.
+- `--base-url` and `"baseUrl"` point a provider at another endpoint. `openai-compatible` requires one. A non-default endpoint is printed as an `Endpoint:` line and added to the summary.
+- Each provider reads its own key variable (`OPENAI_API_KEY`, `GEMINI_API_KEY` or `GOOGLE_API_KEY`, `XAI_API_KEY`, `DEEPSEEK_API_KEY`, and so on) for its own host only. `AUTOGLOT_API_KEY` works for every provider, wins over the provider's variable, and is the only key read when the base URL points somewhere else. Keys are read from the environment only; a config file that contains `apiKey` is refused.
 - Action inputs `api-key`, `provider`, and `base-url`. `anthropic-api-key` keeps working and is no longer marked required, so workflows for other providers can omit it. A missing key still stops the run with an error that names the variable.
 - `"pricing": { "input": <usd>, "output": <usd> }` in the config, in USD per 1M tokens, enables cost reporting for any model.
 - `--chunk-size` / `"chunkSize"` and `--max-output-tokens` / `"maxOutputTokens"` control request size. `"temperature"` in the config sets or removes the sampling temperature.
-- `autoglot init --provider=<name>` writes the provider to the config and the matching secret to the workflow. `autoglot doctor` checks the selected provider's secret and key variable.
+- `autoglot init --provider=<name>` writes the provider to the config and the matching secret to the workflow. For a provider that runs on your machine it skips the workflow. `autoglot doctor` checks the selected provider's secret and key variable.
 
 ### Changed
 
 - Update the Languine comparison in the README and `docs/comparisons.md`: Languine is now MIT-licensed and self-hosted on your own Vercel deployment with Postgres. Correct the stale source-size figures for autoglot, and describe autoglot as an open-source alternative in the package and Action descriptions.
-- Any model id is accepted. A model without a known price used to stop the run with `Unknown model`; it now runs and reports its cost as `n/a`.
-- A reply that is cut off at the output token limit fails immediately with an error that says to lower `chunkSize` or raise `maxOutputTokens`. It used to be retried once and then reported as an omitted translation.
+- Unknown model ids no longer exit with status 1. A model without a known price used to stop the run with `Unknown model`; it now runs and reports its cost as `n/a`.
+- A reply that Anthropic stops at `max_tokens` now fails that locale immediately. Nothing is written for the locale and it stays pending for the next run. Before, the request was sent a second time and the run then failed with an omitted-translation error. The error now says to lower `chunkSize` or raise `maxOutputTokens`.
+- A single wait for a `429` is capped at 120 seconds, and a `retry-after` given as a date is honored.
+- Provider requests do not follow redirects.
+- A network failure or a reply that is not JSON prints a one-line error instead of a stack trace.
+- In the Action, an empty `model` input no longer overrides an `AUTOGLOT_MODEL` set with `env:` in the workflow. A `model` input that is set behaves as before.
+
+### Fixed
+
+- An empty translation for non-empty source text is retried once and then rejected. It used to be written to the catalog and recorded as done.
+- A config value such as `"model": 123` is reported as an error instead of being ignored.
 
 ### Fixed
 

@@ -71,7 +71,7 @@ For a dry run with existing catalogs, see the [basic example](https://github.com
 
 Run `npx autoglot init` in your app directory and choose your target locales. To set them without prompts, use `npx --yes autoglot@0.4.3 init --locales=de,pt-BR`. Setup creates missing files and skips existing paths. Add `--install` to install the suggested runtime libraries. If that install fails, unattended setup exits with an error after printing the retry command.
 
-For GitHub automation, add `ANTHROPIC_API_KEY` to your repository secrets before pushing changes to the source catalog. To scaffold for another provider, pass `--provider=<name>`; setup then writes that provider to the config, uses its secret name in the workflow, and prints which secret to add.
+For GitHub automation, add `ANTHROPIC_API_KEY` to your repository secrets before pushing changes to the source catalog. To scaffold for another provider, pass `--provider=<name>`; setup then writes that provider to the config, uses its secret name in the workflow, and prints which secret to add. For a provider that runs on your machine, such as `ollama`, setup skips the GitHub workflow, because a GitHub runner cannot reach it.
 
 ### Supported frameworks
 
@@ -185,7 +185,7 @@ The action detects pull_request events automatically and pushes translations to 
 | Input | Default | What it does |
 |---|---|---|
 | `anthropic-api-key` | | Anthropic API key. Needed when the provider is `anthropic`. |
-| `api-key` | | API key for any other provider. Wins over `anthropic-api-key`. |
+| `api-key` | | API key for any other provider, and for any provider when `base-url` points at a gateway. Wins over `anthropic-api-key`. |
 | `provider` | `anthropic` | One of the [providers](#providers). Falls back to `provider` in the config. |
 | `model` | `claude-haiku-4-5` for Anthropic | Model id. Every other provider needs one, here or in the config. |
 | `base-url` | the provider's endpoint | API base URL. Needed for `openai-compatible`. |
@@ -243,35 +243,49 @@ Or keep the choice in `translate.config.json`.
 }
 ```
 
-| Provider | API key variable | Example | Notes |
-|---|---|---|---|
-| `anthropic` *(default)* | `ANTHROPIC_API_KEY` | `--model=claude-haiku-4-5` | Default model `claude-haiku-4-5`. |
-| `openai` | `OPENAI_API_KEY` | `--provider=openai --model=<model-id>` | Chat Completions API. |
-| `gemini` | `GEMINI_API_KEY` or `GOOGLE_API_KEY` | `--provider=gemini --model=<model-id>` | Gemini API. If both variables are set, `GOOGLE_API_KEY` wins. |
-| `xai` | `XAI_API_KEY` | `--provider=xai --model=<model-id>` | Grok models. |
-| `deepseek` | `DEEPSEEK_API_KEY` | `--provider=deepseek --model=<model-id>` | |
-| `openrouter` | `OPENROUTER_API_KEY` | `--provider=openrouter --model=<vendor/model-id>` | Pick a model that supports tool calling. |
-| `groq` | `GROQ_API_KEY` | `--provider=groq --model=<model-id>` | |
-| `mistral` | `MISTRAL_API_KEY` | `--provider=mistral --model=<model-id>` | |
-| `together` | `TOGETHER_API_KEY` | `--provider=together --model=<model-id>` | |
-| `ollama` | none | `--provider=ollama --model=<local-model>` | Local server at `http://localhost:11434/v1`. No key. |
-| `openai-compatible` | `AUTOGLOT_API_KEY` (optional) | `--provider=openai-compatible --base-url=<url> --model=<model-id>` | Any endpoint that speaks the OpenAI Chat Completions format. |
+> **Status.** Only `anthropic` has been run against its live API. Every other provider in this table is verified against simulated responses written from the vendor's documentation, and has not yet been run against the live API. Start with `--dry-run`, then try one small locale with `--locales=<code>` before a full run.
+
+| Provider | API key variable | Example | Status | Notes |
+|---|---|---|---|---|
+| `anthropic` *(default)* | `ANTHROPIC_API_KEY` | `--model=claude-haiku-4-5` | Live | Default model `claude-haiku-4-5`. |
+| `openai` | `OPENAI_API_KEY` | `--provider=openai --model=<model-id>` | Simulated only | Responses API, with `store: false`. |
+| `gemini` | `GEMINI_API_KEY` or `GOOGLE_API_KEY` | `--provider=gemini --model=<model-id>` | Simulated only | `generateContent` API. If both variables are set, `GOOGLE_API_KEY` wins. |
+| `xai` | `XAI_API_KEY` | `--provider=xai --model=<model-id>` | Simulated only | Responses API, with `store: false`. |
+| `deepseek` | `DEEPSEEK_API_KEY` | `--provider=deepseek --model=<model-id>` | Simulated only | Thinking mode is turned off for the request, because it rejects a forced tool call. |
+| `openrouter` | `OPENROUTER_API_KEY` | `--provider=openrouter --model=<vendor/model-id>` | Simulated only | Pick a model that supports tool calling. |
+| `groq` | `GROQ_API_KEY` | `--provider=groq --model=<model-id>` | Simulated only | |
+| `mistral` | `MISTRAL_API_KEY` | `--provider=mistral --model=<model-id>` | Simulated only | |
+| `together` | `TOGETHER_API_KEY` | `--provider=together --model=<model-id>` | Simulated only | |
+| `ollama` | none | `--provider=ollama --model=<local-model>` | Simulated only | Local server at `http://localhost:11434/v1`. No key. |
+| `openai-compatible` | `AUTOGLOT_API_KEY` (optional) | `--provider=openai-compatible --base-url=<url> --model=<model-id>` | Simulated only | Any endpoint that speaks the OpenAI Chat Completions format. |
 
 Use the model ids from your provider's own documentation. Only Anthropic has a default model; every other provider needs `--model` or `"model"` in the config, and autoglot says so if it is missing.
 
-**Other vendors and local servers.** `openai-compatible` works with any service that documents an OpenAI-compatible Chat Completions endpoint with tool calling, for example LM Studio's local server at `http://localhost:1234/v1`. If your vendor documents one (Alibaba Qwen on DashScope, Moonshot Kimi, Zhipu GLM, a vLLM server, and so on), take the base URL from its documentation and pass it with `--base-url` or `"baseUrl"`. autoglot ships presets only for endpoints checked against the vendor's documentation, so these have none. `--base-url` also overrides the endpoint of any named provider, for example to route Anthropic requests through a gateway.
+**Other vendors and local servers.** `openai-compatible` is for any service that documents an OpenAI-compatible Chat Completions endpoint with tool calling, for example LM Studio's local server at `http://localhost:1234/v1`. If your vendor documents one (Alibaba Qwen on DashScope, Moonshot Kimi, Zhipu GLM, a vLLM server, and so on), take the base URL from its documentation and pass it with `--base-url` or `"baseUrl"`. None of these has been tried, and autoglot ships no preset for them.
+
+**Base URLs.**
+
+- Give the API base, not the full endpoint: `https://api.example.com/v1`, not `https://api.example.com/v1/chat/completions`. autoglot adds the path and rejects a pasted endpoint, a query string, a fragment, or a URL with a username or password.
+- For `anthropic`, the base is the API root. `https://gateway.example` and `https://gateway.example/v1` both send to `/v1/messages`.
+- A `baseUrl` belongs to the provider it was written for. If the config sets `provider` and `baseUrl` and you pick a different provider with `--provider`, the config's `baseUrl` and `model` are ignored (with a warning for the URL), and you pass `--model` yourself. The same holds for `AUTOGLOT_BASE_URL` and `AUTOGLOT_MODEL` against a provider set in the config.
+- Whenever requests go anywhere other than the provider's own endpoint, the run prints an `Endpoint:` line and adds it to the summary.
+- Redirects are not followed.
 
 **API keys.**
 
 - Keys are read from environment variables only. autoglot refuses to run if `translate.config.json` contains an `apiKey` field, and there is no key flag.
 - `AUTOGLOT_API_KEY` works for every provider and wins over the provider's own variable.
-- `openai-compatible` and `ollama` read only `AUTOGLOT_API_KEY`, so a key for another vendor in your shell is never sent to an endpoint you typed in.
-- The key is sent to the provider's base URL. If you change `baseUrl`, the key goes to that host.
+- A vendor variable such as `ANTHROPIC_API_KEY` or `OPENAI_API_KEY` is used only for that vendor's own host. **To route any provider through a gateway or proxy, set `AUTOGLOT_API_KEY`** (Action input `api-key`). With a custom base URL and only the vendor variable set, the run stops before any request and names the host. This keeps an edited `baseUrl` from carrying a vendor key to another server.
+- `openai-compatible` and `ollama` read only `AUTOGLOT_API_KEY`.
+- `AUTOGLOT_API_KEY` is sent to whatever base URL is configured. Review changes to `baseUrl` in `translate.config.json` as you would review a change to a workflow.
+- A key is not sent over plain `http` to another machine. Use `https`, or set `"allowInsecureHttp": true` (or `--allow-insecure-http`) if you accept the risk. `http://localhost` is allowed.
 - Your source strings are sent to the provider you select. Check that provider's data-handling terms.
 
-**Structured output is required.** Every provider is asked for a forced tool or function call and autoglot reads only that call. If a model answers in prose, returns arguments that are not valid JSON, or omits a key, autoglot retries once and then fails without writing that locale. If a reply is cut off at the output limit, the run fails at once and tells you to lower `chunkSize` or raise `maxOutputTokens`. Ollama's OpenAI-compatible endpoint does not support forcing a tool call, so a local model has to choose the tool by itself; use a model with reliable tool calling.
+**Structured output is required.** Every provider is asked for a forced tool or function call and autoglot reads only that call. If a model answers in prose, returns arguments that are not valid JSON, omits a key, or returns an empty string for real text, autoglot retries once and then fails without writing that locale. If a reply is cut off at the output limit, or the provider refuses, blocks, or reports an error inside the reply, the run fails at once without a second request. Ollama's OpenAI-compatible endpoint does not support forcing a tool call, so a local model has to choose the tool by itself; use a model with reliable tool calling. Local models often have small context windows, so lower `chunkSize` (for example `"chunkSize": 25`) if replies are cut off or keys go missing.
 
-**Request parameters.** Anthropic requests keep `max_tokens: 8192` and `temperature: 0`. For other providers autoglot sends no output limit unless you set `maxOutputTokens`, because reasoning models count their thinking against it. `temperature: 0` is sent where the provider documents it and left out for OpenAI and xAI; set `"temperature"` in the config to a number to send one, or to `null` to leave it out.
+**Rate limits.** A `429` is retried up to five times, waiting for the provider's `retry-after` (seconds or a date), capped at 120 seconds per wait. A `429` that reports exhausted quota or credit is not retried.
+
+**Request parameters.** Anthropic requests keep `max_tokens: 8192` and `temperature: 0`. For other providers autoglot sends no output limit unless you set `maxOutputTokens`, because reasoning models count their thinking against it. `temperature: 0` is sent where the provider documents it and left out for OpenAI; set `"temperature"` in the config to a number to send one, or to `null` to leave it out.
 
 See [`examples/providers`](https://github.com/ffcabbar/autoglot/tree/main/examples/providers) for a keyless dry run with a non-default provider.
 
@@ -308,6 +322,7 @@ See [`examples/providers`](https://github.com/ffcabbar/autoglot/tree/main/exampl
 | `chunkSize` | `200` | Keys sent per request. Lower it if a reply is cut off. |
 | `maxOutputTokens` | `8192` for Anthropic, provider default otherwise | Output token limit per request. |
 | `temperature` | per provider | A number to send, or `null` to leave it out of the request. |
+| `allowInsecureHttp` | `false` | Allow sending an API key over plain `http` to a host other than this machine. |
 | `glossary` | `[]` | Product/brand names the model must keep verbatim. |
 | `namespaceContext` | `{}` | Hint the model about each top-level namespace. Improves quality. |
 | `namespaces` | `{}` | Map namespaces to their target locale lists. Other namespaces go to all target locales. |
@@ -324,6 +339,7 @@ See [`examples/providers`](https://github.com/ffcabbar/autoglot/tree/main/exampl
 --base-url=<url>         Override the provider's API base URL.
 --chunk-size=<n>         Keys per request (default: 200).
 --max-output-tokens=<n>  Output token limit per request.
+--allow-insecure-http    Allow sending an API key over plain http to another machine.
 --source=<path>          Override config.source.
 --messages-dir=<path>    Override config.messagesDir.
 --lock-file=<path>       Override config.lockFile.
@@ -334,7 +350,7 @@ See [`examples/providers`](https://github.com/ffcabbar/autoglot/tree/main/exampl
 -h, --help               Print help and exit.
 ```
 
-Each setting is resolved in this order: CLI flag, then `translate.config.json`, then environment (`AUTOGLOT_PROVIDER`, `AUTOGLOT_MODEL`, `AUTOGLOT_BASE_URL`), then the built-in default.
+Each setting is resolved in this order: CLI flag, then `translate.config.json`, then environment (`AUTOGLOT_PROVIDER`, `AUTOGLOT_MODEL`, `AUTOGLOT_BASE_URL`), then the built-in default. A model or base URL from a lower level is used only if that level was set up for the provider that ends up selected; see [Base URLs](#providers).
 
 Use `--locales=es` to translate only Spanish. Later runs reuse that work if the source string is still the same and the translation is present. After an English edit in a project with Spanish and German catalogs, running `--locales=es` and then running without the flag sends the changed string once for Spanish and once for German. Existing v1 lock files work as-is. Keep the updated lock file with the catalogs so later runs can reuse the recorded progress.
 
@@ -418,7 +434,7 @@ JSON covers ~95% of JS app i18n. Adding YAML / `.strings` / Android XML triples 
 <details>
 <summary><strong>Can I use OpenAI, Gemini, Grok, DeepSeek, or a local model?</strong></summary>
 
-Yes. Anthropic is the default, and `--provider` selects OpenAI, Gemini, xAI, DeepSeek, OpenRouter, Groq, Mistral, Together AI, Ollama, or any OpenAI-compatible endpoint. You bring the key and the model id. See [Providers](#providers).
+Yes. Anthropic is the default, and `--provider` selects OpenAI, Gemini, xAI, DeepSeek, OpenRouter, Groq, Mistral, Together AI, Ollama, or any OpenAI-compatible endpoint. You bring the key and the model id. These providers are verified against simulated responses only and have not yet been run against the live APIs. See [Providers](#providers).
 
 </details>
 
@@ -446,7 +462,7 @@ Add them to `glossary` in `translate.config.json`. They'll be passed to the mode
 ## Roadmap
 
 - [x] **v0.1** — Anthropic, JSON, GitHub Action, Languine importer, parallel locales, lock file
-- [x] Multi-provider — OpenAI, Gemini, xAI, DeepSeek, and OpenAI-compatible endpoints
+- [x] Multi-provider — OpenAI, Gemini, xAI, DeepSeek, and OpenAI-compatible endpoints (simulated responses only so far)
 - [ ] Provider-fallback chain
 - [ ] **v0.3** — YAML / `.strings` / Android XML formats (gated on demand)
 - [ ] **v0.4** — Hosted GitHub App (real bot avatar, one-click install) — paid tier, OSS still first-class
@@ -458,7 +474,7 @@ See the [roadmap](ROADMAP.md) for upcoming work and the [open issues](https://gi
 Issues, PRs, and bug reports welcome. The codebase is intentionally tiny:
 
 - `bin/translate.mjs` (≈ 650 lines) — the translation engine
-- `bin/providers/` — one small module per wire format (Anthropic, OpenAI-compatible, Gemini) plus the preset list
+- `bin/providers/` — one small module per wire format (Anthropic, OpenAI Responses, OpenAI-compatible Chat Completions, Gemini) plus the preset list
 - `bin/helpers.mjs` — pure helpers
 - `tests/helpers.test.mjs` — `node:test` suite, runs offline
 
