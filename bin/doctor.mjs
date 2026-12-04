@@ -41,13 +41,17 @@ export async function run(argv = []) {
   let provider = null;
   try {
     provider = resolveProvider({ args, config: paths.config || {}, env: process.env });
-    if (provider.name !== "anthropic") {
+    for (const warning of provider.warnings) w(warning);
+    if (provider.name !== "anthropic" || provider.endpoint) {
       ok(`Provider ${provider.name}, model ${provider.model}, endpoint ${provider.baseUrl}.`);
+    }
+    if (provider.customEndpoint && provider.def.keyEnv.length) {
+      info(`The endpoint is not ${provider.label}'s own, so only AUTOGLOT_API_KEY (Action input: api-key) is used as the key.`);
     }
   } catch (errObj) {
     e(errObj.message);
   }
-  const keyVars = provider ? keyNames(provider.def) : ["ANTHROPIC_API_KEY"];
+  const keyVars = provider ? keyNames(provider.def, provider.baseUrl) : ["ANTHROPIC_API_KEY"];
   const keyRequired = provider ? provider.def.keyRequired : true;
 
   // 2. Source file
@@ -98,7 +102,7 @@ export async function run(argv = []) {
 
   if (foundWorkflow) {
     ok(`Workflow ${relative(cwd, foundWorkflow.path) || foundWorkflow.path} uses ffcabbar/autoglot.`);
-    if (!provider || provider.name === "anthropic") {
+    if (!provider || (provider.name === "anthropic" && !provider.customEndpoint)) {
       if (foundWorkflow.content.includes("ANTHROPIC_API_KEY")) {
         ok("Workflow references ANTHROPIC_API_KEY secret.");
       } else {
@@ -130,7 +134,7 @@ export async function run(argv = []) {
   }
 
   // 6. API key in env (only relevant for local runs). The value is never printed.
-  if (!provider || provider.name === "anthropic") {
+  if (!provider || (provider.name === "anthropic" && !provider.customEndpoint)) {
     if (process.env.ANTHROPIC_API_KEY) {
       ok("ANTHROPIC_API_KEY set in current shell.");
     } else if (process.env[GENERIC_KEY_ENV]) {
@@ -139,7 +143,7 @@ export async function run(argv = []) {
       info("ANTHROPIC_API_KEY not set in this shell — fine for CI; only needed for local runs.");
     }
   } else {
-    const { source } = resolveApiKey(provider.def);
+    const { source } = resolveApiKey(provider.def, process.env, provider.baseUrl);
     if (source) ok(`${source} set in current shell.`);
     else if (keyRequired) info(`${keyVars[0]} not set in this shell — fine for CI; only needed for local runs.`);
     else info(`No API key set in this shell — fine if your ${provider.label} endpoint needs none.`);

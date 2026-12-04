@@ -9,21 +9,25 @@ const overrides = {
   "messages-dir": process.env.AUTOGLOT_MESSAGES_DIR,
   "lock-file": process.env.AUTOGLOT_LOCK_FILE,
   config: process.env.AUTOGLOT_CONFIG,
-  model: process.env.AUTOGLOT_MODEL,
-  provider: process.env.AUTOGLOT_PROVIDER,
-  "base-url": process.env.AUTOGLOT_BASE_URL,
+  // The action passes these inputs under private AUTOGLOT_INPUT_* names, so
+  // an input that was left empty cannot blank out AUTOGLOT_MODEL,
+  // AUTOGLOT_PROVIDER or AUTOGLOT_BASE_URL set with `env:` in the workflow.
+  model: process.env.AUTOGLOT_INPUT_MODEL,
+  provider: process.env.AUTOGLOT_INPUT_PROVIDER,
+  "base-url": process.env.AUTOGLOT_INPUT_BASE_URL,
 };
 
-// The action passes its key inputs under private names so an input that was
-// left empty cannot blank out a key the workflow set with `env:`. Keys reach
-// the CLI through its environment only, never as an argument.
+// Key inputs travel the same way. Keys reach the CLI through its environment
+// only, never as an argument.
 const env = { ...process.env };
 for (const [input, name] of [
   ["AUTOGLOT_INPUT_ANTHROPIC_API_KEY", "ANTHROPIC_API_KEY"],
   ["AUTOGLOT_INPUT_API_KEY", "AUTOGLOT_API_KEY"],
 ]) {
   if (env[input]) env[name] = env[input];
-  delete env[input];
+}
+for (const name of Object.keys(env)) {
+  if (name.startsWith("AUTOGLOT_INPUT_")) delete env[name];
 }
 
 function run(command, args) {

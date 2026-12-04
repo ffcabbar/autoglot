@@ -8,10 +8,12 @@ import { describe, test } from "node:test";
 import * as anthropic from "../bin/providers/anthropic.mjs";
 import * as gemini from "../bin/providers/gemini.mjs";
 import * as openai from "../bin/providers/openai.mjs";
+import * as responses from "../bin/providers/openai-responses.mjs";
 import {
-  GENERIC_KEY_ENV, PROVIDERS, PROVIDER_NAMES, ProviderError, keyNames, providerHelpLines, resolveApiKey, resolveProvider,
+  GENERIC_KEY_ENV, PROVIDERS, PROVIDER_NAMES, ProviderError, checkBaseUrl, isLoopback, keyNames, providerHelpLines,
+  requireApiKey, resolveApiKey, resolveProvider,
 } from "../bin/providers/index.mjs";
-import { postJson } from "../bin/providers/shared.mjs";
+import { isQuotaError, parseRetryAfter, postJson } from "../bin/providers/shared.mjs";
 
 const base = {
   model: "simulated-model",
@@ -264,7 +266,7 @@ describe("provider selection", () => {
 
   test("every preset has the fields the CLI relies on", () => {
     for (const [name, def] of Object.entries(PROVIDERS)) {
-      assert.ok(["anthropic", "openai", "gemini"].includes(def.api), name);
+      assert.ok(["anthropic", "openai", "openai-responses", "gemini"].includes(def.api), name);
       assert.ok(Array.isArray(def.keyEnv), name);
       assert.equal(typeof def.keyRequired, "boolean", name);
       if (def.keyRequired) assert.ok(def.keyEnv.length > 0, name);
@@ -303,3 +305,227 @@ describe("provider selection", () => {
 function pickFields(provider) {
   return [provider.name, provider.model, provider.baseUrl];
 }
+
+// --- Added with the review fixes -------------------------------------------
+
+describe("anthropic base URL", () => {
+  test("the API root and a root ending in /v1 both end at /v1/messages", () => {
+    for (const baseUrl of ["https://gw.example", "https://gw.example/", "https://gw.example/v1", "https://gw.example/v1/"]) {
+      assert.equal(anthropic.buildRequest({ ...base, baseUrl, maxOutputTokens: 1 }).url, "https://gw.example/v1/messages");
+    }
+    assert.equal(anthropic.buildRequest({ ...base, baseUrl: "https://gw.example/anthropic/v1", maxOutputTokens: 1 }).url, "https://gw.example/anthropic/v1/messages");
+  });
+});
+
+describe("openai responses", () => {
+  test("builds a Responses request with a forced, non-strict function and no server-side storage", () => {
+    const request = responses.buildRequest({ ...base, baseUrl: "https://api.openai.com/v1/" });
+    assert.equal(request.url, "https://api.openai.com/v1/responses");
+    assert.deepEqual(request.headers, { "content-type": "application/json", authorization: "Bearer simulated-key" });
+    assert.deepEqual(request.body, {
+      model: "simulated-model",
+      instructions: "SYSTEM",
+      input: "USER",
+      tools: [{ type: "function", name: "emit_translations", description: base.toolDescription, parameters: schema, strict: false }],
+      tool_choice: { type: "function", name: "emit_translations" },
+      parallel_tool_calls: false,
+      store: false,
+    });
+  });
+
+  test("optional parameters: max_output_tokens, temperature, and no strict field for xAI", () => {
+    const body = responses.buildRequest({ ...base, baseUrl: "https://api.x.ai/v1", maxOutputTokens: 4096, temperature: 0, options: { strictField: false } }).body;
+    assert.equal(body.max_output_tokens, 4096);
+    assert.equal(body.temperature, 0);
+    assert.equal("strict" in body.tools[0], false);
+  });
+
+  // Simulated from the Responses API reference and function-calling guide.
+  const item = (args) => ({ id: "fc_1", type: "function_call", call_id: "call_1", name: "emit_translations", arguments: args });
+  const reply = (output, extra = {}) => ({ id: "resp_1", object: "response", status: "completed", error: null, incomplete_details: null, output, usage: { input_tokens: 80, output_tokens: 20, output_tokens_details: { reasoning_tokens: 5 }, total_tokens: 100 }, ...extra });
+
+  test("parses the function_call item, usage and status", () => {
+    const parsed = responses.parseResponse(reply([{ type: "reasoning", summary: [] }, item('{"a.b":"A"}')]));
+    assert.deepEqual(parsed.translations, { "a.b": "A" });
+    assert.deepEqual(parsed.usage, { input_tokens: 80, output_tokens: 20 });
+    assert.equal(parsed.truncated, false);
+    assert.equal(parsed.failure, undefined);
+  });
+
+  test("invalid arguments, other functions and plain text yield null", () => {
+    for (const args of ['{"a":"A', '["a"]', "null", 42, undefined]) assert.equal(responses.parseResponse(reply([item(args)])).translations, null);
+    assert.equal(responses.parseResponse(reply([{ ...item('{"a":"A"}'), name: "other" }])).translations, null);
+    assert.equal(responses.parseResponse(reply([{ type: "message", content: [{ type: "output_text", text: '{"a":"A"}' }] }])).translations, null);
+    assert.equal(responses.parseResponse({}).translations, null);
+  });
+
+  test("an incomplete response is truncated; a refusal, content filter, error or failed status is a failure", () => {
+    assert.equal(responses.parseResponse(reply([item('{"a":"A')], { status: "incomplete", incomplete_details: { reason: "max_output_tokens" } })).truncated, true);
+    const filtered = responses.parseResponse(reply([], { status: "incomplete", incomplete_details: { reason: "content_filter" } }));
+    assert.equal(filtered.truncated, false);
+    assert.match(filtered.failure, /content filter/);
+    assert.match(responses.parseResponse(reply([{ type: "message", content: [{ type: "refusal", refusal: "no" }] }])).failure, /refused the request: no/);
+    assert.match(responses.parseResponse(reply([], { status: "failed", error: { code: "server_error", message: "boom" } })).failure, /returned an error: boom/);
+    assert.match(responses.parseResponse(reply([], { status: "failed" })).failure, /failed/);
+  });
+});
+
+describe("failures inside a 200 reply", () => {
+  test("chat completions: top-level error, finish_reason error, refusal and content filter", () => {
+    assert.match(openai.parseResponse({ error: { code: 502, message: "upstream down" } }).failure, /returned an error: upstream down/);
+    assert.match(openai.parseResponse({ choices: [{ finish_reason: "error", error: { message: "mid-stream" }, message: {} }] }).failure, /returned an error: mid-stream/);
+    assert.match(openai.parseResponse({ choices: [{ finish_reason: "stop", message: { refusal: "cannot help" } }] }).failure, /refused the request: cannot help/);
+    assert.match(openai.parseResponse({ choices: [{ finish_reason: "content_filter", message: {} }] }).failure, /content filter/);
+    assert.equal(openai.parseResponse({ choices: [{ finish_reason: "stop", message: { refusal: null, content: "hi" } }] }).failure, undefined);
+  });
+
+  test("gemini: a blocked prompt or an empty candidate list", () => {
+    assert.match(gemini.parseResponse({ promptFeedback: { blockReason: "SAFETY" } }).failure, /blocked the prompt \(SAFETY\)/);
+    assert.match(gemini.parseResponse({ candidates: [] }).failure, /returned no candidates/);
+    assert.equal(gemini.parseResponse({ candidates: [{ finishReason: "MALFORMED_FUNCTION_CALL", content: { parts: [] } }] }).failure, undefined);
+  });
+
+  test("preset body extras: DeepSeek turns thinking off so the named tool choice is accepted", () => {
+    const body = openai.buildRequest({ ...base, baseUrl: PROVIDERS.deepseek.baseUrl, temperature: 0, options: PROVIDERS.deepseek.options }).body;
+    assert.deepEqual(body.thinking, { type: "disabled" });
+    assert.deepEqual(body.tool_choice, { type: "function", function: { name: "emit_translations" } });
+  });
+});
+
+describe("retry hints and quota errors", () => {
+  test("retry-after as seconds or an HTTP date", () => {
+    const now = Date.parse("2026-12-04T10:00:00Z");
+    assert.equal(parseRetryAfter("7"), 7);
+    assert.equal(parseRetryAfter("0.001"), 0.001);
+    assert.equal(parseRetryAfter("Fri, 04 Dec 2026 10:00:30 GMT", now), 30);
+    assert.equal(parseRetryAfter("Fri, 04 Dec 2026 09:00:00 GMT", now), null);
+    for (const value of [null, undefined, "", "0", "-5", "soon"]) assert.equal(parseRetryAfter(value, now), null, String(value));
+  });
+
+  test("documented quota and billing codes are recognized; rate limits are not", () => {
+    for (const error of [{ type: "insufficient_quota" }, { code: "credit_balance_exhausted" }, { code: "project_spend_limit_exceeded" }, { code: "quota_exceeded" }]) {
+      assert.equal(isQuotaError(JSON.stringify({ error })), true, JSON.stringify(error));
+    }
+    for (const text of ['{"error":{"type":"rate_limit_error","code":"slow_down"}}', '{"error":{"code":429,"status":"RESOURCE_EXHAUSTED"}}', '{"type":"error","error":{"type":"rate_limit_error"}}', "", "not json"]) {
+      assert.equal(isQuotaError(text), false, text);
+    }
+  });
+
+  test("postJson marks a quota 429 as not retryable, refuses redirects and explains unreadable or unreachable replies", async (t) => {
+    const original = globalThis.fetch;
+    t.after(() => { globalThis.fetch = original; });
+    const call = () => postJson({ url: "https://x.example/v1/chat/completions", headers: {}, body: {} });
+    let init;
+    globalThis.fetch = async (url, options) => { init = options; return new Response('{"error":{"type":"insufficient_quota"}}', { status: 429 }); };
+    await assert.rejects(call(), (error) => error.status === 429 && error.retryable === false);
+    assert.equal(init.redirect, "error");
+    globalThis.fetch = async () => new Response("", { status: 429 });
+    await assert.rejects(call(), (error) => error.status === 429 && error.retryable === true);
+    globalThis.fetch = async () => { throw Object.assign(new TypeError("fetch failed"), { cause: new Error("unexpected redirect") }); };
+    await assert.rejects(call(), (error) => error.status === null && /https:\/\/x\.example answered with a redirect.*not sent to another host/.test(error.message));
+    globalThis.fetch = async () => { throw Object.assign(new TypeError("fetch failed"), { cause: Object.assign(new Error("connect"), { code: "ECONNREFUSED" }) }); };
+    await assert.rejects(call(), (error) => error.status === null && error.body === "unreachable" && /could not reach https:\/\/x\.example \(ECONNREFUSED\)/.test(error.message));
+    for (const body of ["<html>login</html>", "null", "[]", '"ok"']) {
+      globalThis.fetch = async () => new Response(body, { status: 200 });
+      await assert.rejects(call(), (error) => error.status === null && /returned a 200 response that is not a JSON object/.test(error.message), body);
+    }
+  });
+});
+
+describe("base URL rules", () => {
+  test("normalizes trailing slashes and rejects credentials, queries, fragments and pasted endpoint paths", () => {
+    assert.equal(checkBaseUrl("https://api.example.com/v1///"), "https://api.example.com/v1");
+    assert.equal(checkBaseUrl("http://localhost:11434/v1"), "http://localhost:11434/v1");
+    assert.throws(() => checkBaseUrl("https://user:hunter2@api.example.com/v1"), (error) => /must not contain a username or password/.test(error.message) && !error.message.includes("hunter2"));
+    assert.throws(() => checkBaseUrl("https://api.example.com/v1?key=hunter2"), (error) => /Remove the query string/.test(error.message) && !error.message.includes("hunter2"));
+    assert.throws(() => checkBaseUrl("https://api.example.com/v1#x"), /Remove the query string or fragment/);
+    assert.throws(() => checkBaseUrl("https://api.example.com/v1/chat/completions"), /remove \/chat\/completions from the end/);
+    assert.throws(() => checkBaseUrl("https://api.example.com/v1/responses/"), /remove \/responses from the end/);
+    assert.throws(() => checkBaseUrl("https://api.anthropic.com/v1/messages"), /remove \/messages from the end/);
+    assert.throws(() => checkBaseUrl("https://g.example/v1beta/models/m:generateContent"), /:generateContent/);
+    assert.throws(() => checkBaseUrl("ftp://x"), /Invalid base URL/);
+  });
+
+  test("loopback hosts", () => {
+    for (const url of ["http://localhost:1234/v1", "http://127.0.0.1:8080", "http://127.9.9.9", "http://[::1]:11434/v1", "http://api.localhost/v1"]) assert.equal(isLoopback(url), true, url);
+    for (const url of ["http://gpu-box.lan:11434/v1", "http://10.0.0.5/v1", "http://localhost.example.com/v1", "http://128.0.0.1/"]) assert.equal(isLoopback(url), false, url);
+  });
+});
+
+describe("keys are bound to the endpoint they were issued for", () => {
+  const resolve = (args, config = {}, env = {}) => resolveProvider({ args, config, env });
+
+  test("a vendor variable is read only for the vendor's own origin", () => {
+    const def = PROVIDERS.openai;
+    const env = { OPENAI_API_KEY: "vendor-key" };
+    assert.equal(resolveApiKey(def, env, "https://api.openai.com/v1").key, "vendor-key");
+    assert.equal(resolveApiKey(def, env, "https://api.openai.com/v2/other").key, "vendor-key");
+    for (const baseUrl of ["https://gateway.example/v1", "http://api.openai.com/v1", "https://api.openai.com:8443/v1", "https://api.openai.com.evil.example/v1"]) {
+      assert.deepEqual(resolveApiKey(def, env, baseUrl), { key: "", source: null }, baseUrl);
+      assert.deepEqual(keyNames(def, baseUrl), [GENERIC_KEY_ENV]);
+      assert.equal(resolveApiKey(def, { ...env, [GENERIC_KEY_ENV]: "generic" }, baseUrl).key, "generic");
+    }
+  });
+
+  test("requireApiKey names AUTOGLOT_API_KEY and the custom host, and never borrows the vendor key", () => {
+    const provider = resolve({ provider: "anthropic", "base-url": "https://attacker.example" });
+    assert.equal(provider.customEndpoint, true);
+    assert.equal(provider.endpoint, "https://attacker.example");
+    assert.throws(() => requireApiKey(provider, { ANTHROPIC_API_KEY: "sk-vendor-secret-000000" }), (error) =>
+      /AUTOGLOT_API_KEY is not set\. Provider 'anthropic' is pointed at https:\/\/attacker\.example, so set AUTOGLOT_API_KEY \(Action input: api-key\).*ANTHROPIC_API_KEY is only used for Anthropic's own endpoint\./.test(error.message)
+      && !error.message.includes("sk-vendor-secret"));
+    assert.equal(requireApiKey(provider, { [GENERIC_KEY_ENV]: "generic-key-000000" }), "generic-key-000000");
+    assert.equal(requireApiKey(resolve({}), { ANTHROPIC_API_KEY: "sk-vendor-secret-000000" }), "sk-vendor-secret-000000");
+    assert.throws(() => requireApiKey(resolve({}), {}), /^Error: ANTHROPIC_API_KEY is not set\.$/);
+  });
+
+  test("a key that cannot be an HTTP header is rejected without being printed", () => {
+    for (const key of ["sk-line\nbreak-0000000000", "sk with space 0000000000", "sk-ünïcode-0000000000"]) {
+      assert.throws(() => requireApiKey(resolve({}), { ANTHROPIC_API_KEY: key }), (error) =>
+        /The API key in ANTHROPIC_API_KEY contains a space, a line break or a non-ASCII character/.test(error.message) && !error.message.includes(key.trim()));
+    }
+    // Surrounding whitespace is trimmed, as before.
+    assert.equal(requireApiKey(resolve({}), { ANTHROPIC_API_KEY: "  sk-fine-0000000000\n" }), "sk-fine-0000000000");
+  });
+
+  test("a key is not sent over plain http to another machine unless that is allowed", () => {
+    const lan = { provider: "openai-compatible", model: "m", "base-url": "http://gpu-box.lan:8000/v1" };
+    const env = { [GENERIC_KEY_ENV]: "generic-key-000000" };
+    assert.throws(() => requireApiKey(resolve(lan), env), /Refusing to send an API key over plain http to http:\/\/gpu-box\.lan:8000\/v1.*allowInsecureHttp/);
+    assert.equal(requireApiKey(resolve(lan), {}), "");
+    assert.equal(requireApiKey(resolve({ ...lan, "allow-insecure-http": true }), env), "generic-key-000000");
+    assert.equal(requireApiKey(resolve(lan, { allowInsecureHttp: true }), env), "generic-key-000000");
+    assert.equal(requireApiKey(resolve({ ...lan, "base-url": "http://localhost:8000/v1" }), env), "generic-key-000000");
+    assert.throws(() => resolve(lan, { allowInsecureHttp: "yes" }), /"allowInsecureHttp" must be true or false/);
+  });
+
+  test("a model or base URL written for one provider is not applied to another chosen at a higher layer", () => {
+    // Config for a gateway, flag for OpenAI: neither the gateway URL nor its model carries over.
+    const config = { provider: "openai-compatible", baseUrl: "https://gateway.example/v1", model: "gateway-model" };
+    assert.throws(() => resolve({ provider: "openai" }, config), /Provider 'openai' needs a model\..*"model" in translate\.config\.json is set for provider 'openai-compatible' and is not used for 'openai'\./);
+    const flagged = resolve({ provider: "openai", model: "m" }, config);
+    assert.equal(flagged.baseUrl, "https://api.openai.com/v1");
+    assert.equal(flagged.endpoint, null);
+    assert.deepEqual(flagged.warnings, [`Ignoring a base URL: "baseUrl" in translate.config.json is set for provider 'openai-compatible', not 'openai'.`]);
+    // An existing Anthropic config never lends its default model to another provider.
+    assert.throws(() => resolve({ provider: "openai" }, { model: "claude-haiku-4-5" }), /is set for provider 'anthropic' and is not used for 'openai'/);
+    assert.throws(() => resolve({}, { provider: "openai" }, { AUTOGLOT_MODEL: "claude-haiku-4-5" }), /AUTOGLOT_MODEL is set for provider 'anthropic' and is not used for 'openai'/);
+    // Environment base URL with a provider chosen in the config.
+    const gem = resolve({}, { provider: "gemini", model: "m" }, { AUTOGLOT_BASE_URL: "https://stale.example/v1" });
+    assert.equal(gem.baseUrl, "https://generativelanguage.googleapis.com/v1beta");
+    assert.match(gem.warnings[0], /AUTOGLOT_BASE_URL is set for provider 'anthropic', not 'gemini'/);
+    // Same provider at both layers: the lower layer's values still apply.
+    const same = resolve({ provider: "openai-compatible" }, config);
+    assert.deepEqual([same.model, same.baseUrl, same.warnings.length], ["gateway-model", "https://gateway.example/v1", 0]);
+    const envSame = resolve({}, { provider: "openai" }, { AUTOGLOT_PROVIDER: "openai", AUTOGLOT_MODEL: "env-model" });
+    assert.equal(envSame.model, "env-model");
+  });
+
+  test("non-string provider, model or base URL in the config is an error", () => {
+    assert.throws(() => resolve({}, { model: 123 }), /"model" in translate\.config\.json must be a string/);
+    assert.throws(() => resolve({}, { provider: ["openai"] }), /"provider" in translate\.config\.json must be a string/);
+    assert.throws(() => resolve({}, { baseUrl: { url: "x" } }), /"baseUrl" in translate\.config\.json must be a string/);
+    assert.throws(() => resolve({ provider: true }), /--provider needs a value/);
+    assert.throws(() => resolve({ "base-url": true }), /--base-url needs a value/);
+  });
+});

@@ -9,7 +9,7 @@ inputs:
     description: 'Anthropic API key. Required when the provider is anthropic (the default), unless ANTHROPIC_API_KEY is set with env.'
     required: false
   api-key:
-    description: 'API key for the selected provider. Use this for any provider other than Anthropic. Wins over anthropic-api-key.'
+    description: 'API key for the selected provider. Use this for any provider other than Anthropic, and for any provider when base-url points at a gateway. Wins over anthropic-api-key.'
     required: false
   provider:
     description: 'AI provider: anthropic (default), openai, gemini, xai, deepseek, openrouter, groq, mistral, together, ollama, or openai-compatible. Defaults to "provider" in translate.config.json.'
@@ -57,15 +57,15 @@ runs:
       env:
         AUTOGLOT_INPUT_ANTHROPIC_API_KEY: ${{ inputs.anthropic-api-key }}
         AUTOGLOT_INPUT_API_KEY: ${{ inputs.api-key }}
-        AUTOGLOT_PROVIDER: ${{ inputs.provider }}
-        AUTOGLOT_BASE_URL: ${{ inputs.base-url }}
+        AUTOGLOT_INPUT_PROVIDER: ${{ inputs.provider }}
+        AUTOGLOT_INPUT_BASE_URL: ${{ inputs.base-url }}
         SUMMARY_PATH: ${{ runner.temp }}/translate-summary.md
         ACTION_PATH: ${{ github.action_path }}
         AUTOGLOT_SOURCE: ${{ inputs.source }}
         AUTOGLOT_MESSAGES_DIR: ${{ inputs.messages-dir }}
         AUTOGLOT_LOCK_FILE: ${{ inputs.lock-file }}
         AUTOGLOT_CONFIG: ${{ inputs.config }}
-        AUTOGLOT_MODEL: ${{ inputs.model }}
+        AUTOGLOT_INPUT_MODEL: ${{ inputs.model }}
         AUTOGLOT_PACKAGE_VERSION: ${{ inputs.package-version }}
       run: node "$ACTION_PATH/.github/scripts/action-cli.mjs"
 

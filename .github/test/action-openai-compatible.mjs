@@ -1,9 +1,9 @@
 // Simulated OpenAI-compatible endpoint for the composite action's
-// `provider` + `api-key` inputs. No network, no real key.
+// `provider`, `base-url` and `api-key` inputs. No network, no real key.
 import assert from "node:assert/strict";
 
 globalThis.fetch = async (url, request) => {
-  assert.equal(url, "https://api.openai.com/v1/chat/completions");
+  assert.equal(url, "https://llm.example.invalid/v1/chat/completions");
   assert.equal(request.headers.authorization, "Bearer simulated-action-key");
   const body = JSON.parse(request.body);
   assert.equal(body.model, "simulated-model");

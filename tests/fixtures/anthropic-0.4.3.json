@@ -1,5 +1,5 @@
 {
-  "note": "Recorded from autoglot 0.4.3 (commit 17c12ec) with a faked fetch. The reply is simulated; the request, output, summary and lock are what that release produced.",
+  "note": "Recorded from autoglot 0.4.3 (commit 17c12ec) with a faked fetch. The reply is simulated; the request URL, headers and body, and the output, summary and lock are what that release produced. initKeys also lists \"redirect\", added later so a redirect cannot carry the key to another host.",
   "source": {
     "greeting": "Hello, {name}!",
     "nav": {
@@ -34,7 +34,8 @@
     "initKeys": [
       "method",
       "headers",
-      "body"
+      "body",
+      "redirect"
     ]
   },
   "stdout": "[translate] source: 2 new keys, 0 modified (2 total delta)\n[translate] es     → 2 keys | in: 1234 out: 567 | $0.00407\n[translate] ──────────────────────────────────────\n[translate] Model:    claude-haiku-4-5\n[translate] Locales:  1 processed, 0 skipped\n[translate] Tokens:   1,234 in / 567 out\n[translate] Cost:     $0.0041\n",

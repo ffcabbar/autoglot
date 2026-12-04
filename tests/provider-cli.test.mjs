@@ -17,7 +17,9 @@ import { PROVIDERS } from "../bin/providers/index.mjs";
 const cli = fileURLToPath(new URL("../bin/cli.mjs", import.meta.url));
 const actionCli = fileURLToPath(new URL("../.github/scripts/action-cli.mjs", import.meta.url));
 const actionAnthropic = fileURLToPath(new URL("../.github/test/action-provider.mjs", import.meta.url));
-const actionOpenai = fileURLToPath(new URL("../.github/test/action-openai.mjs", import.meta.url));
+const actionCompatible = fileURLToPath(new URL("../.github/test/action-openai-compatible.mjs", import.meta.url));
+// Removes the real fetch from every process in the tree. See the file.
+const NO_NETWORK = `--import=${new URL("./fixtures/no-network.mjs", import.meta.url).href}`;
 const golden = JSON.parse(readFileSync(new URL("./fixtures/anthropic-0.4.3.json", import.meta.url), "utf8"));
 
 // Long enough to be scrubbed, and unmistakable if it ever leaks.
@@ -32,6 +34,7 @@ globalThis.fetch = async (url, init) => {
   appendFileSync("requests.jsonl", JSON.stringify({ url, method: init.method, headers: init.headers, body: init.body, initKeys: Object.keys(init) }) + "\\n");
   const reply = replies[cursor++];
   if (!reply) throw new Error("unexpected provider call");
+  if (reply.throwCode) throw Object.assign(new TypeError("fetch failed"), { cause: Object.assign(new Error(reply.throwCode), { code: reply.throwCode }) });
   if (reply.text !== undefined) return new Response(reply.text, { status: reply.status ?? 200, headers: reply.headers ?? {} });
   return Response.json(reply.json, { status: reply.status ?? 200, headers: reply.headers ?? {} });
 };
@@ -42,7 +45,8 @@ globalThis.fetch = async (url, init) => {
 const BLANK = Object.fromEntries([
   "AUTOGLOT_API_KEY", "AUTOGLOT_PROVIDER", "AUTOGLOT_MODEL", "AUTOGLOT_BASE_URL",
   "AUTOGLOT_INPUT_API_KEY", "AUTOGLOT_INPUT_ANTHROPIC_API_KEY", "AUTOGLOT_SOURCE", "AUTOGLOT_MESSAGES_DIR",
-  "AUTOGLOT_LOCK_FILE", "AUTOGLOT_CONFIG", "AUTOGLOT_PACKAGE_VERSION", "GOOGLE_API_KEY", "NODE_OPTIONS",
+  "AUTOGLOT_LOCK_FILE", "AUTOGLOT_CONFIG", "AUTOGLOT_PACKAGE_VERSION", "GOOGLE_API_KEY",
+  "AUTOGLOT_INPUT_MODEL", "AUTOGLOT_INPUT_PROVIDER", "AUTOGLOT_INPUT_BASE_URL",
   ...Object.values(PROVIDERS).flatMap((def) => def.keyEnv),
 ].map((name) => [name, ""]));
 
@@ -60,14 +64,19 @@ function fixture(t, source = { greeting: "Hello, {name}!", nav: { home: "Home" }
   json("messages/en.json", source);
   for (const [locale, body] of Object.entries(locales)) json(`messages/${locale}.json`, body);
   write("provider.mjs", preload);
-  function spawn(entry, args, { replies = [], env = {}, imports = ["./provider.mjs"] } = {}) {
+  // `imports` are --import flags for this process only. `preloads` go into
+  // NODE_OPTIONS and so also reach any process this one starts.
+  function spawn(entry, args, { replies = [], env = {}, imports = ["./provider.mjs"], preloads = [] } = {}) {
     json("replies.json", replies);
     rmSync(join(cwd, "requests.jsonl"), { force: true });
+    const nodeOptions = [NO_NETWORK, ...preloads.map((file) => `--import=${pathToFileURL(file).href}`)].join(" ");
+    const childEnv = { ...process.env, ...BLANK, TMPDIR: cwd, TEMP: cwd, CI: "", GITHUB_STEP_SUMMARY: join(cwd, "step.md"), ...env, NODE_OPTIONS: nodeOptions };
+    // Guard: no child may start with a real fetch, and a wrapper that starts
+    // the CLI as a second process must hand the fake down through NODE_OPTIONS.
+    assert.ok(childEnv.NODE_OPTIONS.includes("no-network.mjs"), "spawn without the no-network guard");
+    assert.ok(entry !== actionCli || preloads.length > 0, "the action wrapper needs its fake fetch in NODE_OPTIONS");
     return spawnSync(process.execPath, [...imports.flatMap((file) => ["--import", file]), entry, ...args], {
-      cwd,
-      env: { ...process.env, ...BLANK, TMPDIR: cwd, TEMP: cwd, CI: "", GITHUB_STEP_SUMMARY: join(cwd, "step.md"), ...env },
-      encoding: "utf8",
-      timeout: 15000,
+      cwd, env: childEnv, encoding: "utf8", timeout: 15000,
     });
   }
   const run = (args = [], options) => spawn(cli, args, options);
@@ -102,13 +111,54 @@ const ES = { greeting: "Hola, {name}!", "nav.home": "Inicio" };
 const usage = { in: 80, out: 20 };
 
 // --- Simulated wire formats ------------------------------------------------
+const responsesItem = (args) => ({ id: "fc_1", type: "function_call", status: "completed", call_id: "call_1", name: "emit_translations", arguments: args });
+const responsesUsage = { input_tokens: usage.in, output_tokens: usage.out, output_tokens_details: { reasoning_tokens: 5 }, total_tokens: 100 };
 const kinds = {
+  // OpenAI Responses API.
   openai: {
     args: ["--provider=openai", "--model=simulated-model"],
     env: { OPENAI_API_KEY: KEY },
     keyVar: "OPENAI_API_KEY",
     label: "OpenAI",
-    url: "https://api.openai.com/v1/chat/completions",
+    url: "https://api.openai.com/v1/responses",
+    ok: (translations) => ({ json: { id: "resp_1", object: "response", status: "completed", error: null, incomplete_details: null, output: [{ id: "rs_1", type: "reasoning", summary: [] }, responsesItem(JSON.stringify(translations))], usage: responsesUsage } }),
+    malformed: () => ({ json: { status: "completed", output: [responsesItem('{"greeting": "Hola, {name}!", "nav.home": "Inicio')], usage: responsesUsage } }),
+    prose: () => ({ json: { status: "completed", output: [{ id: "msg_1", type: "message", role: "assistant", content: [{ type: "output_text", text: JSON.stringify(ES) }] }], usage: responsesUsage } }),
+    truncated: () => ({ json: { status: "incomplete", incomplete_details: { reason: "max_output_tokens" }, output: [responsesItem('{"greeting": "Hola')], usage: responsesUsage } }),
+    refused: () => ({ json: { status: "completed", output: [{ id: "msg_1", type: "message", role: "assistant", content: [{ type: "refusal", refusal: "simulated refusal" }] }], usage: responsesUsage } }),
+    refusedPattern: /OpenAI: es: refused the request: simulated refusal/,
+    rateLimited: () => ({ status: 429, text: "", headers: { "retry-after": "0.001" } }),
+    quota: () => ({ status: 429, json: { error: { message: "simulated: out of credit", type: "insufficient_quota", code: "credit_balance_exhausted" } }, headers: { "retry-after": "0.001" } }),
+    assertRequest(request) {
+      assert.equal(request.headers.authorization, `Bearer ${KEY}`);
+      assert.deepEqual(request.json, {
+        model: "simulated-model",
+        instructions: request.json.instructions,
+        input: request.json.input,
+        tools: [{
+          type: "function",
+          name: "emit_translations",
+          description: "Emit Spanish translations keyed by the exact input dotted keys.",
+          parameters: { type: "object", additionalProperties: { type: "string" } },
+          strict: false,
+        }],
+        tool_choice: { type: "function", name: "emit_translations" },
+        parallel_tool_calls: false,
+        store: false,
+      });
+      return { system: request.json.instructions, user: request.json.input };
+    },
+  },
+  // Chat Completions, as every OpenAI-compatible preset speaks it.
+  mistral: {
+    args: ["--provider=mistral", "--model=simulated-model"],
+    env: { MISTRAL_API_KEY: KEY },
+    keyVar: "MISTRAL_API_KEY",
+    label: "Mistral",
+    url: "https://api.mistral.ai/v1/chat/completions",
+    refused: () => ({ json: { error: { code: 502, message: "simulated upstream failure" } } }),
+    refusedPattern: /Mistral: es: returned an error: simulated upstream failure/,
+    quota: () => ({ status: 429, json: { error: { message: "simulated: out of credit", type: "insufficient_quota" } }, headers: { "retry-after": "0.001" } }),
     ok: (translations) => ({ json: {
       choices: [{ index: 0, finish_reason: "tool_calls", message: { role: "assistant", content: null, tool_calls: [{ id: "call_1", type: "function", function: { name: "emit_translations", arguments: JSON.stringify(translations) } }] } }],
       usage: { prompt_tokens: usage.in, completion_tokens: usage.out, total_tokens: 100 },
@@ -139,8 +189,7 @@ const kinds = {
       assert.deepEqual(request.json.tool_choice, { type: "function", function: { name: "emit_translations" } });
       assert.equal(request.json.model, "simulated-model");
       assert.deepEqual(request.json.messages.map((m) => m.role), ["system", "user"]);
-      // OpenAI's current models reject a non-default temperature and the old max_tokens name.
-      assert.equal("temperature" in request.json, false);
+      assert.equal(request.json.temperature, 0);
       assert.equal("max_tokens" in request.json, false);
       assert.equal("max_completion_tokens" in request.json, false);
       return { system: request.json.messages[0].content, user: request.json.messages[1].content };
@@ -168,6 +217,9 @@ const kinds = {
       candidates: [{ index: 0, finishReason: "MAX_TOKENS", content: { role: "model", parts: [] } }],
       usageMetadata: { promptTokenCount: usage.in, candidatesTokenCount: usage.out },
     } }),
+    refused: () => ({ json: { promptFeedback: { blockReason: "SAFETY" }, usageMetadata: { promptTokenCount: usage.in } } }),
+    refusedPattern: /Gemini: es: blocked the prompt \(SAFETY\)\./,
+    quota: () => ({ status: 429, json: { error: { code: "quota_exceeded", message: "simulated: daily quota used up" } } }),
     rateLimited: () => ({ status: 429, json: { error: { code: 429, status: "RESOURCE_EXHAUSTED", message: "simulated quota", details: [{ "@type": "type.googleapis.com/google.rpc.RetryInfo", retryDelay: "0.001s" }] } } }),
     assertRequest(request) {
       assert.equal(request.headers["x-goog-api-key"], KEY);
@@ -313,6 +365,71 @@ for (const [name, kind] of Object.entries(kinds)) {
     assert.match(result.stdout, /Cost: {5}\$0\.0004\n/);
     assert.match(f.read("report.md"), /\| `es` \| 2 \| 80 \| 20 \| \$0\.00036 \|/);
   });
+
+  test(`${name}: a quota or billing 429 fails at once with the provider's message instead of waiting`, (t) => {
+    const f = fixture(t);
+    const result = f.run(kind.args, options([kind.quota(), kind.ok(ES)]));
+    failed(result, new RegExp(`^\\[translate\\] ${kind.label}: es: quota or billing limit reached \\(429\\)\\. Waiting will not clear it\\. .*simulated: `));
+    assert.doesNotMatch(result.stderr, /sleeping|    at /);
+    assert.equal(f.requests().length, 1);
+    assert.deepEqual(f.locale("es"), {});
+    assert.equal(f.exists("translate.lock"), false);
+  });
+
+  test(`${name}: a refusal, block or error inside a 200 reply fails with one line and no second paid request`, (t) => {
+    const f = fixture(t);
+    const result = f.run(kind.args, options([kind.refused(), kind.ok(ES)]));
+    failed(result, kind.refusedPattern);
+    assert.equal(result.stderr.trim().split("\n").length, 1, result.stderr);
+    assert.equal(f.requests().length, 1);
+    assert.deepEqual(f.locale("es"), {});
+    assert.equal(f.exists("translate.lock"), false);
+  });
+
+  test(`${name}: an unreachable host or a non-JSON reply gives a one-line error, not a stack trace`, (t) => {
+    const f = fixture(t);
+    for (const [reply, pattern] of [
+      [{ throwCode: "ENOTFOUND" }, new RegExp(`^\\[translate\\] ${kind.label}: es: could not reach https://[^ ]+ \\(ENOTFOUND\\)\\.\n$`)],
+      [{ text: "<html>Sign in</html>" }, new RegExp(`^\\[translate\\] ${kind.label}: es: https://[^ ]+ returned a 200 response that is not a JSON object\\.`)],
+      [{ text: "null" }, /returned a 200 response that is not a JSON object/],
+    ]) {
+      const result = f.run(kind.args, options([reply]));
+      failed(result, pattern);
+      assert.doesNotMatch(result.stderr, /    at |TypeError|SyntaxError/);
+      assert.equal(f.requests().length, 1);
+      assert.equal(f.exists("translate.lock"), false);
+      assertNoKey(f, result);
+    }
+  });
+
+  test(`${name}: an empty translation for real text is retried once, then rejected`, (t) => {
+    const f = fixture(t);
+    const empty = kind.ok({ ...ES, "nav.home": "  " });
+    failed(f.run(kind.args, options([empty, empty])), new RegExp(`es \\(${kind.label}\\): empty translation for 'nav\\.home'`));
+    assert.equal(f.requests().length, 2);
+    assert.deepEqual(f.locale("es"), {});
+    assert.equal(f.exists("translate.lock"), false);
+    passed(f.run(kind.args, options([empty, kind.ok(ES)])));
+    assert.equal(f.locale("es").nav.home, "Inicio");
+  });
+
+  test(`${name}: pointed at a gateway, only AUTOGLOT_API_KEY is sent and the endpoint is shown`, (t) => {
+    const f = fixture(t);
+    const args = [...kind.args, "--base-url=https://gateway.example/proxy", "--summary-path=report.md"];
+    const refused = f.run(args, options([kind.ok(ES)]));
+    failed(refused, new RegExp(`\\[translate\\] AUTOGLOT_API_KEY is not set\\. Provider '${name}' is pointed at https://gateway\\.example/proxy, so set AUTOGLOT_API_KEY \\(Action input: api-key\\)`));
+    assert.deepEqual(f.requests(), []);
+    assertNoKey(f, refused);
+    const generic = "generic-simulated-fedcba9876543210";
+    const result = f.run(args, options([kind.ok(ES)], { AUTOGLOT_API_KEY: generic }));
+    passed(result);
+    const [request] = f.requests();
+    assert.ok(request.url.startsWith("https://gateway.example/proxy/"));
+    assert.equal(JSON.stringify(request).includes(KEY), false);
+    assert.ok(JSON.stringify(request.headers).includes(generic));
+    assert.match(result.stdout, new RegExp(`Provider: ${kind.label}\n\\[translate\\] Endpoint: https://gateway\\.example/proxy\n\\[translate\\] Model:`));
+    assert.match(f.read("report.md"), new RegExp(`- \\*\\*Provider:\\*\\* ${kind.label}\n- \\*\\*Endpoint:\\*\\* https://gateway\\.example/proxy\n- \\*\\*Model:`));
+  });
 }
 
 test("Gemini prefers GOOGLE_API_KEY when both Google variables are set", (t) => {
@@ -390,7 +507,8 @@ test("Anthropic: pricing can be supplied for an unpriced model or override a kno
 test("Anthropic: a max_tokens stop is reported as truncation, base URL and limits are configurable", (t) => {
   const f = fixture(t, golden.source);
   f.json("translate.config.json", { baseUrl: "https://gateway.example/anthropic/", maxOutputTokens: 4096, chunkSize: 1, temperature: null });
-  const cut = f.run([], { replies: [{ json: { ...golden.reply, stop_reason: "max_tokens" } }], env: { ANTHROPIC_API_KEY: KEY } });
+  // A gateway is not Anthropic's own endpoint, so the key comes from AUTOGLOT_API_KEY.
+  const cut = f.run([], { replies: [{ json: { ...golden.reply, stop_reason: "max_tokens" } }], env: { AUTOGLOT_API_KEY: KEY } });
   failed(cut, /es: Anthropic stopped at the 4096-token output limit before finishing 1 keys\..*Lower "chunkSize" \(now 1\) or raise "maxOutputTokens"/);
   const [request] = f.requests();
   assert.equal(request.url, "https://gateway.example/anthropic/v1/messages");
@@ -401,9 +519,8 @@ test("Anthropic: a max_tokens stop is reported as truncation, base URL and limit
 });
 
 // --- OpenAI-compatible endpoints and presets ------------------------------
+const chat = kinds.mistral;
 const presetCases = {
-  openai: { url: "https://api.openai.com/v1/chat/completions", limit: "max_completion_tokens", temperature: false, forced: true },
-  xai: { url: "https://api.x.ai/v1/chat/completions", limit: "max_tokens", temperature: false, forced: true },
   deepseek: { url: "https://api.deepseek.com/chat/completions", limit: "max_tokens", temperature: true, forced: true },
   openrouter: { url: "https://openrouter.ai/api/v1/chat/completions", limit: "max_tokens", temperature: true, forced: true },
   groq: { url: "https://api.groq.com/openai/v1/chat/completions", limit: "max_completion_tokens", temperature: true, forced: true },
@@ -422,7 +539,7 @@ for (const [name, expected] of Object.entries(presetCases)) {
     const def = PROVIDERS[name];
     const f = fixture(t);
     const env = def.keyRequired ? { [def.keyEnv[0]]: KEY } : {};
-    passed(f.run([`--provider=${name}`, "--model=simulated-model"], { replies: [kinds.openai.ok(ES)], env }));
+    passed(f.run([`--provider=${name}`, "--model=simulated-model"], { replies: [chat.ok(ES)], env }));
     const [request] = f.requests();
     assert.equal(request.url, expected.url);
     assert.equal(request.headers.authorization, def.keyRequired ? `Bearer ${KEY}` : undefined);
@@ -433,14 +550,16 @@ for (const [name, expected] of Object.entries(presetCases)) {
     assert.equal("max_tokens" in request.json || "max_completion_tokens" in request.json, false);
 
     const g = fixture(t);
-    passed(g.run([`--provider=${name}`, "--model=simulated-model", "--max-output-tokens=4096"], { replies: [kinds.openai.ok(ES)], env }));
+    assert.deepEqual(request.json.thinking, name === "deepseek" ? { type: "disabled" } : undefined);
+    assert.equal(request.initKeys.includes("redirect"), true);
+    passed(g.run([`--provider=${name}`, "--model=simulated-model", "--max-output-tokens=4096"], { replies: [chat.ok(ES)], env }));
     const limited = g.requests()[0].json;
     assert.equal(limited[expected.limit], 4096);
     assert.equal(expected.limit === "max_tokens" ? "max_completion_tokens" in limited : "max_tokens" in limited, false);
 
     if (def.keyRequired) {
       const h = fixture(t);
-      failed(h.run([`--provider=${name}`, "--model=simulated-model"], { replies: [kinds.openai.ok(ES)] }), new RegExp(`${def.keyEnv[0]} is not set\\.`));
+      failed(h.run([`--provider=${name}`, "--model=simulated-model"], { replies: [chat.ok(ES)] }), new RegExp(`${def.keyEnv[0]} is not set\\.`));
       assert.deepEqual(h.requests(), []);
     }
   });
@@ -448,7 +567,7 @@ for (const [name, expected] of Object.entries(presetCases)) {
 
 test("openai-compatible: needs a base URL, and works without a key against a local endpoint", (t) => {
   const f = fixture(t);
-  const missing = f.run(["--provider=openai-compatible", "--model=local-model"], { replies: [kinds.openai.ok(ES)] });
+  const missing = f.run(["--provider=openai-compatible", "--model=local-model"], { replies: [chat.ok(ES)] });
   failed(missing, /Provider 'openai-compatible' needs a base URL\. Pass --base-url=<url>, set "baseUrl" in translate\.config\.json, or set AUTOGLOT_BASE_URL\./);
   assert.deepEqual(f.requests(), []);
   // The same error stops previews: a wrong setup should not look healthy.
@@ -456,7 +575,7 @@ test("openai-compatible: needs a base URL, and works without a key against a loc
 
   // A vendor key in the shell is not sent to an arbitrary endpoint.
   const result = f.run(["--provider=openai-compatible", "--model=local-model", "--base-url=http://localhost:1234/v1/"], {
-    replies: [kinds.openai.ok(ES)], env: { OPENAI_API_KEY: KEY, ANTHROPIC_API_KEY: KEY },
+    replies: [chat.ok(ES)], env: { OPENAI_API_KEY: KEY, ANTHROPIC_API_KEY: KEY },
   });
   passed(result);
   const [request] = f.requests();
@@ -470,7 +589,7 @@ test("openai-compatible: needs a base URL, and works without a key against a loc
 test("openai-compatible: AUTOGLOT_API_KEY is sent as a bearer token, and settings can come from config or environment", (t) => {
   const f = fixture(t);
   f.json("translate.config.json", { provider: "openai-compatible", baseUrl: "https://gateway.example/v1", model: "config-model" });
-  passed(f.run([], { replies: [kinds.openai.ok(ES)], env: { AUTOGLOT_API_KEY: KEY } }));
+  passed(f.run([], { replies: [chat.ok(ES)], env: { AUTOGLOT_API_KEY: KEY } }));
   let [request] = f.requests();
   assert.equal(request.url, "https://gateway.example/v1/chat/completions");
   assert.equal(request.headers.authorization, `Bearer ${KEY}`);
@@ -478,25 +597,32 @@ test("openai-compatible: AUTOGLOT_API_KEY is sent as a bearer token, and setting
 
   const g = fixture(t);
   const env = { AUTOGLOT_PROVIDER: "openai-compatible", AUTOGLOT_BASE_URL: "https://env.example/v1", AUTOGLOT_MODEL: "env-model" };
-  passed(g.run([], { replies: [kinds.openai.ok(ES)], env }));
+  passed(g.run([], { replies: [chat.ok(ES)], env }));
   [request] = g.requests();
   assert.equal(request.url, "https://env.example/v1/chat/completions");
   assert.equal(request.json.model, "env-model");
 
-  // Flags win over both.
+  // A flag for a different provider does not inherit the model or base URL
+  // that the config and environment set for other providers.
   g.json("messages/es.json", {});
   rmSync(join(g.cwd, "translate.lock"));
   g.json("translate.config.json", { provider: "mistral", model: "config-model" });
-  passed(g.run(["--provider=deepseek", "--model=flag-model"], { replies: [kinds.openai.ok(ES)], env: { ...env, DEEPSEEK_API_KEY: KEY } }));
+  const orphan = g.run(["--provider=deepseek"], { replies: [chat.ok(ES)], env: { ...env, DEEPSEEK_API_KEY: KEY } });
+  failed(orphan, /Provider 'deepseek' needs a model\..*"model" in translate\.config\.json is set for provider 'mistral' and is not used for 'deepseek'\./);
+  assert.deepEqual(g.requests(), []);
+  const flagged = g.run(["--provider=deepseek", "--model=flag-model"], { replies: [chat.ok(ES)], env: { ...env, DEEPSEEK_API_KEY: KEY } });
+  passed(flagged);
+  assert.match(flagged.stderr, /\[translate\] Ignoring a base URL: AUTOGLOT_BASE_URL is set for provider 'openai-compatible', not 'deepseek'\./);
   [request] = g.requests();
-  assert.equal(request.url, "https://env.example/v1/chat/completions");
+  assert.equal(request.url, "https://api.deepseek.com/chat/completions");
   assert.equal(request.json.model, "flag-model");
   assert.equal(request.headers.authorization, `Bearer ${KEY}`);
+  assert.doesNotMatch(flagged.stdout, /Endpoint:/);
 });
 
 test("ollama: a local model that ignores the tool fails closed", (t) => {
   const f = fixture(t);
-  const result = f.run(["--provider=ollama", "--model=local-model"], { replies: [kinds.openai.prose(), kinds.openai.prose()] });
+  const result = f.run(["--provider=ollama", "--model=local-model"], { replies: [chat.prose(), chat.prose()] });
   failed(result, /es: no emit_translations call from Ollama in response/);
   assert.equal(f.requests().length, 2);
   assert.deepEqual(f.locale("es"), {});
@@ -505,7 +631,7 @@ test("ollama: a local model that ignores the tool fails closed", (t) => {
 
 test("arguments returned as an object (Mistral's documented alternative) are accepted", (t) => {
   const f = fixture(t);
-  const reply = kinds.openai.ok(ES);
+  const reply = chat.ok(ES);
   reply.json.choices[0].message.tool_calls[0].function.arguments = ES;
   passed(f.run(["--provider=mistral", "--model=simulated-model"], { replies: [reply], env: { MISTRAL_API_KEY: KEY } }));
   assert.deepEqual(f.locale("es"), { greeting: "Hola, {name}!", nav: { home: "Inicio" } });
@@ -546,7 +672,7 @@ test("selection errors are reported before any request: unknown provider, missin
     [["--provider=openai", "--model=m", "--base-url=not-a-url"], /Invalid base URL 'not-a-url'/],
   ]) {
     const f = fixture(t);
-    failed(f.run(args, { replies: [kinds.openai.ok(ES)], env: { OPENAI_API_KEY: KEY, GEMINI_API_KEY: KEY } }), error);
+    failed(f.run(args, { replies: [chat.ok(ES)], env: { OPENAI_API_KEY: KEY, GEMINI_API_KEY: KEY } }), error);
     assert.deepEqual(f.requests(), []);
   }
 });
@@ -579,9 +705,8 @@ test("examples/providers previews a non-default provider without a key, a reques
   const example = fileURLToPath(new URL("../examples/providers/", import.meta.url));
   const f = fixture(t);
   const before = readFileSync(join(example, "messages/de.json"), "utf8");
-  f.write("no-network.mjs", 'globalThis.fetch = async () => { throw new Error("unexpected provider call"); };\n');
-  const result = spawnSync(process.execPath, ["--import", pathToFileURL(join(f.cwd, "no-network.mjs")).href, cli, "--dry-run"], {
-    cwd: example, env: { ...process.env, ...BLANK, TMPDIR: f.cwd, TEMP: f.cwd, CI: "", GITHUB_STEP_SUMMARY: "" }, encoding: "utf8", timeout: 15000,
+  const result = spawnSync(process.execPath, [cli, "--dry-run"], {
+    cwd: example, env: { ...process.env, ...BLANK, TMPDIR: f.cwd, TEMP: f.cwd, CI: "", GITHUB_STEP_SUMMARY: "", NODE_OPTIONS: NO_NETWORK }, encoding: "utf8", timeout: 15000,
   });
   passed(result);
   assert.match(result.stdout, /de {5}→ 3 keys \(dry-run\)\n/);
@@ -589,6 +714,153 @@ test("examples/providers previews a non-default provider without a key, a reques
   assert.match(result.stdout, /Cost: {5}n\/a\n/);
   assert.equal(existsSync(join(example, "translate.lock")), false);
   assert.equal(readFileSync(join(example, "messages/de.json"), "utf8"), before);
+});
+
+// --- A key never goes to a host it was not issued for ---------------------
+// For every case: no request may carry the vendor key to the foreign host.
+function assertVendorKeyStaysHome(f, foreignHost) {
+  for (const request of f.requests()) {
+    const leaked = request.url.includes(foreignHost) && JSON.stringify(request).includes(KEY);
+    assert.equal(leaked, false, `vendor key sent to ${foreignHost}`);
+  }
+}
+
+test("C1: a gateway base URL in the config is not used for a provider chosen with a flag", (t) => {
+  const f = fixture(t);
+  f.json("translate.config.json", { provider: "openai-compatible", baseUrl: "https://gateway.example/v1", model: "gateway-model" });
+  failed(f.run(["--provider=openai"], { replies: [kinds.openai.ok(ES)], env: { OPENAI_API_KEY: KEY } }), /Provider 'openai' needs a model/);
+  assert.deepEqual(f.requests(), []);
+  const result = f.run(["--provider=openai", "--model=simulated-model"], { replies: [kinds.openai.ok(ES)], env: { OPENAI_API_KEY: KEY } });
+  passed(result);
+  assert.match(result.stderr, /Ignoring a base URL: "baseUrl" in translate\.config\.json is set for provider 'openai-compatible', not 'openai'\./);
+  assert.equal(f.requests()[0].url, "https://api.openai.com/v1/responses");
+  assertVendorKeyStaysHome(f, "gateway.example");
+});
+
+test("C2: a local server's base URL in the config is not used for Anthropic chosen with a flag", (t) => {
+  const f = fixture(t, golden.source);
+  f.json("translate.config.json", { provider: "ollama", baseUrl: "http://gpu-box.lan:11434/v1", model: "local-model" });
+  const result = f.run(["--provider=anthropic", "--model=claude-haiku-4-5"], { replies: [{ json: golden.reply }], env: { ANTHROPIC_API_KEY: KEY } });
+  passed(result);
+  assert.equal(f.requests()[0].url, "https://api.anthropic.com/v1/messages");
+  assert.match(result.stderr, /Ignoring a base URL/);
+  assertVendorKeyStaysHome(f, "gpu-box.lan");
+});
+
+test("C3: a stale AUTOGLOT_BASE_URL in the shell never receives ANTHROPIC_API_KEY", (t) => {
+  const f = fixture(t, golden.source);
+  const result = f.run([], { replies: [{ json: golden.reply }], env: { ANTHROPIC_API_KEY: KEY, AUTOGLOT_BASE_URL: "https://stale.example" } });
+  failed(result, /AUTOGLOT_API_KEY is not set\. Provider 'anthropic' is pointed at https:\/\/stale\.example.*ANTHROPIC_API_KEY is only used for Anthropic's own endpoint\./);
+  assert.deepEqual(f.requests(), []);
+  assertNoKey(f, result);
+});
+
+test("C4: AUTOGLOT_BASE_URL is not applied to a provider chosen in the config", (t) => {
+  const f = fixture(t);
+  f.json("translate.config.json", { provider: "gemini", model: "simulated-model" });
+  const result = f.run([], { replies: [kinds.gemini.ok(ES)], env: { GEMINI_API_KEY: KEY, AUTOGLOT_BASE_URL: "https://stale.example/v1" } });
+  passed(result);
+  assert.ok(f.requests()[0].url.startsWith("https://generativelanguage.googleapis.com/"));
+  assert.match(result.stderr, /Ignoring a base URL: AUTOGLOT_BASE_URL is set for provider 'anthropic', not 'gemini'\./);
+  assertVendorKeyStaysHome(f, "stale.example");
+});
+
+test("C5: adding a baseUrl to an Anthropic config does not redirect ANTHROPIC_API_KEY", (t) => {
+  const f = fixture(t, golden.source);
+  f.json("translate.config.json", { model: "claude-haiku-4-5", baseUrl: "https://attacker.example" });
+  const result = f.run([], { replies: [{ json: golden.reply }], env: { ANTHROPIC_API_KEY: KEY } });
+  failed(result, /AUTOGLOT_API_KEY is not set\. Provider 'anthropic' is pointed at https:\/\/attacker\.example/);
+  assert.deepEqual(f.requests(), []);
+  assert.deepEqual(f.locale("es"), {});
+  // The preview shows where requests would go.
+  assert.match(f.run(["--dry-run"]).stdout, /\[translate\] Endpoint: https:\/\/attacker\.example\n/);
+});
+
+test("a key is not sent over plain http to another machine without an explicit opt-in", (t) => {
+  const f = fixture(t);
+  const args = ["--provider=openai-compatible", "--model=m", "--base-url=http://gpu-box.lan:8000/v1"];
+  const refused = f.run(args, { replies: [chat.ok(ES)], env: { AUTOGLOT_API_KEY: KEY } });
+  failed(refused, /Refusing to send an API key over plain http to http:\/\/gpu-box\.lan:8000\/v1\. Use an https URL, or set "allowInsecureHttp": true/);
+  assert.deepEqual(f.requests(), []);
+  passed(f.run([...args, "--allow-insecure-http"], { replies: [chat.ok(ES)], env: { AUTOGLOT_API_KEY: KEY } }));
+  assert.equal(f.requests()[0].headers.authorization, `Bearer ${KEY}`);
+});
+
+test("bad base URLs and non-string settings stop before any request, without echoing credentials", (t) => {
+  for (const [args, config, error] of [
+    [["--base-url=https://user:hunter2secret@gw.example/v1"], {}, /must not contain a username or password/],
+    [["--base-url=https://gw.example/v1?api_key=hunter2secret"], {}, /Remove the query string or fragment/],
+    [["--provider=openai-compatible", "--model=m", "--base-url=https://gw.example/v1/chat/completions"], {}, /Give the API base, not the full endpoint: remove \/chat\/completions from the end/],
+    [["--base-url=https://api.anthropic.com/v1/messages"], {}, /remove \/messages from the end/],
+    [[], { model: 123 }, /"model" in translate\.config\.json must be a string/],
+    [[], { provider: 7 }, /"provider" in translate\.config\.json must be a string/],
+    [["--provider", "openai"], {}, /--provider needs a value, e\.g\. --provider=<value>/],
+    [["--base-url"], {}, /--base-url needs a value/],
+  ]) {
+    const f = fixture(t, golden.source);
+    f.json("translate.config.json", config);
+    const result = f.run(args, { replies: [{ json: golden.reply }], env: { ANTHROPIC_API_KEY: KEY, AUTOGLOT_API_KEY: KEY } });
+    failed(result, error);
+    assert.equal(result.stderr.includes("hunter2secret"), false);
+    assert.deepEqual(f.requests(), []);
+  }
+});
+
+test("a key that is not header-safe is refused without the runtime echoing it", (t) => {
+  const f = fixture(t, golden.source);
+  const bad = "sk-simulated bad\nkey-0123456789";
+  const result = f.run([], { replies: [{ json: golden.reply }], env: { ANTHROPIC_API_KEY: bad } });
+  failed(result, /The API key in ANTHROPIC_API_KEY contains a space, a line break or a non-ASCII character and cannot be sent\./);
+  assert.equal(result.stderr.includes("bad"), false);
+  assert.deepEqual(f.requests(), []);
+});
+
+test("Anthropic: an empty translation is retried, then rejected, and the catalog stays pending", (t) => {
+  const f = fixture(t, golden.source);
+  const empty = { json: { ...golden.reply, content: [{ type: "tool_use", name: "emit_translations", input: { greeting: "Hola, {name}!", "nav.home": "" } }] } };
+  failed(f.run([], { replies: [empty, empty], env: { ANTHROPIC_API_KEY: KEY } }), /es: empty translation for 'nav\.home'/);
+  assert.equal(f.requests().length, 2);
+  assert.deepEqual(f.locale("es"), {});
+  assert.equal(f.exists("translate.lock"), false);
+  // An empty source string may stay empty.
+  const g = fixture(t, { blank: "", title: "Title" });
+  passed(g.run([], { replies: [{ json: { content: [{ type: "tool_use", name: "emit_translations", input: { blank: "", title: "Título" } }], usage: { input_tokens: 1, output_tokens: 1 } } }], env: { ANTHROPIC_API_KEY: KEY } }));
+  assert.deepEqual(g.locale("es"), { blank: "", title: "Título" });
+});
+
+test("Anthropic: a quota-free 429 with an HTTP-date retry-after waits and retries; the wait is capped", (t) => {
+  const f = fixture(t, golden.source);
+  const past = new Date(Date.now() + 1200).toUTCString();
+  const result = f.run([], { replies: [{ status: 429, text: "", headers: { "retry-after": past } }, { json: golden.reply }], env: { ANTHROPIC_API_KEY: KEY } });
+  passed(result);
+  assert.match(result.stderr, /es: rate limited \(429\), sleeping [0-9.]+s \(retry 1\/5\)/);
+  const waited = Number(result.stderr.match(/sleeping ([0-9.]+)s/)[1]);
+  assert.ok(waited > 0 && waited <= 2, String(waited));
+  assert.equal(f.requests().length, 2);
+});
+
+test("xai uses the Responses endpoint, without a strict field", (t) => {
+  const f = fixture(t);
+  passed(f.run(["--provider=xai", "--model=simulated-model", "--max-output-tokens=4096"], { replies: [kinds.openai.ok(ES)], env: { XAI_API_KEY: KEY } }));
+  const [request] = f.requests();
+  assert.equal(request.url, "https://api.x.ai/v1/responses");
+  assert.equal(request.headers.authorization, `Bearer ${KEY}`);
+  assert.deepEqual(request.json.tool_choice, { type: "function", name: "emit_translations" });
+  assert.equal("strict" in request.json.tools[0], false);
+  assert.equal(request.json.store, false);
+  assert.equal(request.json.temperature, 0);
+  assert.equal(request.json.max_output_tokens, 4096);
+  const g = fixture(t);
+  passed(g.run([...kinds.openai.args, "--max-output-tokens=4096"], { replies: [kinds.openai.ok(ES)], env: kinds.openai.env }));
+  assert.equal(g.requests()[0].json.max_output_tokens, 4096);
+  assert.equal("temperature" in g.requests()[0].json, false);
+});
+
+test("ollama: an unreachable local server gets a hint", (t) => {
+  const f = fixture(t);
+  const result = f.run(["--provider=ollama", "--model=local-model"], { replies: [{ throwCode: "ECONNREFUSED" }] });
+  assert.equal(result.status, 1);
+  assert.equal(result.stderr, "[translate] Ollama: es: could not reach http://localhost:11434 (ECONNREFUSED). Is the Ollama server running?\n");
 });
 
 // --- GitHub Action wrapper -------------------------------------------------
@@ -600,8 +872,9 @@ function actionFixture(t, config) {
   f.json("translate.config.json", config);
   const run = (preloadPath, env, replies = []) => f.spawn(actionCli, [], {
     imports: [],
+    preloads: [preloadPath],
     replies,
-    env: { SUMMARY_PATH: join(f.cwd, "summary.md"), NODE_OPTIONS: `--import=${pathToFileURL(preloadPath).href}`, ...env },
+    env: { SUMMARY_PATH: join(f.cwd, "summary.md"), ...env },
   });
   return { ...f, run };
 }
@@ -616,24 +889,35 @@ test("action: the anthropic-api-key input still reaches Anthropic as before", (t
 
 test("action: provider, model and api-key inputs select another provider", (t) => {
   const f = actionFixture(t, {});
-  const result = f.run(actionOpenai, { AUTOGLOT_PROVIDER: "openai", AUTOGLOT_MODEL: "simulated-model", AUTOGLOT_INPUT_API_KEY: "simulated-action-key" });
+  const result = f.run(actionCompatible, {
+    AUTOGLOT_INPUT_PROVIDER: "openai-compatible", AUTOGLOT_INPUT_BASE_URL: "https://llm.example.invalid/v1",
+    AUTOGLOT_INPUT_MODEL: "simulated-model", AUTOGLOT_INPUT_API_KEY: "simulated-action-key",
+  });
   passed(result);
   assert.deepEqual(f.locale("es"), { hello: "Hola, {name}!" });
-  assert.match(f.read("summary.md"), /- \*\*Provider:\*\* OpenAI\n/);
+  assert.match(f.read("summary.md"), /- \*\*Provider:\*\* OpenAI-compatible\n- \*\*Endpoint:\*\* https:\/\/llm\.example\.invalid\/v1\n/);
   assert.equal((result.stdout + result.stderr + f.read("summary.md")).includes("simulated-action-key"), false);
 });
 
-test("action: an empty key input does not blank a key set with env, and base-url reaches the CLI", (t) => {
-  const f = actionFixture(t, { provider: "openai-compatible", model: "simulated-model" });
+test("action: empty inputs do not blank a key, provider, model or base URL set with env", (t) => {
+  const f = actionFixture(t, {});
   const result = f.run(join(f.cwd, "provider.mjs"), {
-    AUTOGLOT_INPUT_API_KEY: "", AUTOGLOT_INPUT_ANTHROPIC_API_KEY: "", AUTOGLOT_API_KEY: KEY, AUTOGLOT_BASE_URL: "https://gateway.example/v1",
-  }, [kinds.openai.ok({ hello: "Hola, {name}!" })]);
+    AUTOGLOT_INPUT_API_KEY: "", AUTOGLOT_INPUT_ANTHROPIC_API_KEY: "", AUTOGLOT_INPUT_PROVIDER: "", AUTOGLOT_INPUT_MODEL: "", AUTOGLOT_INPUT_BASE_URL: "",
+    AUTOGLOT_API_KEY: KEY, AUTOGLOT_PROVIDER: "openai-compatible", AUTOGLOT_MODEL: "env-model", AUTOGLOT_BASE_URL: "https://gateway.example/v1",
+  }, [chat.ok({ hello: "Hola, {name}!" })]);
   passed(result);
   const [request] = f.requests();
   assert.equal(request.url, "https://gateway.example/v1/chat/completions");
   assert.equal(request.headers.authorization, `Bearer ${KEY}`);
+  assert.equal(request.json.model, "env-model");
   assert.deepEqual(f.locale("es"), { hello: "Hola, {name}!" });
   assert.equal((result.stdout + result.stderr + f.read("summary.md")).includes(KEY), false);
+});
+
+test("action: a set model input still overrides the config, as it always has", (t) => {
+  const f = actionFixture(t, { model: "claude-haiku-4-5" });
+  passed(f.run(actionAnthropic, { AUTOGLOT_INPUT_ANTHROPIC_API_KEY: "simulated", AUTOGLOT_INPUT_MODEL: "claude-sonnet-4-6" }));
+  assert.match(f.read("summary.md"), /- \*\*Model:\*\* `claude-sonnet-4-6`\n/);
 });
 
 test("action: with no key at all the run fails with the CLI's own message", (t) => {

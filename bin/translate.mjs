@@ -53,7 +53,7 @@ import {
   pLimit,
 } from "./helpers.mjs";
 import { resolvePaths } from "./config.mjs";
-import { GENERIC_KEY_ENV, ProviderError, keyNames, providerHelpLines, resolveApiKey, resolveProvider } from "./providers/index.mjs";
+import { GENERIC_KEY_ENV, ProviderError, providerHelpLines, requireApiKey, resolveProvider } from "./providers/index.mjs";
 
 // --- Constants ------------------------------------------------------------
 const HELP_TEXT = `autoglot — AI-powered i18n translation bot
@@ -75,6 +75,8 @@ Flags
                               Required for --provider=openai-compatible.
   --chunk-size=<n>            Keys per request (default: 200).
   --max-output-tokens=<n>     Output token limit per request.
+  --allow-insecure-http       Allow sending an API key over plain http to a
+                              host other than this machine.
   --source=<path>             Override config.source (default: messages/en.json).
   --messages-dir=<path>       Override config.messagesDir (default: messages).
   --lock-file=<path>          Override config.lockFile (default: translate.lock).
@@ -86,11 +88,15 @@ Flags
 
 Providers (--provider=<name>, with the API key variable each one reads)
 ${providerHelpLines().join("\n")}
+  Providers other than anthropic are verified against simulated responses
+  only. They have not yet been run against the live APIs.
 
 Environment
   ANTHROPIC_API_KEY           Required when sending translation requests to Anthropic.
   AUTOGLOT_API_KEY            API key for the selected provider. Wins over the
-                              provider's own variable.
+                              provider's own variable, and is the only key read
+                              when --base-url points away from the provider's
+                              own endpoint.
   AUTOGLOT_PROVIDER, AUTOGLOT_MODEL, AUTOGLOT_BASE_URL
                               Defaults for --provider, --model and --base-url.
   API keys are read from the environment only, never from translate.config.json.
@@ -100,6 +106,8 @@ Docs
 `;
 const DEFAULT_CHUNK_SIZE = 200;
 const RATE_LIMIT_MAX_RETRIES = 5;
+// Longest single wait for a 429, whatever the provider asks for.
+const RATE_LIMIT_MAX_SLEEP_SEC = 120;
 const LOCALE_CONCURRENCY = 8;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -154,6 +162,7 @@ try {
     throw new Error(`Remove the API key from ${CONFIG_PATH}. Keys are read from the environment only (${GENERIC_KEY_ENV} or the provider's own variable).`);
   }
   PROVIDER = resolveProvider({ args, config, env: process.env });
+  for (const warning of PROVIDER.warnings) console.warn(`[translate] ${warning}`);
   PRICE = resolvePrice(PROVIDER, config.pricing);
   CHUNK_SIZE = resolveChunkSize(args["chunk-size"], config.chunkSize);
 } catch (err) {
@@ -175,7 +184,17 @@ if ("import-languine" in args) {
   process.exit(0);
 }
 
-await run();
+// An error that is already a complete, one-line explanation. Printed without
+// a stack trace. Successful locales are saved before it reaches here.
+class Fatal extends Error {}
+
+try {
+  await run();
+} catch (error) {
+  if (!(error instanceof Fatal)) throw error;
+  console.error(`[translate] ${error.message}`);
+  process.exit(1);
+}
 
 // --- Main -----------------------------------------------------------------
 async function run() {
@@ -303,12 +322,10 @@ async function run() {
 
   const dryRun = Boolean(args["dry-run"]);
   if (!dryRun && plans.some(({ keysToTranslate }) => keysToTranslate.length)) {
-    API_KEY = resolveApiKey(PROVIDER.def).key;
-    if (!API_KEY && PROVIDER.def.keyRequired) {
-      const [name, ...others] = keyNames(PROVIDER.def);
-      console.error(PROVIDER.name === "anthropic"
-        ? `[translate] ${name} is not set.`
-        : `[translate] ${name} is not set. Provider '${PROVIDER.name}' needs an API key: set ${name} (or ${others.join(" or ")}).`);
+    try {
+      API_KEY = requireApiKey(PROVIDER);
+    } catch (err) {
+      console.error(`[translate] ${err.message}`);
       process.exit(1);
     }
   }
@@ -404,6 +421,7 @@ async function run() {
 
   const summary = renderSummary({
     provider: PROVIDER.name === "anthropic" ? null : PROVIDER.label,
+    endpoint: PROVIDER.endpoint,
     model: MODEL,
     processed: perLocale.length,
     skipped,
@@ -465,8 +483,17 @@ async function translate(locale, payload, attempt = 1, rateAttempt = 0, usage = 
     });
   } catch (error) {
     if (!(error instanceof ProviderError)) throw error;
+    if (error.status === null) {
+      // No HTTP error to show: the network failed, the body was unreadable,
+      // or the provider refused or blocked the request. None is worth a retry.
+      const hint = error.body === "unreachable" && PROVIDER.def.unreachableHint ? ` ${PROVIDER.def.unreachableHint}` : "";
+      throw new Fatal(`${PROVIDER.label}: ${locale}: ${scrub(error.message)}${hint}`);
+    }
+    if (error.status === 429 && !error.retryable) {
+      throw new Fatal(`${PROVIDER.label}: ${locale}: quota or billing limit reached (429). Waiting will not clear it. ${scrub(error.body)}`);
+    }
     if (error.status === 429 && rateAttempt < RATE_LIMIT_MAX_RETRIES) {
-      const retryAfterSec = error.retryAfterSec || 60;
+      const retryAfterSec = Math.min(error.retryAfterSec || 60, RATE_LIMIT_MAX_SLEEP_SEC);
       console.warn(`[translate] ${locale}: rate limited (429), sleeping ${retryAfterSec}s (retry ${rateAttempt + 1}/${RATE_LIMIT_MAX_RETRIES})`);
       await sleep(retryAfterSec * 1000 + 500);
       return translate(locale, payload, attempt, rateAttempt + 1, usage);
@@ -504,6 +531,11 @@ async function translate(locale, payload, attempt = 1, rateAttempt = 0, usage = 
     if (!setsEqual(srcP, outP)) {
       if (attempt >= 2) throw new Error(`${where}: placeholder mismatch on '${key}'. source=[${[...srcP].join(",")}] got=[${[...outP].join(",")}]`);
       return translate(locale, payload, attempt + 1, rateAttempt, usage);
+    }
+    // An empty string for real text is a dropped translation, not a translation.
+    if (typeof payload[key] === "string" && payload[key].trim() !== "" && translations[key].trim() === "") {
+      if (attempt < 2) return translate(locale, payload, attempt + 1, rateAttempt, usage);
+      throw new Error(`${where}: empty translation for '${key}'`);
     }
     const sourceBreaks = String(payload[key]).match(/\n/g)?.length ?? 0;
     const translatedBreaks = translations[key].match(/\n/g)?.length ?? 0;
@@ -707,9 +739,10 @@ function importLanguineLock(srcPath) {
   }
 }
 
-function renderSummary({ provider, model, processed, skipped, totalIn, totalOut, totalCost, perLocale, dryRun, newKeys, modifiedKeys }) {
+function renderSummary({ provider, endpoint, model, processed, skipped, totalIn, totalOut, totalCost, perLocale, dryRun, newKeys, modifiedKeys }) {
   const stdout = [
     ...(provider ? [`[translate] Provider: ${provider}`] : []),
+    ...(endpoint ? [`[translate] Endpoint: ${endpoint}`] : []),
     `[translate] Model:    ${model}${dryRun ? " (dry-run)" : ""}`,
     `[translate] Locales:  ${processed} processed, ${skipped} skipped`,
     `[translate] Tokens:   ${totalIn.toLocaleString()} in / ${totalOut.toLocaleString()} out`,
@@ -723,6 +756,7 @@ function renderSummary({ provider, model, processed, skipped, totalIn, totalOut,
     describeDelta(newKeys, modifiedKeys),
     "",
     ...(provider ? [`- **Provider:** ${provider}`] : []),
+    ...(endpoint ? [`- **Endpoint:** ${endpoint}`] : []),
     `- **Model:** \`${model}\`${dryRun ? " (dry-run)" : ""}`,
     `- **Locales:** ${processed} processed, ${skipped} skipped (up to date)`,
     `- **Tokens:** ${totalIn.toLocaleString()} in / ${totalOut.toLocaleString()} out`,

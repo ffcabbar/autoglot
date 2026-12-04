@@ -17,7 +17,7 @@ import { spawnSync } from "node:child_process";
 import { ask, select, multiselect, confirm, info, ok, warn, err, step, c, closePrompts } from "./prompts.mjs";
 import { detect, LOCALE_CATALOG } from "./detect.mjs";
 import { detectPackageManager, installCommand, PACKAGE_MANAGERS } from "./pm.mjs";
-import { PROVIDERS, PROVIDER_NAMES } from "./providers/index.mjs";
+import { PROVIDERS, PROVIDER_NAMES, checkBaseUrl, isCustomEndpoint, isLoopback } from "./providers/index.mjs";
 import * as common from "./templates/common.mjs";
 import * as nextAppRouter from "./templates/nextjs-app-router.mjs";
 import * as nextPagesRouter from "./templates/nextjs-pages-router.mjs";
@@ -64,11 +64,12 @@ export function parseInitArgs(argv) {
     } else if (arg === "--locales" || arg.startsWith("--locales=")) {
       const values = arg.slice("--locales=".length).split(",");
       opts.locales = [...new Set(values.map((value) => value.trim()))];
-    } else if (arg.startsWith("--provider=")) {
+    } else if (arg === "--provider" || arg.startsWith("--provider=")) {
+      // A bare flag (`--provider openai`) yields "" and is rejected by run().
       opts.provider = arg.slice("--provider=".length).trim();
-    } else if (arg.startsWith("--model=")) {
+    } else if (arg === "--model" || arg.startsWith("--model=")) {
       opts.model = arg.slice("--model=".length).trim();
-    } else if (arg.startsWith("--base-url=")) {
+    } else if (arg === "--base-url" || arg.startsWith("--base-url=")) {
       opts.baseUrl = arg.slice("--base-url=".length).trim();
     }
   }
@@ -77,8 +78,11 @@ export function parseInitArgs(argv) {
 
 const CONFIG_NAME = "translate.config.json";
 
-function keySecretName(provider) {
-  return provider.keyEnv[0] || "AUTOGLOT_API_KEY";
+// A vendor's own variable is only used for its own endpoint. Anywhere else
+// the key has to arrive as AUTOGLOT_API_KEY.
+function keySecretName(provider, baseUrl) {
+  const custom = baseUrl ? isCustomEndpoint(provider, baseUrl) : !provider.baseUrl;
+  return (!custom && provider.keyEnv[0]) || "AUTOGLOT_API_KEY";
 }
 
 function checkoutPath(root, full) {
@@ -131,6 +135,22 @@ function scaffoldExists(file, cwd) {
 
 export async function run(argv = []) {
   const opts = parseInitArgs(argv);
+  for (const [flag, value] of [["provider", opts.provider], ["model", opts.model], ["base-url", opts.baseUrl]]) {
+    if (value === "") {
+      process.stderr.write(`autoglot init: --${flag} needs a value, e.g. --${flag}=<value>.\n`);
+      process.exitCode = 1;
+      return;
+    }
+  }
+  if (opts.baseUrl !== undefined) {
+    try {
+      opts.baseUrl = checkBaseUrl(opts.baseUrl);
+    } catch (error) {
+      process.stderr.write(`autoglot init: ${error.message}\n`);
+      process.exitCode = 1;
+      return;
+    }
+  }
   if (opts.provider !== undefined && !Object.hasOwn(PROVIDERS, opts.provider)) {
     process.stderr.write(`autoglot init: unknown provider '${opts.provider}'. Known: ${PROVIDER_NAMES.join(", ")}.\n`);
     process.exitCode = 1;
@@ -307,15 +327,20 @@ export async function run(argv = []) {
     ? Object.entries({ source, messagesDir, lockFile })
       .filter(([key]) => !rawConfig[key])
     : [];
+  // A GitHub runner cannot reach a model server on this machine.
+  const localEndpoint = provider.local || (opts.baseUrl ? isLoopback(opts.baseUrl) : false);
   let workflow;
-  if (missingPaths.length) {
+  if (localEndpoint) {
+    info(`Skipping the GitHub workflow: ${provider.label} runs on this machine, and a GitHub runner cannot reach it. Run \`npx autoglot\` locally, or point "baseUrl" at a server the runner can reach and add a workflow by hand.`);
+  } else if (missingPaths.length) {
     const fields = missingPaths.map(([key, value]) => `${JSON.stringify(key)}: ${JSON.stringify(checkoutPath(cwd, value))}`).join(", ");
     warn(`Add the missing app-relative paths to ${CONFIG_NAME} and rerun init to generate the workflow: ${fields}`);
   } else if (workflowPathsSupported) {
     workflow = workflowFor(root, appDir, {
       sourcePath, targetDir, customCatalogs,
       // null keeps the original Anthropic input; "" means the provider needs no key.
-      ...(providerName === "anthropic" ? {} : { keySecret: provider.keyRequired ? keySecretName(provider) : "" }),
+      ...(keySecretName(provider, opts.baseUrl) === "ANTHROPIC_API_KEY"
+        ? {} : { keySecret: provider.keyRequired ? keySecretName(provider, opts.baseUrl) : "" }),
     });
     filesToWrite.push(workflow);
   } else {
@@ -438,7 +463,7 @@ export async function run(argv = []) {
     }
   }
   if (provider.keyRequired) {
-    const secret = keySecretName(provider);
+    const secret = keySecretName(provider, opts.baseUrl);
     numbered.push(
       `Add ${c.bold}${secret}${c.reset} to your repo secrets:\n      ${c.dim}gh secret set ${secret}${c.reset}`,
     );

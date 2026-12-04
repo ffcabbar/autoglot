@@ -4,7 +4,7 @@
 // predict a function call, and `allowedFunctionNames` pins which one. The
 // arguments come back as a JSON object (`functionCall.args`), not a string.
 
-import { TOOL_NAME, isPlainObject, postJson, translationSchema, trimBaseUrl } from "./shared.mjs";
+import { TOOL_NAME, finish, isPlainObject, postJson, translationSchema, trimBaseUrl } from "./shared.mjs";
 
 export function buildRequest({ model, system, user, toolDescription, apiKey, baseUrl, maxOutputTokens, temperature }) {
   const generationConfig = {};
@@ -37,6 +37,12 @@ export function parseResponse(body) {
   const candidate = body.candidates?.[0];
   const part = candidate?.content?.parts?.find((p) => p?.functionCall?.name === TOOL_NAME);
   const usage = body.usageMetadata ?? {};
+  // A blocked prompt comes back as a 200 with no candidates. Asking again
+  // would be blocked again.
+  const blockReason = body.promptFeedback?.blockReason;
+  let failure;
+  if (blockReason) failure = `blocked the prompt (${blockReason}).`;
+  else if (!candidate) failure = "returned no candidates.";
   return {
     translations: part && isPlainObject(part.functionCall.args) ? part.functionCall.args : null,
     usage: {
@@ -46,6 +52,7 @@ export function parseResponse(body) {
     },
     truncated: candidate?.finishReason === "MAX_TOKENS" || candidate?.finishReason === "CONTINUATION",
     raw: JSON.stringify(candidate ?? body.promptFeedback ?? null),
+    failure,
   };
 }
 
@@ -63,5 +70,5 @@ export function retryDelayFromBody(text) {
 }
 
 export async function request(params) {
-  return parseResponse(await postJson(buildRequest(params), { retryAfter: retryDelayFromBody }));
+  return finish(parseResponse(await postJson(buildRequest(params), { retryAfter: retryDelayFromBody })));
 }

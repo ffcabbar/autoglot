@@ -21,7 +21,9 @@ export function buildRequest({ model, system, user, toolDescription, apiKey, bas
   }];
   body.tool_choice = { type: "tool", name: TOOL_NAME };
   return {
-    url: `${trimBaseUrl(baseUrl)}/v1/messages`,
+    // The base URL is the API root. A trailing /v1 is accepted too, so both
+    // https://host and https://host/v1 end at /v1/messages.
+    url: `${trimBaseUrl(baseUrl).replace(/\/v1$/, "")}/v1/messages`,
     headers: {
       "content-type": "application/json",
       "x-api-key": apiKey,
