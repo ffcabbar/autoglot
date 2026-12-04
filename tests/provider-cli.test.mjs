@@ -975,6 +975,47 @@ test("init rejects an unknown provider and writes nothing", (t) => {
   assert.equal(f.exists(".github"), false);
 });
 
+test("init for a local provider skips the GitHub workflow and says why", (t) => {
+  for (const args of [["--provider=ollama", "--model=local-model"], ["--provider=openai-compatible", "--base-url=http://localhost:1234/v1", "--model=local-model"]]) {
+    const f = fixture(t);
+    rmSync(join(f.cwd, "messages"), { recursive: true });
+    const result = f.run(["init", "--locales=de", ...args]);
+    passed(result);
+    assert.equal(f.exists(".github"), false);
+    assert.match(plain(result), /Skipping the GitHub workflow: .* runs on this machine, and a GitHub runner cannot reach it\./);
+    assert.doesNotMatch(plain(result), /gh secret set|Push to a branch/);
+    assert.equal(JSON.parse(f.read("translate.config.json")).model, "local-model");
+    passed(f.run(["--dry-run"]));
+  }
+});
+
+test("init through a gateway asks for the AUTOGLOT_API_KEY secret, not the vendor's", (t) => {
+  const f = fixture(t);
+  rmSync(join(f.cwd, "messages"), { recursive: true });
+  const result = f.run(["init", "--locales=de", "--provider=openai", "--model=simulated-model", "--base-url=https://gateway.example/v1/"]);
+  passed(result);
+  assert.equal(JSON.parse(f.read("translate.config.json")).baseUrl, "https://gateway.example/v1");
+  assert.match(f.read(".github/workflows/translate.yml"), /api-key: \$\{\{ secrets\.AUTOGLOT_API_KEY \}\}\n$/);
+  assert.match(plain(result), /gh secret set AUTOGLOT_API_KEY/);
+  assert.doesNotMatch(plain(result), /OPENAI_API_KEY/);
+});
+
+test("init rejects a flag without a value instead of scaffolding for Anthropic", (t) => {
+  for (const [args, error] of [
+    [["--provider", "openai"], /autoglot init: --provider needs a value, e\.g\. --provider=<value>\./],
+    [["--provider=openai", "--model"], /autoglot init: --model needs a value/],
+    [["--provider=openai-compatible", "--base-url"], /autoglot init: --base-url needs a value/],
+    [["--provider=openai-compatible", "--base-url=https://gw.example/v1/chat/completions"], /autoglot init: Invalid base URL/],
+  ]) {
+    const f = fixture(t);
+    const result = f.run(["init", "--locales=de", ...args]);
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, error);
+    assert.equal(f.exists("translate.config.json"), false);
+    assert.equal(f.exists(".github"), false);
+  }
+});
+
 test("init without --provider still writes the Anthropic config, workflow and next step", (t) => {
   const f = fixture(t);
   rmSync(join(f.cwd, "messages"), { recursive: true });

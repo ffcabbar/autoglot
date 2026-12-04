@@ -110,3 +110,38 @@ jobs:
       - name: Verify no second commit
         shell: bash
         run: test "$(git rev-parse HEAD^)" = "$(cat "$RUNNER_TEMP/fixture-head")"
+      - name: Prepare an OpenAI-compatible fixture
+        shell: bash
+        run: |
+          branch="${GITHUB_HEAD_REF:-$GITHUB_REF_NAME}"
+          mkdir -p apps/compat/i18n
+          printf '%s\n' '{"hello":"Hello, {name}!"}' > apps/compat/i18n/en.json
+          printf '%s\n' '{}' > apps/compat/i18n/es.json
+          printf '%s\n' '{"source":"i18n/en.json","messagesDir":"i18n","lockFile":"i18n.lock"}' > apps/compat/translate.config.json
+          git add apps/compat
+          git commit -m 'Add temporary provider smoke fixture'
+          git push origin "HEAD:refs/heads/$branch"
+          git rev-parse HEAD > "$RUNNER_TEMP/compat-fixture-head"
+          rm -f "$RUNNER_TEMP/posted-comment.md"
+      - name: Run composite action with another provider
+        uses: ./
+        env:
+          NODE_OPTIONS: --import="${{ github.workspace }}/.github/test/action-openai-compatible.mjs"
+        with:
+          provider: openai-compatible
+          base-url: https://llm.example.invalid/v1
+          model: simulated-model
+          api-key: simulated-action-key
+          config: apps/compat/translate.config.json
+      - name: Verify the provider translation commit
+        shell: bash
+        run: |
+          branch="${GITHUB_HEAD_REF:-$GITHUB_REF_NAME}"
+          test "$(git rev-parse HEAD)" = "$(git ls-remote origin "refs/heads/$branch" | cut -f1)"
+          test "$(git rev-parse HEAD^)" = "$(cat "$RUNNER_TEMP/compat-fixture-head")"
+          test "$(git diff-tree --no-commit-id --name-only -r HEAD)" = $'apps/compat/i18n.lock\napps/compat/i18n/es.json'
+          git show HEAD:apps/compat/i18n/es.json | jq -e '.hello == "Hola, {name}!"'
+          git log -1 --format=%B | grep -F 'Provider:** OpenAI-compatible'
+          git log -1 --format=%B | grep -F 'Endpoint:** https://llm.example.invalid/v1'
+          grep -F 'Provider:** OpenAI-compatible' "$RUNNER_TEMP/posted-comment.md"
+          ! git log -1 --format=%B | grep -F 'simulated-action-key'
