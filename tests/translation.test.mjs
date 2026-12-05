@@ -672,3 +672,113 @@ test("imports only the selected Languine catalog and recognizes escaped dotted k
   assert.match(mismatched.stderr, /No entry.*matches/);
   assert.equal(f.read("translate.lock"), before);
 });
+
+test("imports Languine keys that YAML quotes so they are not translated again", (t) => {
+  const source = { "404": "Not found", "true": "Yes", "a: b": "Colon", "@scope": "At", " lead": "Space", 'say "hi"': "Plain quotes", '"dq': "Single-quoted", "'sq": "Double-quoted", "tab\there": "Tab", "dotted.key": "Dot", nested: { "404": "Deep" } };
+  const f = fixture(t, source, { es: source });
+  // Key lines exactly as yaml@2 stringifies them for Languine.
+  f.write("languine.lock", [
+    "version: 1",
+    "files:",
+    "  messages/en.json:",
+    `    "404": ${hash("Not found")}`,
+    `    "true": ${hash("Yes")}`,
+    `    "a: b": ${hash("Colon")}`,
+    `    "@scope": ${hash("At")}`,
+    `    " lead": ${hash("Space")}`,
+    `    say "hi": ${hash("Plain quotes")}`,
+    `    '"dq': ${hash("Single-quoted")}`,
+    `    "'sq": ${hash("Double-quoted")}`,
+    `    tab\there: ${hash("Tab")}`,
+    `    dotted\\.key: ${hash("Dot")}`,
+    `    nested.404: ${hash("Deep")}`,
+    ""
+  ].join("\n"));
+  const imported = f.run(["--import-languine"]);
+  passed(imported);
+  assert.match(imported.stdout, /Imported 11 hashes from /);
+  assert.doesNotMatch(imported.stdout, /Not imported|Ignored/);
+  assert.deepEqual(f.lock().hashes, Object.fromEntries(Object.entries(flatten(source)).map(([key, value]) => [key, hash(value)])));
+  const preview = f.run(["--dry-run"]);
+  passed(preview);
+  assert.match(preview.stdout, /source: 0 new keys, 0 modified/);
+  assert.match(preview.stdout, /1 skipped/);
+  passed(f.run(["--check"]));
+});
+
+test("imports the minimal quoted-key Languine lock with nothing left to translate", (t) => {
+  const f = fixture(t, { "404": "Not found" }, { es: { "404": "No encontrado" } });
+  f.write("languine.lock", ["version: 1", "files:", "  messages/en.json:", `    "404": ${hash("Not found")}`, ""].join("\n"));
+  passed(f.run(["--import-languine"]));
+  assert.match(f.run(["--dry-run"]).stdout, /source: 0 new keys, 0 modified/);
+});
+
+test("reports Languine entries it cannot import and leaves them pending", (t) => {
+  const source = { title: "Hello", items: ["One", "Two"], steps: [{ label: "Go" }] };
+  const f = fixture(t, source, { es: source });
+  f.write("languine.lock", [
+    "version: 1",
+    "files:",
+    '  "messages/en.json":',
+    `    title: ${hash("Hello")}`,
+    `    items[0]: ${hash("One")}`,
+    `    items[1]: ${hash("Two")}`,
+    `    steps[0].label: ${hash("Go")}`,
+    `    removed: ${hash("Gone")}`,
+    `    "unterminated: ${hash("Broken")}`,
+    ""
+  ].join("\n"));
+  const imported = f.run(["--import-languine"]);
+  passed(imported);
+  assert.match(imported.stdout, /Imported 1 hashes from /);
+  assert.match(imported.stdout, /Not imported: 3 array entries .*translated again.*: "items\[0\]", "items\[1\]", "steps\[0\]\.label"\n/);
+  assert.match(imported.stdout, /Not imported: 1 lines in .* could not be read/);
+  assert.match(imported.stdout, /Ignored: 1 entries that match no key in .*: "removed"\n/);
+  assert.deepEqual(f.lock().hashes, { title: hash("Hello") });
+  const preview = f.run(["--dry-run"]);
+  passed(preview);
+  assert.match(preview.stdout, /source: 2 new keys, 0 modified/);
+  assert.match(preview.stdout, /es\s+→ 2 keys \(dry-run\)/);
+  const check = f.run(["--check"]);
+  assert.equal(check.status, 1);
+  assert.match(check.stdout, /Delta keys: items, steps\n/);
+  assert.doesNotMatch(check.stdout, /Removed source keys/);
+});
+
+test("matches Languine paths against the lock's directory before the working directory", (t) => {
+  const f = fixture(t, { a: "Hello" }, { es: { a: "Viejo" } });
+  const entry = (path, value) => [`  ${path}:`, `    a: ${hash(value)}`];
+  // The second path means sub/messages/en.json, a different catalog.
+  f.write("sub/languine.lock", ["version: 1", "files:", ...entry("../messages/en.json", "Old"), ...entry("messages/en.json", "Hello"), ""].join("\n"));
+  passed(f.run(["--import-languine=sub/languine.lock"]));
+  assert.deepEqual(f.lock().hashes, { a: hash("Old") });
+  assert.match(f.run(["--dry-run"]).stdout, /source: 0 new keys, 1 modified/);
+
+  // With no match beside the lock, a path relative to the working directory still works.
+  f.write("sub/languine.lock", ["version: 1", "files:", ...entry("messages/en.json", "Hello"), ""].join("\n"));
+  passed(f.run(["--import-languine=sub/languine.lock"]));
+  assert.deepEqual(f.lock().hashes, { a: hash("Hello") });
+
+  const before = f.read("translate.lock");
+  f.write("languine.lock", ["version: 1", "files:", ...entry("messages/en.json", "Old"), ...entry("./messages/en.json", "Hello"), ""].join("\n"));
+  const ambiguous = f.run(["--import-languine"]);
+  assert.equal(ambiguous.status, 1);
+  assert.match(ambiguous.stderr, /\[translate\] 2 entries in .*languine\.lock match .*en\.json: "messages\/en\.json", "\.\/messages\/en\.json"\. Keep one and run the import again\.\n$/);
+  assert.equal(f.read("translate.lock"), before);
+});
+
+test("rejects a Languine import when the source catalog is not a JSON object", (t) => {
+  const f = fixture(t, { a: "Hello" });
+  f.write("languine.lock", ["version: 1", "files:", "  messages/en.json:", `    a: ${hash("Hello")}`, ""].join("\n"));
+  for (const [content, error] of [
+    ["{ not json", /^\[translate\] Could not read .*en\.json as JSON: .+\n$/],
+    ['["Hello"]', /^\[translate\] .*en\.json must contain a JSON object at its root\.\n$/],
+    ["null", /^\[translate\] .*en\.json must contain a JSON object at its root\.\n$/],
+  ]) {
+    f.write("messages/en.json", content);
+    const result = f.run(["--import-languine"]);
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, error);
+    assert.equal(f.exists("translate.lock"), false);
+  }
+});

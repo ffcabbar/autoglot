@@ -9,6 +9,9 @@ import {
   hash,
   chunk,
   parseLockYaml,
+  parseYamlEntry,
+  parseLanguineLock,
+  mapLanguineHashes,
   dumpLockYaml,
   allowedTopLevelNamespaces,
   pickAllowedSource,
@@ -262,4 +265,129 @@ test("pLimit: invalid concurrency throws", () => {
   assert.throws(() => pLimit(0));
   assert.throws(() => pLimit(-1));
   assert.throws(() => pLimit(NaN));
+});
+
+// --- Languine lock import ---
+
+// Left side: key lines in the forms yaml@2 writes (most copied from its
+// output for the key on the right, a few hand-written to cover escapes).
+const H = "0123456789abcdef0123456789abcdef";
+const languineKeyLines = [
+  [`plain: ${H}`, "plain"],
+  [`esc\\.dot: ${H}`, "esc\\.dot"],
+  [`"404": ${H}`, "404"],
+  [`"true": ${H}`, "true"],
+  [`"null": ${H}`, "null"],
+  [`"~": ${H}`, "~"],
+  [`"": ${H}`, ""],
+  [`"a: b": ${H}`, "a: b"],
+  [`a:b: ${H}`, "a:b"],
+  [`"a #b": ${H}`, "a #b"],
+  [`"end:": ${H}`, "end:"],
+  [`"@at": ${H}`, "@at"],
+  [`"[br": ${H}`, "[br"],
+  [`" lead": ${H}`, " lead"],
+  [`"trail ": ${H}`, "trail "],
+  [`"#hash": ${H}`, "#hash"],
+  [`"'sq": ${H}`, "'sq"],
+  [`it's: ${H}`, "it's"],
+  [`'"dq': ${H}`, '"dq'],
+  [`'"a": b': ${H}`, '"a": b'],
+  [`'it''s "x": y': ${H}`, 'it\'s "x": y'],
+  [`say "hi": ${H}`, 'say "hi"'],
+  [`\\"mix: ${H}`, '\\"mix'],
+  [`back\\slash: ${H}`, "back\\slash"],
+  [`a\\nb: ${H}`, "a\\nb"],
+  [`"nl\\nline": ${H}`, "nl\nline"],
+  [`"ctrl\\x01": ${H}`, "ctrl\x01"],
+  [`"q\\"'\\\\: z": ${H}`, "q\"'\\: z"],
+  [`"\\u00e9\\U0001F600\\t\\/": ${H}`, "é😀\t/"],
+  [`items[0].title: ${H}`, "items[0].title"],
+  [`2024-01-01: ${H}`, "2024-01-01"],
+];
+
+test("parseYamlEntry: unquotes plain, double-quoted and single-quoted keys as yaml@2 writes them", () => {
+  for (const [line, key] of languineKeyLines) {
+    assert.deepEqual(parseYamlEntry(line), { key, value: H }, line);
+  }
+  assert.deepEqual(parseYamlEntry("messages/en.json:"), { key: "messages/en.json", value: undefined });
+  assert.deepEqual(parseYamlEntry('"@app/en.json":'), { key: "@app/en.json", value: undefined });
+  assert.deepEqual(parseYamlEntry('k: "12345678901234567890123456789012"'), { key: "k", value: "12345678901234567890123456789012" });
+});
+
+test("parseYamlEntry: rejects lines it cannot read confidently", () => {
+  for (const line of [
+    `"unterminated: ${H}`,
+    `'unterminated: ${H}`,
+    `"bad \\q escape": ${H}`,
+    `"short \\x1": ${H}`,
+    `"big \\UFFFFFFFF": ${H}`,
+    `"key" trailing: ${H}`,
+    `"key":${H}`,
+    `? explicit key`,
+    `- list item: ${H}`,
+    `# comment: ${H}`,
+    `no colon`,
+    `key: ${H} # comment`,
+  ]) assert.equal(parseYamlEntry(line), null, line);
+});
+
+test("parseLanguineLock: groups hashes by file and counts unreadable lines", () => {
+  const files = parseLanguineLock([
+    "version: 1",
+    "files:",
+    "  messages/en.json:",
+    `    "404": ${H.toUpperCase()}`,
+    `    a:b: "12345678901234567890123456789012"`,
+    `    "broken: ${H}`,
+    "    not-a-hash: value",
+    `    ? ${"y".repeat(1100)}`,
+    `    : ${H}`,
+    '  "[locale]/en.json":',
+    `    key: ${H}\r`,
+    "  empty.json: {}",
+    "other:",
+    `    ignored: ${H}`,
+    "",
+  ].join("\n"));
+  assert.deepEqual(files.map(({ path, entries, unreadable }) => [path, [...entries], unreadable]), [
+    ["messages/en.json", [["404", H], ["a:b", "12345678901234567890123456789012"]], 3],
+    ["[locale]/en.json", [["key", H]], 0],
+    ["empty.json", [], 0],
+  ]);
+});
+
+test("mapLanguineHashes: maps escaped dots, leaves out arrays, stale and unstorable keys", () => {
+  const source = {
+    "404": "Not found",
+    "a.b": "dotted",
+    nested: { "c.d": "deep", list: ["one", { title: "two" }] },
+    items: ["x"],
+    "items[9]": "literal",
+    "nl\nline": "line break",
+    "": "empty",
+    "#note": "hash",
+    count: 3,
+  };
+  const entries = new Map([
+    ["404", "1".repeat(32)],
+    ["a\\.b", "2".repeat(32)],
+    ["nested.c\\.d", "3".repeat(32)],
+    ["nested.list[0]", "4".repeat(32)],
+    ["nested.list[1].title", "5".repeat(32)],
+    ["items[0]", "6".repeat(32)],
+    ["items[9]", "7".repeat(32)],
+    ["nl\nline", "8".repeat(32)],
+    ["", "c".repeat(32)],
+    ["#note", "d".repeat(32)],
+    ["a.b", "9".repeat(32)],
+    ["gone", "a".repeat(32)],
+    ["count", "b".repeat(32)],
+  ]);
+  assert.deepEqual(mapLanguineHashes(source, entries), {
+    hashes: { "404": "1".repeat(32), "a.b": "2".repeat(32), "nested.c.d": "3".repeat(32), "items[9]": "7".repeat(32) },
+    arrays: ["nested.list[0]", "nested.list[1].title", "items[0]"],
+    unstorable: ["nl\nline", "", "#note"],
+    stale: ["a.b", "gone", "count"],
+  });
 });
