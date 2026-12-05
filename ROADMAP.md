@@ -26,9 +26,13 @@ Public plan for what's shipped, what's queued, and what we deliberately won't bu
 
 ## Soon — v0.5
 
-- [ ] Provider abstraction (additive — Anthropic stays default)
-  - OpenAI (Responses API with `json_schema` tool)
-  - Gemini (function-calling)
+- [x] Provider abstraction (additive — Anthropic stays default)
+  - OpenAI and xAI (Responses API with a forced function call)
+  - OpenAI-compatible endpoints (Chat Completions with a forced function call): DeepSeek, OpenRouter, Groq, Mistral, Together AI, Ollama, and any other endpoint through `--base-url`
+  - Gemini (forced function calling)
+- [ ] Run each non-Anthropic provider against its live API. They are verified against simulated responses only.
+- [ ] Provider-fallback chain
+- [ ] Built-in prices for non-Anthropic models (today: set `pricing` in the config)
 - [ ] `autoglot bench --providers=anthropic,openai,gemini` — quality + cost comparison on a small sample
 - [ ] Pluggable post-processors (profanity filter, brand voice, length cap for UI buttons)
 

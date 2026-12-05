@@ -1,0 +1,9 @@
+{
+  "home": {
+    "title": "Welcome to MyApp",
+    "greeting": "Hello, {name}!"
+  },
+  "cart": {
+    "checkout": "Check out"
+  }
+}

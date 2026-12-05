@@ -7,12 +7,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Translate with OpenAI, Google Gemini, xAI, DeepSeek, OpenRouter, Groq, Mistral, Together AI, a local Ollama server, or any OpenAI-compatible endpoint. Select one with `--provider=<name>`, `"provider"` in `translate.config.json`, or the Action's `provider` input, and set `--model` to one of that provider's model ids. Anthropic remains the default, and existing projects need no changes. **These providers are verified against simulated responses only. None has been run against its live API yet.**
+- OpenAI and xAI requests use the Responses API with `store: false`. The other presets and `openai-compatible` use Chat Completions.
+- `--base-url` and `"baseUrl"` point a provider at another endpoint. `openai-compatible` requires one. A non-default endpoint is printed as an `Endpoint:` line and added to the summary.
+- Each provider reads its own key variable (`OPENAI_API_KEY`, `GEMINI_API_KEY` or `GOOGLE_API_KEY`, `XAI_API_KEY`, `DEEPSEEK_API_KEY`, and so on) for its own host only. `AUTOGLOT_API_KEY` works for every provider, wins over the provider's variable, and is the only key read when the base URL points somewhere else. Keys are read from the environment only; a config file that contains `apiKey` is refused.
+- Action inputs `api-key`, `provider`, and `base-url`. `anthropic-api-key` keeps working, still fills `ANTHROPIC_API_KEY`, and is no longer marked required, so workflows for other providers can omit it. Pass another vendor's key as step `env:` under its own variable name; `api-key` is the unbound key for a gateway or `openai-compatible` endpoint and follows the configured base URL. A missing key still stops the run with an error that names the variable.
+- `"pricing": { "input": <usd>, "output": <usd> }` in the config, in USD per 1M tokens, enables cost reporting for any model.
+- `--chunk-size` / `"chunkSize"` and `--max-output-tokens` / `"maxOutputTokens"` control request size. `"temperature"` in the config sets or removes the sampling temperature.
+- `autoglot init --provider=<name>` writes the provider to the config and passes the matching secret to the workflow as step `env:`. For a provider that runs on your machine it skips the workflow. `autoglot doctor` checks the selected provider's secret and key variable.
+
 ### Changed
 
+- Update the provider rows in `docs/comparisons.md` and the README comparison table for the providers added above.
 - Update the Languine comparison in the README and `docs/comparisons.md`: Languine is now MIT-licensed and self-hosted on your own Vercel deployment with Postgres. Correct the stale source-size figures for autoglot, and describe autoglot as an open-source alternative in the package and Action descriptions.
+- Unknown model ids no longer exit with status 1. A model without a known price used to stop the run with `Unknown model`; it now runs and reports its cost as `n/a`.
+- A reply that Anthropic stops at `max_tokens` now fails that locale immediately. Nothing is written for the locale and it stays pending for the next run. Before, the request was sent a second time and the run then failed with an omitted-translation error. The error now says to lower `chunkSize` or raise `maxOutputTokens`.
+- For providers other than Anthropic, a `retry-after` given as a date is honored and each wait for a `429` is kept between 0 and 120 seconds. Anthropic's handling of the header is unchanged.
+- The CLI now reads `AUTOGLOT_PROVIDER`, `AUTOGLOT_MODEL`, `AUTOGLOT_BASE_URL` and `AUTOGLOT_API_KEY` from the environment itself. A stale `AUTOGLOT_MODEL` in your shell now changes the model, and `AUTOGLOT_API_KEY` alone is enough for Anthropic.
+- Config problems now stop every run with exit status 1, including `--dry-run` and `--check`: an `apiKey` field, a non-string `provider`, `model` or `baseUrl`, or an invalid `temperature`, `chunkSize`, `maxOutputTokens`, `pricing`, `allowInsecureHttp` or `allowEmptyTranslations`. `--import-languine`, `--help` and `--version` are not affected.
+- API keys are trimmed of surrounding whitespace. A key that contains a space, a line break or a non-ASCII character is refused before any request.
+- Provider requests do not follow redirects.
+- A network failure or a reply that is not JSON prints a one-line error instead of a stack trace.
+- In the Action, an empty `model` input no longer overrides an `AUTOGLOT_MODEL` set with `env:` in the workflow. A `model` input that is set behaves as before.
 
 ### Fixed
 
+- An empty translation for non-empty source text is retried once and then rejected. It used to be written to the catalog and recorded as done. Set `"allowEmptyTranslations": true` in the config if empty targets are intended.
+- A config value such as `"model": 123` is reported as an error instead of being ignored.
 - `--import-languine` now reads keys that Languine's YAML writer quotes or escapes (such as `"404"`, `"true"`, `"a: b"`, `"@scope"` and keys with quotes or control characters), quoted catalog paths and quoted hashes, so those keys are no longer imported under a wrong name and translated again. Only hashes for keys in the current source catalog are written; Languine's per-item array entries, unreadable lines and stale entries are left out and listed in the output instead of being counted as imported.
 - `--import-languine` matches catalog paths against the Languine lock's own directory before the working directory and stops when more than one entry matches the source, instead of merging hashes from a different catalog and skipping a changed string.
 - `--import-languine` reports a source catalog that is invalid JSON or not a JSON object with a clear message instead of a stack trace.

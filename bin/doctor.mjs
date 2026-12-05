@@ -7,6 +7,7 @@ import { readFileSync, existsSync, readdirSync, statSync } from "node:fs";
 import { join, relative, basename } from "node:path";
 import { ok, warn, err, info, step } from "./prompts.mjs";
 import { resolvePaths, parseSharedFlags, findRepoRoot } from "./config.mjs";
+import { GENERIC_KEY_ENV, keyNames, resolveApiKey, resolveProvider } from "./providers/index.mjs";
 
 export async function run(argv = []) {
   const { args } = parseSharedFlags(argv);
@@ -35,6 +36,23 @@ export async function run(argv = []) {
   } else {
     w("translate.config.json not found — autoglot will use defaults. Consider `autoglot init`.");
   }
+
+  // 1b. Provider, model and endpoint (flags > config > environment > default)
+  let provider = null;
+  try {
+    provider = resolveProvider({ args, config: paths.config || {}, env: process.env });
+    for (const warning of provider.warnings) w(warning);
+    if (provider.name !== "anthropic" || provider.endpoint) {
+      ok(`Provider ${provider.name}, model ${provider.model}, endpoint ${provider.baseUrl}.`);
+    }
+    if (provider.customEndpoint && provider.def.keyEnv.length) {
+      info(`The endpoint is not ${provider.label}'s own, so only AUTOGLOT_API_KEY (Action input: api-key) is used as the key.`);
+    }
+  } catch (errObj) {
+    e(errObj.message);
+  }
+  const keyVars = provider ? keyNames(provider.def, provider.baseUrl) : ["ANTHROPIC_API_KEY"];
+  const keyRequired = provider ? provider.def.keyRequired : true;
 
   // 2. Source file
   const sourceDisplay = relative(cwd, paths.source) || paths.source;
@@ -84,10 +102,22 @@ export async function run(argv = []) {
 
   if (foundWorkflow) {
     ok(`Workflow ${relative(cwd, foundWorkflow.path) || foundWorkflow.path} uses ffcabbar/autoglot.`);
-    if (foundWorkflow.content.includes("ANTHROPIC_API_KEY")) {
-      ok("Workflow references ANTHROPIC_API_KEY secret.");
+    if (!provider) {
+      info("Skipping the workflow key check until the provider setting above is fixed.");
+    } else if (provider.name === "anthropic" && !provider.customEndpoint) {
+      if (foundWorkflow.content.includes("ANTHROPIC_API_KEY")) {
+        ok("Workflow references ANTHROPIC_API_KEY secret.");
+      } else {
+        w("Workflow doesn't reference ANTHROPIC_API_KEY. autoglot will fail without it.");
+      }
     } else {
-      w("Workflow doesn't reference ANTHROPIC_API_KEY. autoglot will fail without it.");
+      const referenced = keyVars.find((name) => foundWorkflow.content.includes(name));
+      // `anthropic-api-key` only fills ANTHROPIC_API_KEY, so it does not count here.
+      const passesKey = /^\s*api-key\s*:/m.test(foundWorkflow.content);
+      if (referenced) ok(`Workflow references ${referenced} secret.`);
+      else if (passesKey) ok("Workflow passes an API key to the action.");
+      else if (keyRequired) w(`Workflow doesn't reference ${keyVars.join(" or ")}. Provider ${provider.name} will fail without a key.`);
+      else info(`Workflow passes no API key — fine if your ${provider.label} endpoint needs none.`);
     }
   } else if (existsSync(workflowsDir)) {
     w(`No workflow in ${relative(cwd, workflowsDir) || workflowsDir}/ references ffcabbar/autoglot. Run \`autoglot init\` or add one manually.`);
@@ -105,11 +135,22 @@ export async function run(argv = []) {
     }
   }
 
-  // 6. ANTHROPIC_API_KEY in env (only relevant for local runs)
-  if (process.env.ANTHROPIC_API_KEY) {
-    ok("ANTHROPIC_API_KEY set in current shell.");
+  // 6. API key in env (only relevant for local runs). The value is never printed.
+  if (!provider) {
+    info("Skipping the API key check until the provider setting above is fixed.");
+  } else if (provider.name === "anthropic" && !provider.customEndpoint) {
+    if (process.env.ANTHROPIC_API_KEY) {
+      ok("ANTHROPIC_API_KEY set in current shell.");
+    } else if (process.env[GENERIC_KEY_ENV]) {
+      ok(`${GENERIC_KEY_ENV} set in current shell.`);
+    } else {
+      info("ANTHROPIC_API_KEY not set in this shell — fine for CI; only needed for local runs.");
+    }
   } else {
-    info("ANTHROPIC_API_KEY not set in this shell — fine for CI; only needed for local runs.");
+    const { source } = resolveApiKey(provider.def, process.env, provider.baseUrl);
+    if (source) ok(`${source} set in current shell.`);
+    else if (keyRequired) info(`${keyVars[0]} not set in this shell — fine for CI; only needed for local runs.`);
+    else info(`No API key set in this shell — fine if your ${provider.label} endpoint needs none.`);
   }
 
   // Summary

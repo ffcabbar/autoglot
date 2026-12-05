@@ -5,7 +5,7 @@
  * Generate the GitHub Actions workflow.
  */
 export function workflow(opts = {}) {
-  const { messagesDir = "messages", appDir = "", workflowName = "translate",
+  const { messagesDir = "messages", appDir = "", workflowName = "translate", keySecret = null, keyEnv = null,
     customCatalogs = false, sourcePath = `${appDir}/${messagesDir}/en.json`, targetDir = `${appDir}/${messagesDir}` } = opts;
   const config = appDir ? `${appDir}/translate.config.json` : "translate.config.json";
   // Escape GitHub's glob operators in the literal part of each path filter.
@@ -20,6 +20,20 @@ export function workflow(opts = {}) {
     ].map((path) => JSON.stringify(path))
     : [`${messagesDir}/en.json`, config];
   const configInput = /^\s/.test(config) ? `./${config}` : config;
+  // Anthropic keeps its original input. Other providers pass their key through
+  // the generic `api-key` input; the provider itself is read from the config.
+  // `keySecret: ""` means the provider needs no key.
+  //
+  // `keyEnv` names a vendor's own variable. It is passed as step `env:`, not
+  // through `api-key`, because the vendor variable is only ever sent to that
+  // vendor's own host, while `api-key` follows whatever base URL is configured.
+  // `api-key` is for gateways and `openai-compatible`, where that is the point.
+  const inputs = [
+    ...(keyEnv ? []
+      : keySecret === null ? ["anthropic-api-key: ${{ secrets.ANTHROPIC_API_KEY }}"]
+      : keySecret ? [`api-key: \${{ secrets.${keySecret} }}`] : []),
+    ...(appDir ? [`config: ${JSON.stringify(configInput)}`] : []),
+  ];
   return `name: ${workflowName}
 on:
   push:
@@ -40,21 +54,30 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: ffcabbar/autoglot@v1
-        with:
-          anthropic-api-key: \${{ secrets.ANTHROPIC_API_KEY }}
-${appDir ? `          config: ${JSON.stringify(configInput)}\n` : ""}`;
+${keyEnv ? `        env:\n          ${keyEnv}: \${{ secrets.${keyEnv} }}\n` : ""}${inputs.length ? `        with:\n${inputs.map((line) => `          ${line}\n`).join("")}` : ""}`;
 }
 
 /**
  * Generate translate.config.json for the project.
- * @param {{ source?: string, messagesDir?: string, model?: string, glossary?: string[] }} [opts]
+ * Without `provider` this is the Anthropic config it has always been. With one,
+ * `model` is written only when given: other providers have no default model.
+ * @param {{ source?: string, messagesDir?: string, model?: string, glossary?: string[], provider?: string, baseUrl?: string }} [opts]
  */
 export function translateConfig(opts = {}) {
   const cfg = {
     source: opts.source || "messages/en.json",
     messagesDir: opts.messagesDir || "messages",
     lockFile: opts.lockFile || "translate.lock",
-    model: opts.model || "claude-haiku-4-5",
+    ...(opts.provider && opts.provider !== "anthropic"
+      ? {
+        provider: opts.provider,
+        ...(opts.baseUrl ? { baseUrl: opts.baseUrl } : {}),
+        ...(opts.model ? { model: opts.model } : {}),
+      }
+      : {
+        ...(opts.baseUrl ? { baseUrl: opts.baseUrl } : {}),
+        model: opts.model || "claude-haiku-4-5",
+      }),
     glossary: opts.glossary || [],
   };
   return JSON.stringify(cfg, null, 2) + "\n";

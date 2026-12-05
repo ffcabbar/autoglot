@@ -14,6 +14,7 @@
 // continues to work without changes.
 
 import { readFileSync } from "node:fs";
+import { providerHelpLines } from "./providers/index.mjs";
 
 const argv = process.argv.slice(2);
 const first = argv[0];
@@ -34,6 +35,9 @@ init flags
   --install                   Install runtime i18n library after scaffolding.
   --no-install                Skip the interactive install prompt.
   --pm=npm|yarn|pnpm|bun      Override the auto-detected package manager.
+  --provider=<name>           Scaffold for this AI provider (default: anthropic).
+  --model=<id>                Model id to write to translate.config.json.
+  --base-url=<url>            API base URL to write to translate.config.json.
 
 extract flags
   --write                     Merge candidates into messages/en.json (existing
@@ -49,7 +53,15 @@ Translation flags (when no subcommand given)
   --quiet                     Suppress per-locale progress (auto-disabled in CI).
   --locales=de,fr             Restrict run to specific locales.
                               Match filename casing to distinguish case variants.
+  --provider=<name>           AI provider (default: anthropic). See Providers below.
   --model=<id>                Override the configured model (default: claude-haiku-4-5).
+                              Required for every provider except anthropic.
+  --base-url=<url>            Override the provider's API base URL.
+                              Required for --provider=openai-compatible.
+  --chunk-size=<n>            Keys per request (default: 200).
+  --max-output-tokens=<n>     Output token limit per request.
+  --allow-insecure-http       Allow sending an API key over plain http to a
+                              host other than this machine.
   --source=<path>             Override config.source (default: messages/en.json).
   --messages-dir=<path>       Override config.messagesDir (default: messages).
   --lock-file=<path>          Override config.lockFile (default: translate.lock).
@@ -57,8 +69,20 @@ Translation flags (when no subcommand given)
   --import-languine[=<path>]  Seed our lock file from a languine.lock and exit.
   --summary-path=<path>       Where to write the markdown summary.
 
+Providers (--provider=<name>, with the API key variable each one reads)
+${providerHelpLines().join("\n")}
+  Providers other than anthropic are verified against simulated responses
+  only. They have not yet been run against the live APIs.
+
 Environment
-  ANTHROPIC_API_KEY           Required when sending translation requests.
+  ANTHROPIC_API_KEY           Required when sending translation requests to Anthropic.
+  AUTOGLOT_API_KEY            API key for the selected provider. Wins over the
+                              provider's own variable, and is the only key read
+                              when --base-url points away from the provider's
+                              own endpoint.
+  AUTOGLOT_PROVIDER, AUTOGLOT_MODEL, AUTOGLOT_BASE_URL
+                              Defaults for --provider, --model and --base-url.
+  API keys are read from the environment only, never from translate.config.json.
 
 Docs
   https://github.com/ffcabbar/autoglot

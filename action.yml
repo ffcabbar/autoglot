@@ -6,8 +6,17 @@ branding:
 
 inputs:
   anthropic-api-key:
-    description: 'Anthropic API key. Required.'
-    required: true
+    description: 'Anthropic API key. Required when the provider is anthropic (the default), unless ANTHROPIC_API_KEY is set with env.'
+    required: false
+  api-key:
+    description: 'Unbound key for a gateway or an openai-compatible endpoint: it is sent to whatever base-url / baseUrl is configured. For a vendor at its own endpoint, pass the vendor variable with env instead (for example OPENAI_API_KEY), which is only ever sent to that vendor.'
+    required: false
+  provider:
+    description: 'AI provider: anthropic (default), openai, gemini, xai, deepseek, openrouter, groq, mistral, together, ollama, or openai-compatible. Defaults to "provider" in translate.config.json. Providers other than anthropic are verified against simulated responses only.'
+    required: false
+  base-url:
+    description: 'API base URL. Required for provider openai-compatible; overrides the default endpoint of any other provider.'
+    required: false
   source:
     description: 'Path to your source locale file (e.g. messages/en.json).'
     required: false
@@ -21,7 +30,7 @@ inputs:
     description: 'Path to translate.config.json.'
     required: false
   model:
-    description: 'Anthropic model id.'
+    description: 'Model id. Defaults to claude-haiku-4-5 for Anthropic; required for every other provider (here or as "model" in translate.config.json).'
     required: false
   commit:
     description: 'If "true", commit and push translation changes back to the branch.'
@@ -46,14 +55,17 @@ runs:
     - name: Run translation
       shell: bash
       env:
-        ANTHROPIC_API_KEY: ${{ inputs.anthropic-api-key }}
+        AUTOGLOT_INPUT_ANTHROPIC_API_KEY: ${{ inputs.anthropic-api-key }}
+        AUTOGLOT_INPUT_API_KEY: ${{ inputs.api-key }}
+        AUTOGLOT_INPUT_PROVIDER: ${{ inputs.provider }}
+        AUTOGLOT_INPUT_BASE_URL: ${{ inputs.base-url }}
         SUMMARY_PATH: ${{ runner.temp }}/translate-summary.md
         ACTION_PATH: ${{ github.action_path }}
         AUTOGLOT_SOURCE: ${{ inputs.source }}
         AUTOGLOT_MESSAGES_DIR: ${{ inputs.messages-dir }}
         AUTOGLOT_LOCK_FILE: ${{ inputs.lock-file }}
         AUTOGLOT_CONFIG: ${{ inputs.config }}
-        AUTOGLOT_MODEL: ${{ inputs.model }}
+        AUTOGLOT_INPUT_MODEL: ${{ inputs.model }}
         AUTOGLOT_PACKAGE_VERSION: ${{ inputs.package-version }}
       run: node "$ACTION_PATH/.github/scripts/action-cli.mjs"
 

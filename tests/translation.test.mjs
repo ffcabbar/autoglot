@@ -61,6 +61,10 @@ function fixture(t, source, locales = {}, lockSource) {
   function run(args = [], { replies = [], key = false, ci = false } = {}) {
     const env = {
       ...process.env,
+      // A developer's own provider settings must not change what these tests do.
+      ...Object.fromEntries(["AUTOGLOT_PROVIDER", "AUTOGLOT_MODEL", "AUTOGLOT_BASE_URL", "AUTOGLOT_API_KEY"].map((name) => [name, ""])),
+      // Removes the real fetch from the child; provider.mjs then installs the fake.
+      NODE_OPTIONS: `--import=${new URL("./fixtures/no-network.mjs", import.meta.url).href}`,
       TMPDIR: cwd,
       TEMP: cwd,
       CI: ci ? "true" : "",

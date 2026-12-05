@@ -1,0 +1,47 @@
+{
+  "note": "Recorded from autoglot 0.4.3 (commit 17c12ec) with a faked fetch. The reply is simulated; the request URL, headers and body, and the output, summary and lock are what that release produced. initKeys also lists \"redirect\", added later so a redirect cannot carry the key to another host.",
+  "source": {
+    "greeting": "Hello, {name}!",
+    "nav": {
+      "home": "Home"
+    }
+  },
+  "reply": {
+    "content": [
+      {
+        "type": "tool_use",
+        "name": "emit_translations",
+        "input": {
+          "greeting": "Hola, {name}!",
+          "nav.home": "Inicio"
+        }
+      }
+    ],
+    "usage": {
+      "input_tokens": 1234,
+      "output_tokens": 567
+    }
+  },
+  "request": {
+    "url": "https://api.anthropic.com/v1/messages",
+    "method": "POST",
+    "headers": {
+      "content-type": "application/json",
+      "x-api-key": "simulated",
+      "anthropic-version": "2023-06-01"
+    },
+    "body": "{\"model\":\"claude-haiku-4-5\",\"max_tokens\":8192,\"temperature\":0,\"system\":\"You are a professional localization engineer. Translate values from English into Spanish. Preserve all placeholders like {name}, {count} exactly. Preserve ICU plural syntax verbatim ({count, plural, one {...} other {...}} — never translate one/other/few/many/zero or the # symbol). Preserve line breaks as actual newline characters, not literal backslash-n sequences. Call the emit_translations tool with every input key mapped to its translated string — do not write prose outside the tool call.\",\"messages\":[{\"role\":\"user\",\"content\":\"Target locale: Spanish (es).\\nNamespace context:\\n- greeting: application copy\\n- nav: application copy\\n\\nTranslate:\\n{\\n  \\\"greeting\\\": \\\"Hello, {name}!\\\",\\n  \\\"nav.home\\\": \\\"Home\\\"\\n}\"}],\"tools\":[{\"name\":\"emit_translations\",\"description\":\"Emit Spanish translations keyed by the exact input dotted keys.\",\"input_schema\":{\"type\":\"object\",\"additionalProperties\":{\"type\":\"string\"}}}],\"tool_choice\":{\"type\":\"tool\",\"name\":\"emit_translations\"}}",
+    "initKeys": [
+      "method",
+      "headers",
+      "body",
+      "redirect"
+    ]
+  },
+  "stdout": "[translate] source: 2 new keys, 0 modified (2 total delta)\n[translate] es     → 2 keys | in: 1234 out: 567 | $0.00407\n[translate] ──────────────────────────────────────\n[translate] Model:    claude-haiku-4-5\n[translate] Locales:  1 processed, 0 skipped\n[translate] Tokens:   1,234 in / 567 out\n[translate] Cost:     $0.0041\n",
+  "stderr": "",
+  "summary": "## Translation run summary\n\nDetected **2 new keys** in source.\n\n- **Model:** `claude-haiku-4-5`\n- **Locales:** 1 processed, 0 skipped (up to date)\n- **Tokens:** 1,234 in / 567 out\n- **Cost:** $0.0041\n\n| Locale | Keys | Input tokens | Output tokens | Cost |\n|---|---|---|---|---|\n| `es` | 2 | 1234 | 567 | $0.00407 |\n",
+  "stepSummary": "## Translation run summary\n\nDetected **2 new keys** in source.\n\n- **Model:** `claude-haiku-4-5`\n- **Locales:** 1 processed, 0 skipped (up to date)\n- **Tokens:** 1,234 in / 567 out\n- **Cost:** $0.0041\n\n| Locale | Keys | Input tokens | Output tokens | Cost |\n|---|---|---|---|---|\n| `es` | 2 | 1234 | 567 | $0.00407 |\n",
+  "lock": "version: 1\nsource: messages/en.json\nhashes:\n  greeting: 613969df8ffc1c390f81917c0cddee77\n  nav.home: 8cf04a9734132302f96da8e113e80ce5\n",
+  "catalog": "{\n  \"greeting\": \"Hola, {name}!\",\n  \"nav\": {\n    \"home\": \"Inicio\"\n  }\n}\n"
+}
