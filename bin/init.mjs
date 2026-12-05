@@ -158,7 +158,7 @@ export async function run(argv = []) {
   }
   if (opts.baseUrl !== undefined) {
     try {
-      opts.baseUrl = checkBaseUrl(opts.baseUrl);
+      opts.baseUrl = checkBaseUrl(opts.baseUrl, PROVIDERS[opts.provider || "anthropic"]?.api);
     } catch (error) {
       process.stderr.write(`autoglot init: ${error.message}\n`);
       process.exitCode = 1;

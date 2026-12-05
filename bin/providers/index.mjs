@@ -196,11 +196,16 @@ const PASTED_PATHS = [
   [/\/responses$/i, "/responses"],
   [/\/messages$/i, "/messages"],
   [/:generateContent$/i, "the model and :generateContent"],
-  [/\/models(\/[^/]*)?$/i, "/models and anything after it"],
 ];
+// Gemini only: its base stops before /models. Other APIs can legitimately
+// have /models in a gateway path (https://host/models/v1).
+const GEMINI_PASTED_PATHS = [[/\/models(\/[^/]*)?$/i, "/models and anything after it"]];
 
-/** Normalize and validate a base URL. Returns it without trailing slashes. */
-export function checkBaseUrl(baseUrl) {
+/**
+ * Normalize and validate a base URL. Returns it without trailing slashes.
+ * `api` is the provider's wire format; it selects the format-specific checks.
+ */
+export function checkBaseUrl(baseUrl, api) {
   let url;
   try {
     url = new URL(baseUrl);
@@ -216,7 +221,7 @@ export function checkBaseUrl(baseUrl) {
     throw new Error(`Invalid base URL '${url.origin}${url.pathname}…'. Remove the query string or fragment.`);
   }
   const trimmed = `${url.origin}${url.pathname}`.replace(/\/+$/, "");
-  for (const [pattern, text] of PASTED_PATHS) {
+  for (const [pattern, text] of [...PASTED_PATHS, ...(api === "gemini" ? GEMINI_PASTED_PATHS : [])]) {
     if (pattern.test(trimmed)) {
       throw new Error(`Invalid base URL '${trimmed}'. Give the API base, not the full endpoint: remove ${text} from the end.`);
     }
@@ -296,7 +301,7 @@ export function resolveProvider({ args = {}, config = {}, env = process.env } = 
       `Provider '${name}' needs a base URL. Pass --base-url=<url>, set "baseUrl" in translate.config.json, or set AUTOGLOT_BASE_URL.`,
     );
   }
-  const baseUrl = checkBaseUrl(chosenUrl ?? def.baseUrl);
+  const baseUrl = checkBaseUrl(chosenUrl ?? def.baseUrl, def.api);
 
   let maxOutputTokens = def.maxOutputTokens ?? null;
   if (args["max-output-tokens"] !== undefined) {

@@ -426,7 +426,15 @@ for (const [name, kind] of Object.entries(kinds)) {
     assert.ok(request.url.startsWith("https://gateway.example/proxy/"));
     assert.equal(JSON.stringify(request).includes(KEY), false);
     assert.ok(JSON.stringify(request.headers).includes(generic));
-    assert.match(result.stdout, new RegExp(`Provider: ${kind.label}\n\\[translate\\] Endpoint: https://gateway\\.example/proxy\n\\[translate\\] Model:`));
+    // On stdout the endpoint appears once, before the first request.
+    assert.match(result.stdout, /^\[translate\] source: .*\n\[translate\] Endpoint: https:\/\/gateway\.example\/proxy\n/);
+    assert.equal(result.stdout.match(/Endpoint:/g).length, 1);
+    assert.match(result.stdout, new RegExp(`Provider: ${kind.label}\n\\[translate\\] Model:`));
+    // With nothing left to translate there is no request, so the summary carries it.
+    const replay = f.run(args, options([], { AUTOGLOT_API_KEY: generic }));
+    passed(replay);
+    assert.match(replay.stdout, new RegExp(`Provider: ${kind.label}\n\\[translate\\] Endpoint: https://gateway\\.example/proxy\n\\[translate\\] Model:`));
+    assert.equal(replay.stdout.match(/Endpoint:/g).length, 1);
     assert.match(f.read("report.md"), new RegExp(`- \\*\\*Provider:\\*\\* ${kind.label}\n- \\*\\*Endpoint:\\*\\* https://gateway\\.example/proxy\n- \\*\\*Model:`));
   });
 }
@@ -873,6 +881,18 @@ test("ollama: an unreachable local server gets a hint", (t) => {
   const result = f.run(["--provider=ollama", "--model=local-model"], { replies: [{ throwCode: "ECONNREFUSED" }] });
   assert.equal(result.status, 1);
   assert.equal(result.stderr, "[translate] Ollama: es: could not reach http://localhost:11434 (ECONNREFUSED). Is the Ollama server running?\n");
+});
+
+test("/models in a base URL: rejected for Gemini, accepted for OpenAI-compatible gateways", (t) => {
+  const f = fixture(t);
+  failed(f.run([...kinds.gemini.args, "--base-url=https://generativelanguage.googleapis.com/v1beta/models"], { replies: [kinds.gemini.ok(ES)], env: { AUTOGLOT_API_KEY: KEY } }), /Give the API base, not the full endpoint: remove \/models and anything after it from the end/);
+  assert.deepEqual(f.requests(), []);
+  for (const base of ["https://h.example/models/v1", "https://res.services.ai.azure.com/models"]) {
+    const g = fixture(t);
+    passed(g.run(["--provider=openai-compatible", "--model=simulated-model", `--base-url=${base}`], { replies: [chat.ok(ES)], env: { AUTOGLOT_API_KEY: KEY } }));
+    assert.equal(g.requests()[0].url, `${base}/chat/completions`);
+    assert.deepEqual(g.locale("es"), { greeting: "Hola, {name}!", nav: { home: "Inicio" } });
+  }
 });
 
 test("a non-default endpoint is named before the first request, so a failed call still shows where it went", (t) => {

@@ -461,8 +461,14 @@ describe("base URL rules", () => {
     assert.throws(() => checkBaseUrl("ftp://x"), /Invalid base URL/);
     assert.throws(() => checkBaseUrl("https://api.example.com/v1/Chat/Completions"), /remove \/chat\/completions from the end/);
     assert.throws(() => checkBaseUrl("https://api.anthropic.com/V1/MESSAGES"), /remove \/messages from the end/);
-    assert.throws(() => checkBaseUrl("https://generativelanguage.googleapis.com/v1beta/models"), /remove \/models and anything after it/);
-    assert.throws(() => checkBaseUrl("https://generativelanguage.googleapis.com/v1beta/models/some-model"), /remove \/models and anything after it/);
+    // Only Gemini's base stops before /models. A gateway path may contain it.
+    assert.throws(() => checkBaseUrl("https://generativelanguage.googleapis.com/v1beta/models", "gemini"), /remove \/models and anything after it/);
+    assert.throws(() => checkBaseUrl("https://generativelanguage.googleapis.com/v1beta/Models/some-model", "gemini"), /remove \/models and anything after it/);
+    assert.throws(() => resolveProvider({ args: { provider: "gemini", model: "m", "base-url": "https://g.example/v1beta/models" }, env: {} }), /remove \/models and anything after it/);
+    for (const api of ["openai", "openai-responses", "anthropic", undefined]) {
+      assert.equal(checkBaseUrl("https://h.example/models/v1", api), "https://h.example/models/v1");
+      assert.equal(checkBaseUrl("https://res.services.ai.azure.com/models", api), "https://res.services.ai.azure.com/models");
+    }
     assert.throws(() => checkBaseUrl("https://g.example/v1beta/models/m:GenerateContent"), /Invalid base URL/);
   });
 

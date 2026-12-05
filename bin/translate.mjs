@@ -324,6 +324,9 @@ async function run() {
   }
 
   const dryRun = Boolean(args["dry-run"]);
+  // The endpoint is printed once on stdout: before the first request when
+  // there is one, otherwise with the summary. The markdown always has it.
+  let endpointShown = false;
   if (!dryRun && plans.some(({ keysToTranslate }) => keysToTranslate.length)) {
     try {
       API_KEY = requireApiKey(PROVIDER);
@@ -333,7 +336,10 @@ async function run() {
     }
     // Name a non-default endpoint before the first request, so a call that
     // fails still shows where it went.
-    if (PROVIDER.endpoint) console.log(`[translate] Endpoint: ${PROVIDER.endpoint}`);
+    if (PROVIDER.endpoint) {
+      console.log(`[translate] Endpoint: ${PROVIDER.endpoint}`);
+      endpointShown = true;
+    }
   }
 
   if (!dryRun && targets.length) mkdirSync(MESSAGES_DIR, { recursive: true });
@@ -428,6 +434,7 @@ async function run() {
   const summary = renderSummary({
     provider: PROVIDER.name === "anthropic" ? null : PROVIDER.label,
     endpoint: PROVIDER.endpoint,
+    endpointInStdout: !endpointShown,
     model: MODEL,
     processed: perLocale.length,
     skipped,
@@ -754,10 +761,10 @@ function importLanguineLock(srcPath) {
   }
 }
 
-function renderSummary({ provider, endpoint, model, processed, skipped, totalIn, totalOut, totalCost, perLocale, dryRun, newKeys, modifiedKeys }) {
+function renderSummary({ provider, endpoint, endpointInStdout, model, processed, skipped, totalIn, totalOut, totalCost, perLocale, dryRun, newKeys, modifiedKeys }) {
   const stdout = [
     ...(provider ? [`[translate] Provider: ${provider}`] : []),
-    ...(endpoint ? [`[translate] Endpoint: ${endpoint}`] : []),
+    ...(endpoint && endpointInStdout ? [`[translate] Endpoint: ${endpoint}`] : []),
     `[translate] Model:    ${model}${dryRun ? " (dry-run)" : ""}`,
     `[translate] Locales:  ${processed} processed, ${skipped} skipped`,
     `[translate] Tokens:   ${totalIn.toLocaleString()} in / ${totalOut.toLocaleString()} out`,
