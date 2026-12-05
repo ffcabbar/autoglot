@@ -1,7 +1,7 @@
 {
   "name": "autoglot",
   "version": "0.4.3",
-  "description": "AI-powered i18n translation bot. Diff your en.json on every push, translate only what changed, commit the JSON files back. MIT alternative to Languine, Lokalise, and Crowdin.",
+  "description": "AI-powered i18n translation bot. Diff your en.json on every push, translate only what changed, commit the JSON files back. Open-source alternative to Languine, Lokalise, and Crowdin.",
   "type": "module",
   "bin": {
     "autoglot": "bin/cli.mjs"

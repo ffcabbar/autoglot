@@ -7,7 +7,7 @@
 //   translates new/changed keys with an LLM, and writes results into
 //   <messages-dir>/<locale>.json for every target locale. Keys deleted
 //   from the source are stripped from every locale at zero AI cost.
-//   Drop-in replacement for Languine.
+//   Can seed its lock file from a languine.lock (--import-languine).
 //
 // Quickstart
 //   1. Drop a translate.config.json next to your package.json:
