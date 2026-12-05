@@ -33,9 +33,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - An empty translation for non-empty source text is retried once and then rejected. It used to be written to the catalog and recorded as done.
 - A config value such as `"model": 123` is reported as an error instead of being ignored.
-
-### Fixed
-
 - `--import-languine` now reads keys that Languine's YAML writer quotes or escapes (such as `"404"`, `"true"`, `"a: b"`, `"@scope"` and keys with quotes or control characters), quoted catalog paths and quoted hashes, so those keys are no longer imported under a wrong name and translated again. Only hashes for keys in the current source catalog are written; Languine's per-item array entries, unreadable lines and stale entries are left out and listed in the output instead of being counted as imported.
 - `--import-languine` matches catalog paths against the Languine lock's own directory before the working directory and stops when more than one entry matches the source, instead of merging hashes from a different catalog and skipping a changed string.
 - `--import-languine` reports a source catalog that is invalid JSON or not a JSON object with a clear message instead of a stack trace.
