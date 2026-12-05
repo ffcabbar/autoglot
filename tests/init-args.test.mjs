@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { stripVTControlCharacters } from "node:util";
 import { parseInitArgs } from "../bin/init.mjs";
+import { safeEnv } from "./fixtures/test-env.mjs";
 
 const ACTION_CLI = fileURLToPath(new URL("../.github/scripts/action-cli.mjs", import.meta.url));
 const CLI = fileURLToPath(new URL("../bin/cli.mjs", import.meta.url));
@@ -58,7 +59,7 @@ function fixture(t) {
 function runInit(cwd, ...args) {
   const result = spawnSync(process.execPath, [CLI, "init", ...args], {
     cwd,
-    env: { ...process.env, CI: "true" },
+    env: safeEnv({ CI: "true" }),
     encoding: "utf8",
     stdio: ["ignore", "pipe", "pipe"],
     timeout: 5000,
@@ -138,7 +139,7 @@ test("nested init generates a root workflow whose config works from the checkout
   assert.equal(existsSync(join(root, "translate.config.json")), false);
 
   const preview = spawnSync(process.execPath, [CLI, "--dry-run", `--config=${configInput}`], {
-    cwd: root, encoding: "utf8", timeout: 5000,
+    cwd: root, encoding: "utf8", timeout: 5000, env: safeEnv(),
   });
   assert.ifError(preview.error);
   assert.equal(preview.status, 0, preview.stderr);
@@ -146,7 +147,7 @@ test("nested init generates a root workflow whose config works from the checkout
 
   writeFileSync(join(app, "translate.lock"), "");
   const stage = spawnSync(process.execPath, [ACTION_CLI, "stage"], {
-    cwd: root, encoding: "utf8", timeout: 5000, env: { ...process.env, AUTOGLOT_CONFIG: configInput },
+    cwd: root, encoding: "utf8", timeout: 5000, env: safeEnv({ AUTOGLOT_CONFIG: configInput }),
   });
   assert.ifError(stage.error);
   assert.equal(stage.status, 0, stage.stderr);
@@ -239,7 +240,7 @@ test("nested init watches the configured source and target catalogs", (t) => {
 
   const configInput = JSON.parse(workflow.match(/^ {10}config: (.+)$/m)[1]);
   const preview = spawnSync(process.execPath, [CLI, "--dry-run", `--config=${configInput}`], {
-    cwd: root, encoding: "utf8", timeout: 5000,
+    cwd: root, encoding: "utf8", timeout: 5000, env: safeEnv(),
   });
   assert.ifError(preview.error);
   assert.equal(preview.status, 0, preview.stderr);
@@ -266,7 +267,7 @@ test("nested init scaffolds app-local defaults for a partial config and waits fo
   assert.equal(existsSync(join(root, ".github")), false);
 
   const local = spawnSync(process.execPath, [CLI, "--dry-run"], {
-    cwd: app, encoding: "utf8", timeout: 5000,
+    cwd: app, encoding: "utf8", timeout: 5000, env: safeEnv(),
   });
   assert.ifError(local.error);
   assert.equal(local.status, 0, local.stderr);
@@ -283,7 +284,7 @@ test("nested init scaffolds app-local defaults for a partial config and waits fo
   const configInput = JSON.parse(workflow.match(/^ {10}config: (.+)$/m)[1]);
 
   const preview = spawnSync(process.execPath, [CLI, "--dry-run", `--config=${configInput}`], {
-    cwd: root, encoding: "utf8", timeout: 5000,
+    cwd: root, encoding: "utf8", timeout: 5000, env: safeEnv(),
   });
   assert.ifError(preview.error);
   assert.equal(preview.status, 0, preview.stderr);
@@ -293,7 +294,7 @@ test("nested init scaffolds app-local defaults for a partial config and waits fo
   writeFileSync(join(app, config.lockFile), "");
   writeFileSync(join(root, "translate.lock"), "");
   const stage = spawnSync(process.execPath, [ACTION_CLI, "stage"], {
-    cwd: root, encoding: "utf8", timeout: 5000, env: { ...process.env, AUTOGLOT_CONFIG: configInput },
+    cwd: root, encoding: "utf8", timeout: 5000, env: safeEnv({ AUTOGLOT_CONFIG: configInput }),
   });
   assert.ifError(stage.error);
   assert.equal(stage.status, 0, stage.stderr);

@@ -5,7 +5,7 @@
  * Generate the GitHub Actions workflow.
  */
 export function workflow(opts = {}) {
-  const { messagesDir = "messages", appDir = "", workflowName = "translate", keySecret = null,
+  const { messagesDir = "messages", appDir = "", workflowName = "translate", keySecret = null, keyEnv = null,
     customCatalogs = false, sourcePath = `${appDir}/${messagesDir}/en.json`, targetDir = `${appDir}/${messagesDir}` } = opts;
   const config = appDir ? `${appDir}/translate.config.json` : "translate.config.json";
   // Escape GitHub's glob operators in the literal part of each path filter.
@@ -23,8 +23,14 @@ export function workflow(opts = {}) {
   // Anthropic keeps its original input. Other providers pass their key through
   // the generic `api-key` input; the provider itself is read from the config.
   // `keySecret: ""` means the provider needs no key.
+  //
+  // `keyEnv` names a vendor's own variable. It is passed as step `env:`, not
+  // through `api-key`, because the vendor variable is only ever sent to that
+  // vendor's own host, while `api-key` follows whatever base URL is configured.
+  // `api-key` is for gateways and `openai-compatible`, where that is the point.
   const inputs = [
-    ...(keySecret === null ? ["anthropic-api-key: ${{ secrets.ANTHROPIC_API_KEY }}"]
+    ...(keyEnv ? []
+      : keySecret === null ? ["anthropic-api-key: ${{ secrets.ANTHROPIC_API_KEY }}"]
       : keySecret ? [`api-key: \${{ secrets.${keySecret} }}`] : []),
     ...(appDir ? [`config: ${JSON.stringify(configInput)}`] : []),
   ];
@@ -48,7 +54,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: ffcabbar/autoglot@v1
-${inputs.length ? `        with:\n${inputs.map((line) => `          ${line}\n`).join("")}` : ""}`;
+${keyEnv ? `        env:\n          ${keyEnv}: \${{ secrets.${keyEnv} }}\n` : ""}${inputs.length ? `        with:\n${inputs.map((line) => `          ${line}\n`).join("")}` : ""}`;
 }
 
 /**

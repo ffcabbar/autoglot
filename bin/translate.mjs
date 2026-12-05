@@ -54,6 +54,7 @@ import {
 } from "./helpers.mjs";
 import { resolvePaths } from "./config.mjs";
 import { GENERIC_KEY_ENV, ProviderError, providerHelpLines, requireApiKey, resolveProvider } from "./providers/index.mjs";
+import { parseRetryAfter } from "./providers/shared.mjs";
 
 // --- Constants ------------------------------------------------------------
 const HELP_TEXT = `autoglot — AI-powered i18n translation bot
@@ -106,7 +107,7 @@ Docs
 `;
 const DEFAULT_CHUNK_SIZE = 200;
 const RATE_LIMIT_MAX_RETRIES = 5;
-// Longest single wait for a 429, whatever the provider asks for.
+// Longest single wait for a 429 from a provider other than Anthropic.
 const RATE_LIMIT_MAX_SLEEP_SEC = 120;
 const LOCALE_CONCURRENCY = 8;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -154,6 +155,15 @@ const SUMMARY_FILE = args["summary-path"]
   ? resolvePath(args["summary-path"])
   : join(tmpdir(), "translate-summary.md");
 const STEP_SUMMARY = process.env.GITHUB_STEP_SUMMARY;
+// The importer needs no provider, so a provider setting can never block it.
+if ("import-languine" in args) {
+  const src = typeof args["import-languine"] === "string"
+    ? resolvePath(args["import-languine"])
+    : resolvePath("languine.lock");
+  importLanguineLock(src);
+  process.exit(0);
+}
+
 let PROVIDER, PRICE, CHUNK_SIZE;
 // Resolved from the environment right before the first request. Never printed.
 let API_KEY = "";
@@ -170,19 +180,12 @@ try {
   process.exit(1);
 }
 const MODEL = PROVIDER.model;
+const ALLOW_EMPTY = config.allowEmptyTranslations === true;
 // --quiet suppresses per-locale and per-chunk progress lines. The summary
 // (totals + per-locale table) always prints. CI runs default to verbose so
 // workflow logs stay actionable when something goes wrong.
 const QUIET = args.quiet === true && !process.env.CI;
 const verbose = (...m) => { if (!QUIET) console.log(...m); };
-
-if ("import-languine" in args) {
-  const src = typeof args["import-languine"] === "string"
-    ? resolvePath(args["import-languine"])
-    : resolvePath("languine.lock");
-  importLanguineLock(src);
-  process.exit(0);
-}
 
 // An error that is already a complete, one-line explanation. Printed without
 // a stack trace. Successful locales are saved before it reaches here.
@@ -328,6 +331,9 @@ async function run() {
       console.error(`[translate] ${err.message}`);
       process.exit(1);
     }
+    // Name a non-default endpoint before the first request, so a call that
+    // fails still shows where it went.
+    if (PROVIDER.endpoint) console.log(`[translate] Endpoint: ${PROVIDER.endpoint}`);
   }
 
   if (!dryRun && targets.length) mkdirSync(MESSAGES_DIR, { recursive: true });
@@ -493,7 +499,7 @@ async function translate(locale, payload, attempt = 1, rateAttempt = 0, usage = 
       throw new Fatal(`${PROVIDER.label}: ${locale}: quota or billing limit reached (429). Waiting will not clear it. ${scrub(error.body)}`);
     }
     if (error.status === 429 && rateAttempt < RATE_LIMIT_MAX_RETRIES) {
-      const retryAfterSec = Math.min(error.retryAfterSec || 60, RATE_LIMIT_MAX_SLEEP_SEC);
+      const retryAfterSec = retryWait(error);
       console.warn(`[translate] ${locale}: rate limited (429), sleeping ${retryAfterSec}s (retry ${rateAttempt + 1}/${RATE_LIMIT_MAX_RETRIES})`);
       await sleep(retryAfterSec * 1000 + 500);
       return translate(locale, payload, attempt, rateAttempt + 1, usage);
@@ -533,9 +539,9 @@ async function translate(locale, payload, attempt = 1, rateAttempt = 0, usage = 
       return translate(locale, payload, attempt + 1, rateAttempt, usage);
     }
     // An empty string for real text is a dropped translation, not a translation.
-    if (typeof payload[key] === "string" && payload[key].trim() !== "" && translations[key].trim() === "") {
+    if (!ALLOW_EMPTY && typeof payload[key] === "string" && payload[key].trim() !== "" && translations[key].trim() === "") {
       if (attempt < 2) return translate(locale, payload, attempt + 1, rateAttempt, usage);
-      throw new Error(`${where}: empty translation for '${key}'`);
+      throw new Error(`${where}: empty translation for '${key}'. Set "allowEmptyTranslations": true in translate.config.json if empty targets are intended.`);
     }
     const sourceBreaks = String(payload[key]).match(/\n/g)?.length ?? 0;
     const translatedBreaks = translations[key].match(/\n/g)?.length ?? 0;
@@ -572,6 +578,15 @@ function resolveChunkSize(flag, configured) {
   const n = typeof raw === "string" && /^\d+$/.test(raw) ? Number(raw) : raw;
   if (!Number.isSafeInteger(n) || n < 1) throw new Error(`${name} must be a positive integer.`);
   return n;
+}
+
+// Seconds to wait after a 429.
+function retryWait(error) {
+  // Anthropic: exactly what autoglot has always done with the header.
+  if (PROVIDER.name === "anthropic") return Number(error.retryAfterHeader) || 60;
+  const hinted = parseRetryAfter(error.retryAfterHeader) ?? error.retryAfterBodySec;
+  if (hinted === null || hinted === undefined) return 60;
+  return Math.min(Math.max(hinted, 0), RATE_LIMIT_MAX_SLEEP_SEC);
 }
 
 // "n/a" when the model has no known price, so an unpriced model never throws.

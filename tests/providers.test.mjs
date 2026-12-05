@@ -209,13 +209,14 @@ describe("postJson", () => {
     await assert.rejects(postJson({ url: "https://x.example", headers: {}, body: {} }), (error) => {
       assert.ok(error instanceof ProviderError);
       assert.equal(error.status, 429);
-      assert.equal(error.retryAfterSec, 7);
+      assert.equal(error.retryAfterHeader, "7");
+      assert.equal(error.retryAfterBodySec, null);
       assert.equal(error.body, "slow down");
       return true;
     });
     globalThis.fetch = async () => new Response("nope", { status: 500 });
     await assert.rejects(postJson({ url: "https://x.example", headers: {}, body: {} }), (error) =>
-      error.status === 500 && error.retryAfterSec === null);
+      error.status === 500 && error.retryAfterHeader === null);
   });
 });
 
@@ -367,6 +368,12 @@ describe("openai responses", () => {
     assert.match(responses.parseResponse(reply([{ type: "message", content: [{ type: "refusal", refusal: "no" }] }])).failure, /refused the request: no/);
     assert.match(responses.parseResponse(reply([], { status: "failed", error: { code: "server_error", message: "boom" } })).failure, /returned an error: boom/);
     assert.match(responses.parseResponse(reply([], { status: "failed" })).failure, /failed/);
+    // Any other reason is reported as itself, never as an output-limit truncation.
+    for (const reason of ["max_messages", "steered", "something_new", undefined]) {
+      const other = responses.parseResponse(reply([item('{"a":"A')], { status: "incomplete", incomplete_details: reason ? { reason } : null }));
+      assert.equal(other.truncated, false, String(reason));
+      assert.match(other.failure, new RegExp(`returned an incomplete response \\(${reason ?? "no reason given"}\\)`));
+    }
   });
 });
 
@@ -382,7 +389,12 @@ describe("failures inside a 200 reply", () => {
   test("gemini: a blocked prompt or an empty candidate list", () => {
     assert.match(gemini.parseResponse({ promptFeedback: { blockReason: "SAFETY" } }).failure, /blocked the prompt \(SAFETY\)/);
     assert.match(gemini.parseResponse({ candidates: [] }).failure, /returned no candidates/);
+    // A malformed call is the model's slip and keeps the single retry.
     assert.equal(gemini.parseResponse({ candidates: [{ finishReason: "MALFORMED_FUNCTION_CALL", content: { parts: [] } }] }).failure, undefined);
+    assert.equal(gemini.parseResponse({ candidates: [{ finishReason: "STOP", content: { parts: [] } }] }).failure, undefined);
+    for (const finishReason of ["SAFETY", "RECITATION", "PROHIBITED_CONTENT", "BLOCKLIST", "SPII", "LANGUAGE"]) {
+      assert.match(gemini.parseResponse({ candidates: [{ finishReason, content: { parts: [] } }] }).failure, new RegExp(`stopped the reply \\(${finishReason}\\)`));
+    }
   });
 
   test("preset body extras: DeepSeek turns thinking off so the named tool choice is accepted", () => {
@@ -398,8 +410,11 @@ describe("retry hints and quota errors", () => {
     assert.equal(parseRetryAfter("7"), 7);
     assert.equal(parseRetryAfter("0.001"), 0.001);
     assert.equal(parseRetryAfter("Fri, 04 Dec 2026 10:00:30 GMT", now), 30);
-    assert.equal(parseRetryAfter("Fri, 04 Dec 2026 09:00:00 GMT", now), null);
-    for (const value of [null, undefined, "", "0", "-5", "soon"]) assert.equal(parseRetryAfter(value, now), null, String(value));
+    // Zero, negative and past values are returned as they are; the caller clamps them.
+    assert.equal(parseRetryAfter("Fri, 04 Dec 2026 09:00:00 GMT", now), -3600);
+    assert.equal(parseRetryAfter("0"), 0);
+    assert.equal(parseRetryAfter("-5"), -5);
+    for (const value of [null, undefined, "", "  ", "soon"]) assert.equal(parseRetryAfter(value, now), null, String(value));
   });
 
   test("documented quota and billing codes are recognized; rate limits are not", () => {
@@ -444,6 +459,11 @@ describe("base URL rules", () => {
     assert.throws(() => checkBaseUrl("https://api.anthropic.com/v1/messages"), /remove \/messages from the end/);
     assert.throws(() => checkBaseUrl("https://g.example/v1beta/models/m:generateContent"), /:generateContent/);
     assert.throws(() => checkBaseUrl("ftp://x"), /Invalid base URL/);
+    assert.throws(() => checkBaseUrl("https://api.example.com/v1/Chat/Completions"), /remove \/chat\/completions from the end/);
+    assert.throws(() => checkBaseUrl("https://api.anthropic.com/V1/MESSAGES"), /remove \/messages from the end/);
+    assert.throws(() => checkBaseUrl("https://generativelanguage.googleapis.com/v1beta/models"), /remove \/models and anything after it/);
+    assert.throws(() => checkBaseUrl("https://generativelanguage.googleapis.com/v1beta/models/some-model"), /remove \/models and anything after it/);
+    assert.throws(() => checkBaseUrl("https://g.example/v1beta/models/m:GenerateContent"), /Invalid base URL/);
   });
 
   test("loopback hosts", () => {
@@ -519,6 +539,17 @@ describe("keys are bound to the endpoint they were issued for", () => {
     assert.deepEqual([same.model, same.baseUrl, same.warnings.length], ["gateway-model", "https://gateway.example/v1", 0]);
     const envSame = resolve({}, { provider: "openai" }, { AUTOGLOT_PROVIDER: "openai", AUTOGLOT_MODEL: "env-model" });
     assert.equal(envSame.model, "env-model");
+    // A config with no "provider" was written for Anthropic. Its model and base
+    // URL are not adopted by a provider that comes from the environment.
+    const scaffold = { model: "claude-haiku-4-5", baseUrl: "https://gw.example" };
+    assert.throws(() => resolve({}, scaffold, { AUTOGLOT_PROVIDER: "openai" }), /Provider 'openai' needs a model\..*"model" in translate\.config\.json is set for provider 'anthropic' and is not used for 'openai'/);
+    const fromEnv = resolve({}, scaffold, { AUTOGLOT_PROVIDER: "openai", AUTOGLOT_MODEL: "env-model" });
+    assert.deepEqual([fromEnv.model, fromEnv.baseUrl], ["env-model", "https://api.openai.com/v1"]);
+    assert.match(fromEnv.warnings[0], /"baseUrl" in translate\.config\.json is set for provider 'anthropic', not 'openai'/);
+    // A flag has no provider of its own: it applies to whichever one is selected.
+    assert.equal(resolve({ model: "flag-model" }, { provider: "openai" }).model, "flag-model");
+    assert.equal(resolve({ model: "flag-model" }, {}, { AUTOGLOT_PROVIDER: "gemini" }).model, "flag-model");
+    assert.throws(() => resolve({}, { allowEmptyTranslations: "yes" }), /"allowEmptyTranslations" must be true or false/);
   });
 
   test("non-string provider, model or base URL in the config is an error", () => {

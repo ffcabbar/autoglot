@@ -102,7 +102,9 @@ export async function run(argv = []) {
 
   if (foundWorkflow) {
     ok(`Workflow ${relative(cwd, foundWorkflow.path) || foundWorkflow.path} uses ffcabbar/autoglot.`);
-    if (!provider || (provider.name === "anthropic" && !provider.customEndpoint)) {
+    if (!provider) {
+      info("Skipping the workflow key check until the provider setting above is fixed.");
+    } else if (provider.name === "anthropic" && !provider.customEndpoint) {
       if (foundWorkflow.content.includes("ANTHROPIC_API_KEY")) {
         ok("Workflow references ANTHROPIC_API_KEY secret.");
       } else {
@@ -134,7 +136,9 @@ export async function run(argv = []) {
   }
 
   // 6. API key in env (only relevant for local runs). The value is never printed.
-  if (!provider || (provider.name === "anthropic" && !provider.customEndpoint)) {
+  if (!provider) {
+    info("Skipping the API key check until the provider setting above is fixed.");
+  } else if (provider.name === "anthropic" && !provider.customEndpoint) {
     if (process.env.ANTHROPIC_API_KEY) {
       ok("ANTHROPIC_API_KEY set in current shell.");
     } else if (process.env[GENERIC_KEY_ENV]) {

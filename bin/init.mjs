@@ -78,6 +78,20 @@ export function parseInitArgs(argv) {
 
 const CONFIG_NAME = "translate.config.json";
 
+// How the generated workflow hands the key to the action.
+//   Anthropic at its own endpoint: the original `anthropic-api-key` input.
+//   Another vendor at its own endpoint: step `env:` with the vendor variable,
+//     which autoglot only ever sends to that vendor's host.
+//   A gateway or `openai-compatible`: the `api-key` input, which follows the
+//     configured base URL by design.
+//   No key needed: nothing.
+function workflowKey(provider, baseUrl) {
+  if (!provider.keyRequired) return { keySecret: "" };
+  const secret = keySecretName(provider, baseUrl);
+  if (secret === "ANTHROPIC_API_KEY") return {};
+  return secret === "AUTOGLOT_API_KEY" ? { keySecret: secret } : { keyEnv: secret };
+}
+
 // A vendor's own variable is only used for its own endpoint. Anywhere else
 // the key has to arrive as AUTOGLOT_API_KEY.
 function keySecretName(provider, baseUrl) {
@@ -338,9 +352,7 @@ export async function run(argv = []) {
   } else if (workflowPathsSupported) {
     workflow = workflowFor(root, appDir, {
       sourcePath, targetDir, customCatalogs,
-      // null keeps the original Anthropic input; "" means the provider needs no key.
-      ...(keySecretName(provider, opts.baseUrl) === "ANTHROPIC_API_KEY"
-        ? {} : { keySecret: provider.keyRequired ? keySecretName(provider, opts.baseUrl) : "" }),
+      ...workflowKey(provider, opts.baseUrl),
     });
     filesToWrite.push(workflow);
   } else {

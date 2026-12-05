@@ -16,6 +16,7 @@ import {
   lineFromOffset,
 } from "../bin/extract-helpers.mjs";
 import { parseExtractArgs } from "../bin/extract.mjs";
+import { safeEnv } from "./fixtures/test-env.mjs";
 
 describe("isLikelyUserFacing", () => {
   test("phrases with whitespace are kept", () => {
@@ -432,7 +433,7 @@ describe("extract and doctor CLI configuration", () => {
     writeFileSync(join(app, "translate.config.json"), '{"source":"locales/en.json","messagesDir":"locales"}');
     writeFileSync(join(app, "locales", "en.json"), '{"title":"Keep the existing title"}');
     writeFileSync(join(app, "ui", "Button.tsx"), '<button>Explore the catalog</button>');
-    const run = (...args) => spawnSync(process.execPath, [cli, ...args], { cwd, encoding: "utf8" });
+    const run = (...args) => spawnSync(process.execPath, [cli, ...args], { cwd, encoding: "utf8", env: safeEnv() });
     return { cwd, app, run };
   }
 

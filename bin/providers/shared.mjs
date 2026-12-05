@@ -7,18 +7,20 @@ export const TOOL_NAME = "emit_translations";
  *
  *   status         HTTP status, or null when there was no HTTP error (network
  *                  failure, unreadable body, or a refusal inside a 200 reply).
- *   retryAfterSec  Parsed retry hint for a 429, otherwise null.
+ *   retryAfterHeader  The raw `retry-after` header, or null.
+ *   retryAfterBodySec A retry hint found in the error body, or null.
  *   retryable      false when waiting cannot help (quota or billing exhausted).
  *   body           Raw response text for HTTP errors. The caller scrubs it.
  *
  * When `status` is null, `message` is a complete, one-line explanation.
  */
 export class ProviderError extends Error {
-  constructor(message, { status = null, retryAfterSec = null, retryable = true, body = "" } = {}) {
+  constructor(message, { status = null, retryAfterHeader = null, retryAfterBodySec = null, retryable = true, body = "" } = {}) {
     super(message);
     this.name = "ProviderError";
     this.status = status;
-    this.retryAfterSec = retryAfterSec;
+    this.retryAfterHeader = retryAfterHeader;
+    this.retryAfterBodySec = retryAfterBodySec;
     this.retryable = retryable;
     this.body = body;
   }
@@ -50,15 +52,16 @@ export function parseArguments(args) {
   return isPlainObject(value) ? value : null;
 }
 
-/** `retry-after` as seconds: a number, or an HTTP date. Null when absent or unusable. */
+/**
+ * `retry-after` as seconds: a number, or an HTTP date. Null when absent or
+ * unreadable. The result may be zero or negative; the caller clamps it.
+ */
 export function parseRetryAfter(header, now = Date.now()) {
   if (header === null || header === undefined || String(header).trim() === "") return null;
   const seconds = Number(header);
-  if (Number.isFinite(seconds)) return seconds > 0 ? seconds : null;
+  if (Number.isFinite(seconds)) return seconds;
   const date = Date.parse(header);
-  if (Number.isNaN(date)) return null;
-  const wait = (date - now) / 1000;
-  return wait > 0 ? wait : null;
+  return Number.isNaN(date) ? null : (date - now) / 1000;
 }
 
 // Error types and codes that vendors document for "the account is out of
@@ -115,9 +118,11 @@ export async function postJson({ url, headers, body }, { retryAfter } = {}) {
   }
   if (!res.ok) {
     const text = await res.text();
-    const retryAfterSec = parseRetryAfter(res.headers.get("retry-after")) || retryAfter?.(text) || null;
     throw new ProviderError(`${res.status}: ${text}`, {
-      status: res.status, retryAfterSec, retryable: !(res.status === 429 && isQuotaError(text)), body: text,
+      status: res.status,
+      retryAfterHeader: res.headers.get("retry-after"),
+      retryAfterBodySec: retryAfter?.(text) ?? null,
+      retryable: !(res.status === 429 && isQuotaError(text)), body: text,
     });
   }
   let json;

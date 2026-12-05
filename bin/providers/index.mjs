@@ -192,10 +192,11 @@ function positiveInteger(value, name) {
 }
 
 const PASTED_PATHS = [
-  [/\/chat\/completions$/, "/chat/completions"],
-  [/\/responses$/, "/responses"],
-  [/\/messages$/, "/messages"],
-  [/:generateContent$/, "the model and :generateContent"],
+  [/\/chat\/completions$/i, "/chat/completions"],
+  [/\/responses$/i, "/responses"],
+  [/\/messages$/i, "/messages"],
+  [/:generateContent$/i, "the model and :generateContent"],
+  [/\/models(\/[^/]*)?$/i, "/models and anything after it"],
 ];
 
 /** Normalize and validate a base URL. Returns it without trailing slashes. */
@@ -260,8 +261,12 @@ export function resolveProvider({ args = {}, config = {}, env = process.env } = 
   }
   const def = PROVIDERS[name];
 
-  // The provider each layer was written for: its own, or the one below it.
-  const intended = (index) => providers.slice(index).find(Boolean) ?? "anthropic";
+  // The provider each layer was written for. A flag applies to whatever
+  // provider ends up selected. A config file or an environment without a
+  // provider of its own was written for Anthropic, the default: a config that
+  // only says "model": "claude-haiku-4-5" must not lend that id to a provider
+  // picked with AUTOGLOT_PROVIDER or the Action's provider input.
+  const intended = (index) => (index === 0 ? name : providers[index] ?? "anthropic");
   const warnings = [];
   const ignored = [];
   const pick = (values, flag, field, variable) => {
@@ -308,8 +313,10 @@ export function resolveProvider({ args = {}, config = {}, env = process.env } = 
     temperature = config.temperature;
   }
 
-  if (config.allowInsecureHttp !== undefined && typeof config.allowInsecureHttp !== "boolean") {
-    throw new Error('"allowInsecureHttp" must be true or false.');
+  for (const field of ["allowInsecureHttp", "allowEmptyTranslations"]) {
+    if (config[field] !== undefined && typeof config[field] !== "boolean") {
+      throw new Error(`"${field}" must be true or false.`);
+    }
   }
 
   return {

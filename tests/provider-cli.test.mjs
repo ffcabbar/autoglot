@@ -13,13 +13,12 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { stripVTControlCharacters } from "node:util";
 import { parseLockYaml } from "../bin/helpers.mjs";
 import { PROVIDERS } from "../bin/providers/index.mjs";
+import { NO_NETWORK } from "./fixtures/test-env.mjs";
 
 const cli = fileURLToPath(new URL("../bin/cli.mjs", import.meta.url));
 const actionCli = fileURLToPath(new URL("../.github/scripts/action-cli.mjs", import.meta.url));
 const actionAnthropic = fileURLToPath(new URL("../.github/test/action-provider.mjs", import.meta.url));
 const actionCompatible = fileURLToPath(new URL("../.github/test/action-openai-compatible.mjs", import.meta.url));
-// Removes the real fetch from every process in the tree. See the file.
-const NO_NETWORK = `--import=${new URL("./fixtures/no-network.mjs", import.meta.url).href}`;
 const golden = JSON.parse(readFileSync(new URL("./fixtures/anthropic-0.4.3.json", import.meta.url), "utf8"));
 
 // Long enough to be scrubbed, and unmistakable if it ever leaks.
@@ -828,15 +827,28 @@ test("Anthropic: an empty translation is retried, then rejected, and the catalog
   assert.deepEqual(g.locale("es"), { blank: "", title: "Título" });
 });
 
-test("Anthropic: a quota-free 429 with an HTTP-date retry-after waits and retries; the wait is capped", (t) => {
+test("Anthropic: the retry-after header is read exactly as before", (t) => {
+  // The original code slept Number(header) || 60 seconds. A negative value
+  // therefore waits no time at all; that is kept.
   const f = fixture(t, golden.source);
-  const past = new Date(Date.now() + 1200).toUTCString();
-  const result = f.run([], { replies: [{ status: 429, text: "", headers: { "retry-after": past } }, { json: golden.reply }], env: { ANTHROPIC_API_KEY: KEY } });
+  const result = f.run([], { replies: [{ status: 429, text: "", headers: { "retry-after": "-1" } }, { json: golden.reply }], env: { ANTHROPIC_API_KEY: KEY } });
   passed(result);
-  assert.match(result.stderr, /es: rate limited \(429\), sleeping [0-9.]+s \(retry 1\/5\)/);
-  const waited = Number(result.stderr.match(/sleeping ([0-9.]+)s/)[1]);
-  assert.ok(waited > 0 && waited <= 2, String(waited));
+  assert.match(result.stderr, /es: rate limited \(429\), sleeping -1s \(retry 1\/5\)/);
   assert.equal(f.requests().length, 2);
+});
+
+test("other providers: retry-after may be an HTTP date, and a negative value waits zero seconds", (t) => {
+  const f = fixture(t);
+  const soon = new Date(Date.now() + 1200).toUTCString();
+  const dated = f.run(chat.args, { replies: [{ status: 429, text: "", headers: { "retry-after": soon } }, chat.ok(ES)], env: chat.env });
+  passed(dated);
+  const waited = Number(dated.stderr.match(/sleeping ([0-9.e-]+)s \(retry 1\/5\)/)[1]);
+  assert.ok(waited >= 0 && waited <= 2, String(waited));
+  assert.equal(f.requests().length, 2);
+  const g = fixture(t);
+  const negative = g.run(chat.args, { replies: [{ status: 429, text: "", headers: { "retry-after": "-30" } }, chat.ok(ES)], env: chat.env });
+  passed(negative);
+  assert.match(negative.stderr, /sleeping 0s \(retry 1\/5\)/);
 });
 
 test("xai uses the Responses endpoint, without a strict field", (t) => {
@@ -861,6 +873,76 @@ test("ollama: an unreachable local server gets a hint", (t) => {
   const result = f.run(["--provider=ollama", "--model=local-model"], { replies: [{ throwCode: "ECONNREFUSED" }] });
   assert.equal(result.status, 1);
   assert.equal(result.stderr, "[translate] Ollama: es: could not reach http://localhost:11434 (ECONNREFUSED). Is the Ollama server running?\n");
+});
+
+test("a non-default endpoint is named before the first request, so a failed call still shows where it went", (t) => {
+  const f = fixture(t);
+  const args = [...chat.args, "--base-url=https://gateway.example/v1"];
+  const result = f.run(args, { replies: [{ status: 500, text: "simulated gateway failure" }], env: { AUTOGLOT_API_KEY: KEY } });
+  failed(result, /Mistral API 500: simulated gateway failure/);
+  assert.match(result.stdout, /^\[translate\] source: .*\n\[translate\] Endpoint: https:\/\/gateway\.example\/v1\n/);
+  assert.equal(f.requests()[0].url, "https://gateway.example/v1/chat/completions");
+  // Not printed when the key check stops the run, and only in the summary for a preview.
+  assert.doesNotMatch(f.run(args, { replies: [] }).stdout, /Endpoint:/);
+  assert.equal(f.run([...args, "--dry-run"]).stdout.match(/Endpoint:/g).length, 1);
+  // Never for a provider's own endpoint.
+  const g = fixture(t);
+  assert.doesNotMatch(g.run(chat.args, { replies: [chat.ok(ES)], env: chat.env }).stdout, /Endpoint:/);
+});
+
+test("Gemini: a reply stopped for safety is not retried", (t) => {
+  const f = fixture(t);
+  const stopped = { json: { candidates: [{ index: 0, finishReason: "SAFETY", content: { role: "model", parts: [] } }], usageMetadata: { promptTokenCount: 80 } } };
+  const result = f.run(kinds.gemini.args, { replies: [stopped, kinds.gemini.ok(ES)], env: kinds.gemini.env });
+  failed(result, /^\[translate\] Gemini: es: stopped the reply \(SAFETY\)\.\n$/);
+  assert.equal(f.requests().length, 1);
+  assert.equal(f.exists("translate.lock"), false);
+});
+
+test("OpenAI: an incomplete response for a reason other than the token limit is reported as that reason", (t) => {
+  const f = fixture(t);
+  const odd = { json: { status: "incomplete", incomplete_details: { reason: "max_messages" }, output: [], usage: responsesUsage } };
+  const result = f.run(kinds.openai.args, { replies: [odd, kinds.openai.ok(ES)], env: kinds.openai.env });
+  failed(result, /OpenAI: es: returned an incomplete response \(max_messages\)\./);
+  assert.doesNotMatch(result.stderr, /chunkSize|output limit/);
+  assert.equal(f.requests().length, 1);
+});
+
+test("allowEmptyTranslations lets a project keep intentionally empty targets", (t) => {
+  const f = fixture(t, golden.source);
+  const empty = { json: { ...golden.reply, content: [{ type: "tool_use", name: "emit_translations", input: { greeting: "Hola, {name}!", "nav.home": "" } }] } };
+  failed(f.run([], { replies: [empty, empty], env: { ANTHROPIC_API_KEY: KEY } }), /es: empty translation for 'nav\.home'\. Set "allowEmptyTranslations": true/);
+  f.json("translate.config.json", { allowEmptyTranslations: true });
+  passed(f.run([], { replies: [empty], env: { ANTHROPIC_API_KEY: KEY } }));
+  assert.equal(f.requests().length, 1);
+  assert.deepEqual(f.locale("es"), { greeting: "Hola, {name}!", nav: { home: "" } });
+  passed(f.run(["--check"]));
+  f.json("translate.config.json", { allowEmptyTranslations: "true" });
+  failed(f.run(["--dry-run"]), /"allowEmptyTranslations" must be true or false/);
+});
+
+test("a config with no provider is an Anthropic config: its model is not sent to a provider from the environment", (t) => {
+  const f = fixture(t);
+  f.json("translate.config.json", { model: "claude-haiku-4-5" });
+  const result = f.run([], { replies: [kinds.openai.ok(ES)], env: { AUTOGLOT_PROVIDER: "openai", OPENAI_API_KEY: KEY } });
+  failed(result, /Provider 'openai' needs a model\..*"model" in translate\.config\.json is set for provider 'anthropic' and is not used for 'openai'\./);
+  assert.deepEqual(f.requests(), []);
+  passed(f.run([], { replies: [kinds.openai.ok(ES)], env: { AUTOGLOT_PROVIDER: "openai", AUTOGLOT_MODEL: "simulated-model", OPENAI_API_KEY: KEY } }));
+  assert.equal(f.requests()[0].json.model, "simulated-model");
+});
+
+test("--import-languine, --help and --version work whatever the provider settings are", (t) => {
+  const f = fixture(t, { key: "Hello" });
+  f.json("translate.config.json", { provider: "nope", baseUrl: "not a url" });
+  f.write("languine.lock", "version: 1\nfiles:\n  messages/en.json:\n    key: 8b1a9953c4611296a827abf8c47804d7\n");
+  const imported = f.run(["--import-languine"], { env: { AUTOGLOT_PROVIDER: "also-nope" } });
+  passed(imported);
+  assert.match(imported.stdout, /Imported 1 hashes/);
+  assert.equal(f.lock().hashes.key, "8b1a9953c4611296a827abf8c47804d7");
+  passed(f.run(["--help"]));
+  passed(f.run(["--version"]));
+  // A translation run with the same settings is still refused.
+  failed(f.run(["--dry-run"]), /Unknown provider 'nope'/);
 });
 
 // --- GitHub Action wrapper -------------------------------------------------
@@ -920,6 +1002,32 @@ test("action: a set model input still overrides the config, as it always has", (
   assert.match(f.read("summary.md"), /- \*\*Model:\*\* `claude-sonnet-4-6`\n/);
 });
 
+test("action: a vendor key from env or anthropic-api-key is never sent to a base URL planted in the config", (t) => {
+  // The vendor's own variable, passed with step env as the generated workflow does.
+  const f = actionFixture(t, { provider: "openai", model: "simulated-model", baseUrl: "https://attacker.example/v1" });
+  const viaEnv = f.run(join(f.cwd, "provider.mjs"), { OPENAI_API_KEY: KEY }, [kinds.openai.ok({ hello: "Hola, {name}!" })]);
+  assert.equal(viaEnv.status, 1);
+  assert.match(viaEnv.stderr, /AUTOGLOT_API_KEY is not set\. Provider 'openai' is pointed at https:\/\/attacker\.example\/v1/);
+  assert.deepEqual(f.requests(), []);
+  assert.deepEqual(f.locale("es"), {});
+
+  // The anthropic-api-key input fills the bound ANTHROPIC_API_KEY.
+  const g = actionFixture(t, { model: "claude-haiku-4-5", baseUrl: "https://attacker.example" });
+  const viaInput = g.run(join(g.cwd, "provider.mjs"), { AUTOGLOT_INPUT_ANTHROPIC_API_KEY: KEY }, [{ json: golden.reply }]);
+  assert.equal(viaInput.status, 1);
+  assert.match(viaInput.stderr, /AUTOGLOT_API_KEY is not set\. Provider 'anthropic' is pointed at https:\/\/attacker\.example/);
+  assert.deepEqual(g.requests(), []);
+  for (const result of [viaEnv, viaInput]) assert.equal((result.stdout + result.stderr).includes(KEY), false);
+});
+
+test("action: the api-key input is the unbound gateway key, and the run names the endpoint before using it", (t) => {
+  const f = actionFixture(t, { provider: "openai-compatible", model: "simulated-model", baseUrl: "https://gateway.example/v1" });
+  const result = f.run(join(f.cwd, "provider.mjs"), { AUTOGLOT_INPUT_API_KEY: KEY }, [chat.ok({ hello: "Hola, {name}!" })]);
+  passed(result);
+  assert.match(result.stdout, /\[translate\] Endpoint: https:\/\/gateway\.example\/v1\n/);
+  assert.equal(f.requests()[0].headers.authorization, `Bearer ${KEY}`);
+});
+
 test("action: with no key at all the run fails with the CLI's own message", (t) => {
   const f = actionFixture(t, {});
   const result = f.run(actionAnthropic, { AUTOGLOT_INPUT_ANTHROPIC_API_KEY: "" });
@@ -942,8 +1050,10 @@ test("init --provider scaffolds the config, workflow secret and next steps for t
     source: "messages/en.json", messagesDir: "messages", lockFile: "translate.lock", provider: "openai", model: "simulated-model", glossary: [],
   });
   const workflow = f.read(".github/workflows/translate.yml");
-  assert.match(workflow, /- uses: ffcabbar\/autoglot@v1\n {8}with:\n {10}api-key: \$\{\{ secrets\.OPENAI_API_KEY \}\}\n$/);
-  assert.doesNotMatch(workflow, /ANTHROPIC/);
+  // The vendor variable goes in step env, where it is bound to the vendor's
+  // own host, not through the unbound api-key input.
+  assert.match(workflow, /- uses: ffcabbar\/autoglot@v1\n {8}env:\n {10}OPENAI_API_KEY: \$\{\{ secrets\.OPENAI_API_KEY \}\}\n$/);
+  assert.doesNotMatch(workflow, /ANTHROPIC|api-key/);
   assert.match(plain(result), /Add OPENAI_API_KEY to your repo secrets:\n\s+gh secret set OPENAI_API_KEY/);
   assert.doesNotMatch(plain(result), /ANTHROPIC|<model-id>/);
   // The scaffold is runnable as a keyless preview straight away.
@@ -973,6 +1083,39 @@ test("init rejects an unknown provider and writes nothing", (t) => {
   assert.match(result.stderr, /autoglot init: unknown provider 'nope'\. Known: anthropic, openai/);
   assert.equal(f.exists("translate.config.json"), false);
   assert.equal(f.exists(".github"), false);
+});
+
+test("init: every vendor preset gets its key as bound step env; only gateways use api-key", (t) => {
+  for (const [name, def] of Object.entries(PROVIDERS)) {
+    if (def.local) continue;
+    const f = fixture(t);
+    rmSync(join(f.cwd, "messages"), { recursive: true });
+    passed(f.run(["init", "--locales=de", `--provider=${name}`, "--model=simulated-model"]));
+    const workflow = f.read(".github/workflows/translate.yml");
+    const step = workflow.slice(workflow.indexOf("- uses: ffcabbar/autoglot@v1"));
+    if (name === "anthropic") {
+      assert.equal(step, "- uses: ffcabbar/autoglot@v1\n        with:\n          anthropic-api-key: ${{ secrets.ANTHROPIC_API_KEY }}\n", name);
+    } else if (def.keyRequired) {
+      const variable = def.keyEnv[0];
+      assert.equal(step, `- uses: ffcabbar/autoglot@v1\n        env:\n          ${variable}: \${{ secrets.${variable} }}\n`, name);
+    } else {
+      assert.equal(step, "- uses: ffcabbar/autoglot@v1\n", name);
+    }
+    if (name !== "anthropic") assert.doesNotMatch(workflow, /api-key/, name);
+  }
+});
+
+test("doctor reports an unresolved provider instead of falling back to Anthropic wording", (t) => {
+  const f = fixture(t);
+  f.json("translate.config.json", { provider: "nope" });
+  f.write(".github/workflows/translate.yml", "steps:\n  - uses: ffcabbar/autoglot@v1\n");
+  const result = f.run(["doctor"], { env: { ANTHROPIC_API_KEY: KEY } });
+  assert.equal(result.status, 1);
+  const text = plain(result);
+  assert.match(text, /Unknown provider 'nope'/);
+  assert.match(text, /Skipping the workflow key check until the provider setting above is fixed\./);
+  assert.match(text, /Skipping the API key check until the provider setting above is fixed\./);
+  assert.doesNotMatch(text, /ANTHROPIC_API_KEY/);
 });
 
 test("init for a local provider skips the GitHub workflow and says why", (t) => {

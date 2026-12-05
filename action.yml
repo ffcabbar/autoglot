@@ -9,10 +9,10 @@ inputs:
     description: 'Anthropic API key. Required when the provider is anthropic (the default), unless ANTHROPIC_API_KEY is set with env.'
     required: false
   api-key:
-    description: 'API key for the selected provider. Use this for any provider other than Anthropic, and for any provider when base-url points at a gateway. Wins over anthropic-api-key.'
+    description: 'Unbound key for a gateway or an openai-compatible endpoint: it is sent to whatever base-url / baseUrl is configured. For a vendor at its own endpoint, pass the vendor variable with env instead (for example OPENAI_API_KEY), which is only ever sent to that vendor.'
     required: false
   provider:
-    description: 'AI provider: anthropic (default), openai, gemini, xai, deepseek, openrouter, groq, mistral, together, ollama, or openai-compatible. Defaults to "provider" in translate.config.json.'
+    description: 'AI provider: anthropic (default), openai, gemini, xai, deepseek, openrouter, groq, mistral, together, ollama, or openai-compatible. Defaults to "provider" in translate.config.json. Providers other than anthropic are verified against simulated responses only.'
     required: false
   base-url:
     description: 'API base URL. Required for provider openai-compatible; overrides the default endpoint of any other provider.'

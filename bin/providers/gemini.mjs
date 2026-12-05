@@ -33,6 +33,15 @@ export function buildRequest({ model, system, user, toolDescription, apiKey, bas
   };
 }
 
+// Finish reasons that mean the reply was withheld or cut by policy. The same
+// request would be stopped again, so these are not retried.
+// MALFORMED_FUNCTION_CALL is not here: it is the model writing a bad call,
+// which can succeed on a second try, so it keeps the single retry.
+const BLOCKED_FINISH = new Set([
+  "SAFETY", "RECITATION", "LANGUAGE", "BLOCKLIST", "PROHIBITED_CONTENT", "SPII",
+  "ESCALATION", "PUP_LIMITED_DISABLED", "IMAGE_SAFETY", "IMAGE_PROHIBITED_CONTENT", "IMAGE_RECITATION",
+]);
+
 export function parseResponse(body) {
   const candidate = body.candidates?.[0];
   const part = candidate?.content?.parts?.find((p) => p?.functionCall?.name === TOOL_NAME);
@@ -43,6 +52,7 @@ export function parseResponse(body) {
   let failure;
   if (blockReason) failure = `blocked the prompt (${blockReason}).`;
   else if (!candidate) failure = "returned no candidates.";
+  else if (BLOCKED_FINISH.has(candidate.finishReason)) failure = `stopped the reply (${candidate.finishReason}).`;
   return {
     translations: part && isPlainObject(part.functionCall.args) ? part.functionCall.args : null,
     usage: {
