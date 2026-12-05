@@ -54,7 +54,7 @@ A real run sends your source strings to the provider and can incur charges. Set 
 | `openai` | `OPENAI_API_KEY` |
 | `gemini` | `GEMINI_API_KEY` |
 | `ollama`, `openai-compatible` | none needed for a local server; `AUTOGLOT_API_KEY` if your endpoint wants one |
-| any provider, and any provider behind a gateway (`--base-url`) | `AUTOGLOT_API_KEY` |
+| any provider behind a gateway (`--base-url`) | `AUTOGLOT_API_KEY`, which is sent to whatever base URL is configured |
 
 To run this example against a local [Ollama](https://ollama.com) server, set `"model"` to a model you have pulled that supports tool calling, then run `node ../../bin/cli.mjs`. No key is needed. If the model answers in prose instead of calling the tool, autoglot retries once and then stops without writing the catalog. Local models often have small context windows; add `"chunkSize": 25` to the config if replies are cut off.
 

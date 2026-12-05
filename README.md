@@ -185,8 +185,8 @@ The action detects pull_request events automatically and pushes translations to 
 | Input | Default | What it does |
 |---|---|---|
 | `anthropic-api-key` | | Anthropic API key. Needed when the provider is `anthropic`. |
-| `api-key` | | API key for any other provider, and for any provider when `base-url` points at a gateway. Wins over `anthropic-api-key`. |
-| `provider` | `anthropic` | One of the [providers](#providers). Falls back to `provider` in the config. |
+| `api-key` | | Unbound key for a gateway or an `openai-compatible` endpoint. It is sent to whatever `base-url` / `baseUrl` is configured. For a vendor at its own endpoint, use step `env:` with the vendor variable instead (see below). |
+| `provider` | `anthropic` | One of the [providers](#providers). Falls back to `provider` in the config. Providers other than `anthropic` are verified against simulated responses only. |
 | `model` | `claude-haiku-4-5` for Anthropic | Model id. Every other provider needs one, here or in the config. |
 | `base-url` | the provider's endpoint | API base URL. Needed for `openai-compatible`. |
 | `config` | `translate.config.json` | Path to the config file. |
@@ -195,14 +195,26 @@ The action detects pull_request events automatically and pushes translations to 
 | `pr-comment` | `true` | Post the cost summary on the open PR. |
 | `package-version` | bundled CLI | Run a specific npm version of the CLI. |
 
-Existing workflows that pass `anthropic-api-key` keep working unchanged. For another provider, pass its key through `api-key`.
+Existing workflows that pass `anthropic-api-key` keep working unchanged. For another vendor, pass its key as step `env:` under the vendor's own variable name. `autoglot init --provider=<name>` generates this.
+
+```yaml
+      - uses: ffcabbar/autoglot@v1
+        env:
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+        with:
+          provider: openai
+          model: <model-id>
+```
+
+A vendor variable (and `anthropic-api-key`, which fills `ANTHROPIC_API_KEY`) is only ever sent to that vendor's own host, so a `baseUrl` added to `translate.config.json` cannot redirect it. Use the `api-key` input only when you mean to send a key to a gateway or an `openai-compatible` endpoint. That key is unbound: it goes to whatever base URL is configured, so review changes to `baseUrl` as carefully as changes to the workflow.
 
 ```yaml
       - uses: ffcabbar/autoglot@v1
         with:
-          provider: openai
+          provider: openai-compatible
+          base-url: https://<your-gateway>/v1
           model: <model-id>
-          api-key: ${{ secrets.OPENAI_API_KEY }}
+          api-key: ${{ secrets.AUTOGLOT_API_KEY }}
 ```
 
 If the selected provider needs a key and none is passed, the run stops with an error that names the missing variable before any request is sent.
@@ -219,7 +231,7 @@ If the selected provider needs a key and none is passed, the run stops with an e
 | Bot commits the diff back | **Yes** | Yes | Manual | No |
 | Cost | Model usage at provider rates | Model usage via Vercel AI Gateway, plus hosting | $5–$50 per ~1k-key PR | Model usage at provider rates |
 | Dependencies | **0** | 30 (CLI) | n/a (SaaS) | several |
-| Multi-provider | **Yes** | One model, any Vercel AI Gateway provider | n/a | Yes |
+| Multi-provider | **Yes** (Anthropic run live; others simulated-only) | One model, any Vercel AI Gateway provider | n/a | Yes |
 | Formats | JSON | 15+ | 15+ | JSON |
 | Self-hosted | **Yes** | Yes | No | Yes |
 
@@ -248,7 +260,7 @@ Or keep the choice in `translate.config.json`.
 | Provider | API key variable | Example | Status | Notes |
 |---|---|---|---|---|
 | `anthropic` *(default)* | `ANTHROPIC_API_KEY` | `--model=claude-haiku-4-5` | Live | Default model `claude-haiku-4-5`. |
-| `openai` | `OPENAI_API_KEY` | `--provider=openai --model=<model-id>` | Simulated only | Responses API, with `store: false`. |
+| `openai` | `OPENAI_API_KEY` | `--provider=openai --model=<model-id>` | Simulated only | Responses API, with `store: false` (see the note below). |
 | `gemini` | `GEMINI_API_KEY` or `GOOGLE_API_KEY` | `--provider=gemini --model=<model-id>` | Simulated only | `generateContent` API. If both variables are set, `GOOGLE_API_KEY` wins. |
 | `xai` | `XAI_API_KEY` | `--provider=xai --model=<model-id>` | Simulated only | Responses API, with `store: false`. |
 | `deepseek` | `DEEPSEEK_API_KEY` | `--provider=deepseek --model=<model-id>` | Simulated only | Thinking mode is turned off for the request, because it rejects a forced tool call. |
@@ -279,11 +291,11 @@ Use the model ids from your provider's own documentation. Only Anthropic has a d
 - `openai-compatible` and `ollama` read only `AUTOGLOT_API_KEY`.
 - `AUTOGLOT_API_KEY` is sent to whatever base URL is configured. Review changes to `baseUrl` in `translate.config.json` as you would review a change to a workflow.
 - A key is not sent over plain `http` to another machine. Use `https`, or set `"allowInsecureHttp": true` (or `--allow-insecure-http`) if you accept the risk. `http://localhost` is allowed.
-- Your source strings are sent to the provider you select. Check that provider's data-handling terms.
+- Your source strings are sent to the provider you select. Check that provider's data-handling terms. For OpenAI and xAI, `store: false` only turns off the stored response object that could be fetched or continued later; it does not change the provider's own retention, such as abuse monitoring.
 
-**Structured output is required.** Every provider is asked for a forced tool or function call and autoglot reads only that call. If a model answers in prose, returns arguments that are not valid JSON, omits a key, or returns an empty string for real text, autoglot retries once and then fails without writing that locale. If a reply is cut off at the output limit, or the provider refuses, blocks, or reports an error inside the reply, the run fails at once without a second request. Ollama's OpenAI-compatible endpoint does not support forcing a tool call, so a local model has to choose the tool by itself; use a model with reliable tool calling. Local models often have small context windows, so lower `chunkSize` (for example `"chunkSize": 25`) if replies are cut off or keys go missing.
+**Structured output is required.** Every provider is asked for a forced tool or function call and autoglot reads only that call. If a model answers in prose, returns arguments that are not valid JSON, omits a key, or returns an empty string for real text (unless `allowEmptyTranslations` is set), autoglot retries once and then fails without writing that locale. If a reply is cut off at the output limit, or the provider refuses, blocks, or reports an error inside the reply, the run fails at once without a second request. One exception: a Gemini reply marked `MALFORMED_FUNCTION_CALL` is retried once like any other malformed call. Ollama's OpenAI-compatible endpoint does not support forcing a tool call, so a local model has to choose the tool by itself; use a model with reliable tool calling. Local models often have small context windows, so lower `chunkSize` (for example `"chunkSize": 25`) if replies are cut off or keys go missing.
 
-**Rate limits.** A `429` is retried up to five times, waiting for the provider's `retry-after` (seconds or a date), capped at 120 seconds per wait. A `429` that reports exhausted quota or credit is not retried.
+**Rate limits.** A `429` is retried up to five times. For Anthropic the wait is the `retry-after` seconds, or 60 when the header is missing, exactly as before. For other providers `retry-after` may be seconds or a date, and each wait is kept between 0 and 120 seconds. A `429` that reports exhausted quota or credit is not retried.
 
 **Request parameters.** Anthropic requests keep `max_tokens: 8192` and `temperature: 0`. For other providers autoglot sends no output limit unless you set `maxOutputTokens`, because reasoning models count their thinking against it. `temperature: 0` is sent where the provider documents it and left out for OpenAI; set `"temperature"` in the config to a number to send one, or to `null` to leave it out.
 
@@ -323,6 +335,7 @@ See [`examples/providers`](https://github.com/ffcabbar/autoglot/tree/main/exampl
 | `maxOutputTokens` | `8192` for Anthropic, provider default otherwise | Output token limit per request. |
 | `temperature` | per provider | A number to send, or `null` to leave it out of the request. |
 | `allowInsecureHttp` | `false` | Allow sending an API key over plain `http` to a host other than this machine. |
+| `allowEmptyTranslations` | `false` | Accept an empty string as the translation of non-empty source text. By default that is retried once and then rejected. |
 | `glossary` | `[]` | Product/brand names the model must keep verbatim. |
 | `namespaceContext` | `{}` | Hint the model about each top-level namespace. Improves quality. |
 | `namespaces` | `{}` | Map namespaces to their target locale lists. Other namespaces go to all target locales. |
