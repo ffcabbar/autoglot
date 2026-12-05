@@ -20,6 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Update the provider rows in `docs/comparisons.md` and the README comparison table for the providers added above.
 - Update the Languine comparison in the README and `docs/comparisons.md`: Languine is now MIT-licensed and self-hosted on your own Vercel deployment with Postgres. Correct the stale source-size figures for autoglot, and describe autoglot as an open-source alternative in the package and Action descriptions.
 - Unknown model ids no longer exit with status 1. A model without a known price used to stop the run with `Unknown model`; it now runs and reports its cost as `n/a`.
 - A reply that Anthropic stops at `max_tokens` now fails that locale immediately. Nothing is written for the locale and it stays pending for the next run. Before, the request was sent a second time and the run then failed with an omitted-translation error. The error now says to lower `chunkSize` or raise `maxOutputTokens`.

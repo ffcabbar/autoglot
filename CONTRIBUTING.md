@@ -15,7 +15,7 @@ There is no build step. The script runs straight from source.
 
 ## Where the code lives
 
-- **`bin/translate.mjs`** — the entry point and main loop. About 650 lines, top-to-bottom.
+- **`bin/translate.mjs`** — the entry point and main loop. About 750 lines, top-to-bottom.
 - **`bin/providers/`** — one module per wire format (`anthropic.mjs`, `openai-responses.mjs`, `openai.mjs` for Chat Completions, `gemini.mjs`), each with a pure `buildRequest` and `parseResponse`, plus the preset list in `index.mjs`. Prompting, retries, and validation stay in `translate.mjs`.
 - **`bin/helpers.mjs`** — pure helpers (`flatten`, `mergeOrdered`, `extractPlaceholders`, `parseLockYaml`, `dumpLockYaml`, `pLimit`, etc.). No I/O. Easy to test.
 - **`tests/helpers.test.mjs`** — `node:test` suite for the helpers. Runs offline.
@@ -27,7 +27,7 @@ There is no build step. The script runs straight from source.
 2. **Don't break the lock file format.** Users have committed `translate.lock` to their repos. If you must change the format, ship a migration alongside.
 3. **Pure helpers go in `helpers.mjs`** with a corresponding test in `helpers.test.mjs`. I/O and orchestration stay in `translate.mjs`.
 4. **Readability over cleverness.** The whole point is that anyone can audit this in 30 minutes.
-5. **No new providers without tests.** Each LLM provider's tool-use semantics are subtle. If you add OpenAI/Gemini support, ship test fixtures with the PR.
+5. **No new providers without tests.** Each LLM provider's tool-use semantics are subtle. If you add or change a provider, ship simulated response fixtures with the PR, and say whether it has been run against the live API.
 
 ## Running tests
 

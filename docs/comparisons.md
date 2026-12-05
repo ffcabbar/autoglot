@@ -12,13 +12,13 @@ Plain-English comparison so people choosing between tools can pick fast. Pasteab
 |---|---|---|
 | License | MIT | MIT |
 | What you run | `npx autoglot` and nothing else | A Next.js app on your own Vercel account with a Postgres database, plus the CLI |
-| Setup | Set `ANTHROPIC_API_KEY`, run the CLI | Deploy the app, turn on Deployment Protection, `languine login --url <your deployment>`, `languine init` |
+| Setup | Set your provider key (`ANTHROPIC_API_KEY` by default), run the CLI | Deploy the app, turn on Deployment Protection, `languine login --url <your deployment>`, `languine init` |
 | Credentials | Your provider API key | A `LANGUINE_API_KEY` you choose at deploy time; model calls go through Vercel AI Gateway |
-| Source size | ~3,000 lines across 19 `.mjs` files in `bin/` | Monorepo: web app, CLI, Action, SDK |
+| Source size | ~4,000 lines across 25 `.mjs` files in `bin/` | Monorepo: web app, CLI, Action, SDK |
 | npm dependencies | 0 | 30 in the CLI package |
 | File formats | JSON only | 17 parsers (JSON, YAML, PO, XLIFF, Xcode strings, Android XML, ARB, Markdown/MDX, ...) |
 | Lock file | YAML, md5 per source key | YAML, md5 per source key, grouped by file |
-| Provider | Anthropic (v0.2: + OpenAI/Gemini) | One configurable model through Vercel AI Gateway (default `openai/gpt-4.1`) |
+| Provider | Anthropic by default. OpenAI, Gemini, xAI, DeepSeek, OpenRouter, Groq, Mistral, Together AI, Ollama and OpenAI-compatible endpoints are selectable, but so far verified against simulated responses only | One configurable model through Vercel AI Gateway (default `openai/gpt-4.1`) |
 | GitHub Action | yes, runs the CLI in the job | yes, sends strings to your deployment |
 | Bot commits + PR comment | yes | commits to the branch or opens a pull request |
 | Dashboard | none | yes, on your deployment |
@@ -39,7 +39,7 @@ Plain-English comparison so people choosing between tools can pick fast. Pasteab
 
 | | **autoglot** | Lokalise / Crowdin / Phrase / Transifex |
 |---|---|---|
-| Pricing model | $0 + Anthropic API at cost | Per-key, per-seat, per-feature; $50–$1500/mo typical |
+| Pricing model | $0 + your model provider's API at cost | Per-key, per-seat, per-feature; $50–$1500/mo typical |
 | Translation-vendor account required | no | yes |
 | Hosted dashboard | none | required |
 | Source code visible | yes (MIT) | no (proprietary) |
@@ -59,12 +59,12 @@ Plain-English comparison so people choosing between tools can pick fast. Pasteab
 
 ## autoglot vs i18n-ai-translate
 
-**Short version:** Both are MIT and CLI-based. i18n-ai-translate has more providers and flags out of the box; autoglot is more focused and has the GitHub-Action-as-a-bot flow built in.
+**Short version:** Both are MIT and CLI-based. i18n-ai-translate has more flags out of the box; autoglot is more focused and has the GitHub-Action-as-a-bot flow built in.
 
 | | **autoglot** | **i18n-ai-translate** |
 |---|---|---|
 | License | MIT | MIT |
-| Providers | Anthropic (v0.2: +OpenAI, +Gemini) | ChatGPT, Gemini, DeepSeek, Llama, Claude, Ollama (local) |
+| Providers | Anthropic (run live). OpenAI, Gemini, xAI, DeepSeek, OpenRouter, Groq, Mistral, Together AI, Ollama (local) and OpenAI-compatible endpoints (verified against simulated responses only so far) | ChatGPT, Gemini, DeepSeek, Llama, Claude, Ollama (local) |
 | GitHub Action with bot commits | yes (built-in) | not built-in |
 | PR cost summary | yes | no |
 | Lock file diffing | yes | similar |
@@ -74,7 +74,7 @@ Plain-English comparison so people choosing between tools can pick fast. Pasteab
 
 **Pick autoglot if:** you specifically want the "edit en.json, push, get a bot commit" workflow with cost reporting on PRs.
 
-**Pick i18n-ai-translate if:** you need to use a non-Anthropic provider today, including local Ollama, and you don't need the GitHub Action commit-back ritual.
+**Pick i18n-ai-translate if:** you need a non-Anthropic provider, including local Ollama, and do not want to rely on autoglot's, which have not yet been run against the live APIs, and you don't need the GitHub Action commit-back ritual.
 
 ---
 
@@ -105,7 +105,7 @@ autoglot vs Languine — open-source i18n translation bot comparison
 
 **Meta description:**
 ```
-autoglot is a zero-dependency alternative to Languine with nothing to deploy. JSON, GitHub Action, Anthropic, your own API key. 5-minute setup.
+autoglot is a zero-dependency alternative to Languine with nothing to deploy. JSON, GitHub Action, your own model provider key. 5-minute setup.
 ```
 
 Repeat this pattern for each comparison page (`vs-lokalise`, `vs-crowdin`, etc.) at Stage 3. These pages rank for buying-intent queries.

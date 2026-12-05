@@ -473,7 +473,7 @@ See the [roadmap](ROADMAP.md) for upcoming work and the [open issues](https://gi
 
 Issues, PRs, and bug reports welcome. The codebase is intentionally tiny:
 
-- `bin/translate.mjs` (≈ 650 lines) — the translation engine
+- `bin/translate.mjs` (≈ 750 lines) — the translation engine
 - `bin/providers/` — one small module per wire format (Anthropic, OpenAI Responses, OpenAI-compatible Chat Completions, Gemini) plus the preset list
 - `bin/helpers.mjs` — pure helpers
 - `tests/helpers.test.mjs` — `node:test` suite, runs offline
