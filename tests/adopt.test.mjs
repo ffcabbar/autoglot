@@ -693,6 +693,29 @@ test("YAML: a neighbour left out by --locales gets no lock entry, so it is still
   }
 });
 
+test("YAML: an empty target gets no lock entry for a key outside its namespaces, so unrelated content later is still skipped", (t) => {
+  const p = project(t, {
+    "translate.config.json": { source: "locales/en.yml", messagesDir: "locales", namespaces: { admin: ["fr"] } },
+    "locales/en.yml": "hi: Hi\nadmin:\n  t: Admin v2\n",
+    "locales/fr.yml": "hi: Salut\nadmin:\n  t: Admin v2 (fr)\n",
+    "locales/de.yml": "",
+    "translate.lock": `version: 1\nsource: locales/en.yml\nhashes:\n  hi: ${hash("Hi")}\n  admin.t: ${hash("Admin v1")}\n`,
+  });
+  assert.deepEqual(row(passed(adopt(p, "--include-changed")).stdout, "fr"), [1, 1, 0, 0, 0, 0]);
+  // German's file holds no value of admin.t, so it has nothing to keep.
+  assert.deepEqual(p.lock().hashes, { hi: hash("Hi"), "admin.t": hash("Admin v2") });
+  assert.equal(p.lock().localeHashes, undefined);
+  // A file that is not a catalog of these messages, later saved under that name, is still skipped.
+  const other = "x: 1\ny: two\nz: three\n";
+  p.write("locales/de.yml", other);
+  const next = passed(p.run(["--dry-run"]));
+  assert.match(next.stderr, /Skipping locales.de\.yml: /);
+  assert.doesNotMatch(next.stdout, /de\s+→/);
+  passed(p.run([]));
+  assert.deepEqual(p.requests(), []);
+  assert.equal(p.read("locales/de.yml"), other);
+});
+
 // --- init and doctor ---------------------------------------------------------
 test("doctor and init point at --adopt when targets hold translations and the lock records nothing", (t) => {
   const p = project(t, {
