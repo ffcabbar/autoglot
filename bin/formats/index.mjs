@@ -17,6 +17,8 @@
 //     format's placeholder syntax, added to the system prompt.
 //   allKeys(meta) -> string[]               (optional) every key of a file,
 //     including values that are not messages.
+//   emptyKeys(meta) -> string[]             (optional) the keys among them
+//     whose value is empty.
 //   targetOnly(source, existing) -> path[]  (optional) keys of the target
 //     that are kept although the source does not have them.
 //   checkTarget({ meta, sourceMeta, locale }, { file })   (optional) throws a

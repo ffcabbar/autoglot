@@ -65,14 +65,20 @@ export function isForeignTarget({ format, locale, target, source, lock }) {
   const every = ({ messages, meta }) => format.allKeys?.(meta) ?? Object.keys(flatten(messages));
   const keys = every(target);
   if (!keys.length || Object.hasOwn(lock.localeHashes ?? {}, locale)) return false;
+  // One top-level key that is this file's locale or the source's locale root
+  // (`de: 3`, `de: ""`, a bare `en:` inside de.yml) is a catalog gone wrong,
+  // not a neighbour: the format reports it.
+  if (format.checkTarget && keys.length === 1 && [locale, source.meta?.root].some((name) => name && sameLocale(keys[0], name))) return false;
   const sourceKeys = new Set(every(source));
   // A section the target has left empty (`home:` with nothing under it) is
-  // one value in the target and a group of keys in the source.
+  // one value in the target and a group of keys in the source. Only an empty
+  // value counts: `home: /` in nav.yml is a value of its own, not a section.
   const sections = new Set();
   for (const key of sourceKeys) {
     for (let dot = key.indexOf("."); dot !== -1; dot = key.indexOf(".", dot + 1)) sections.add(key.slice(0, dot));
   }
-  const known = (key) => sourceKeys.has(key) || sections.has(key) || Object.hasOwn(lock.hashes, key);
+  const empty = new Set(format.emptyKeys?.(target.meta) ?? []);
+  const known = (key) => sourceKeys.has(key) || (sections.has(key) && empty.has(key)) || Object.hasOwn(lock.hashes, key);
   // A copy of a rooted source file ("en:" inside es.yml) is a catalog with the
   // wrong root, which the format reports on its own.
   const unrooted = (key) => (format.checkTarget && key.includes(".") ? key.slice(key.indexOf(".") + 1) : key);

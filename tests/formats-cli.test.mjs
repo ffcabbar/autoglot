@@ -940,3 +940,43 @@ test("YAML and properties: an ICU plural with one-word branches is not a placeho
   passed(j.run([], { replies: [{ input: { files: "{0} hat {n, plural, one {Datei} other {Dateien}}" } }] }));
   assert.equal(j.read("m/messages_de.properties"), "files={0} hat {n, plural, one {Datei} other {Dateien}}\n");
 });
+
+test("a neighbour whose keys are section names of the source is skipped; stubs and wrong roots are not", (t) => {
+  const source = "hello: Hello\nhome:\n  title: Home\nabout:\n  body: About us\n";
+  const shapes = {
+    "nav.yml": "home: /\nabout: /about\ncontact: /contact\n",
+    "bak.yml": "home: Home page\nabout: About page\n",
+    "new.yml": "new:\n  home: /\n  about: /about\n  contact: /contact\n",
+    "fil.yml": "fil:\n  home: Home page\n  about: About page\n",
+  };
+  const p = project(t, {
+    "translate.config.json": { source: "l/en.yml", messagesDir: "l" },
+    "l/en.yml": source,
+    "l/de.yml": "home:\nabout: ~\n",
+    ...Object.fromEntries(Object.entries(shapes).map(([name, body]) => [`l/${name}`, body])),
+  });
+  const run = passed(p.run([], { replies: [{ tag: "T" }] }));
+  assert.match(run.stdout, /Not catalogs, left untouched: [^\n]* \(4 files/);
+  for (const [name, body] of Object.entries(shapes)) assert.equal(p.read(`l/${name}`), body, name);
+  assert.equal(p.read("l/de.yml"), 'hello: "[T] Hello"\nhome:\n  title: "[T] Home"\nabout:\n  body: "[T] About us"\n');
+  assert.match(cliRun(p, "doctor").stdout, /1 target locale: de\n/);
+
+  // Rooted: the same neighbours under en.yml's Rails layout, plus targets gone wrong.
+  const r = project(t, {
+    "translate.config.json": { source: "l/en.yml", messagesDir: "l" },
+    "l/en.yml": `en:\n${source.replace(/^/gm, "  ").trimEnd()}\n`,
+    "l/nav.yml": "nav:\n  home: /\n  about: /about\n  contact: /contact\n",
+    "l/de.yml": "de:\n  home:\n  about: ~\n",
+    "l/fr.yml": "fr:\n",
+  });
+  passed(r.run([], { replies: [{ tag: "T" }, { tag: "T" }] }));
+  assert.equal(r.read("l/nav.yml"), "nav:\n  home: /\n  about: /about\n  contact: /contact\n");
+  assert.match(r.read("l/de.yml"), /^de:\n  hello: "\[T\] Hello"\n  home:\n    title: "\[T\] Home"\n/);
+  assert.match(r.read("l/fr.yml"), /^fr:\n  hello: "\[T\] Hello"\n/);
+  for (const [name, body] of [["es.yml", 'es: ""\n'], ["it.yml", "it: 3\n"], ["pt.yml", "en:\n"]]) {
+    r.write(`l/${name}`, body);
+    const check = failed(r.run(["--check", `--locales=${name.slice(0, 2)}`]));
+    assert.match(check.stderr, new RegExp(`${name.replace(".", "\\.")}: expected one top-level key "${name.slice(0, 2)}:" holding every message`), name);
+    assert.equal(r.read(`l/${name}`), body);
+  }
+});

@@ -631,14 +631,15 @@ function placeholderSets(value) {
 }
 
 // Every key of a file, text or not, joined with dots like message keys.
-function allKeys(meta) {
+// With `emptyOnly`, only the keys whose value is empty, `~` or `null`.
+function allKeys(meta, emptyOnly = false) {
   const out = [];
   (function walk(node, prefix) {
     const children = node.t === "map" ? node.entries.map(({ key, value }) => [key, value]) : node.items.map((item, index) => [String(index), item]);
     for (const [name, value] of children) {
       const key = prefix ? `${prefix}.${name}` : name;
       if (value.t === "map" || value.t === "seq") walk(value, key);
-      else out.push(key);
+      else if (!emptyOnly || (value.t === "raw" && /^(?:~|null|Null|NULL)?$/.test(value.raw))) out.push(key);
     }
   })(meta.tree, "");
   return out;
@@ -646,6 +647,7 @@ function allKeys(meta) {
 
 export const yaml = {
   allKeys,
+  emptyKeys: (meta) => allKeys(meta, true),
   promptHint: " Values may hold Ruby placeholders such as %{name} and %<count>d: keep each one exactly as written.",
   placeholderSets,
   targetOnly,
