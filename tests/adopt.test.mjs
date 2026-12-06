@@ -37,8 +37,7 @@ function adopt(p, ...flags) {
   const result = p.run(["--adopt", ...flags]);
   assert.deepEqual(p.requests(), [], "an adopt run made a provider request");
   const after = tree(p);
-  delete before["translate.lock"];
-  delete after["translate.lock"];
+  for (const files of [before, after]) for (const path of Object.keys(files)) if (path.endsWith(".lock")) delete files[path];
   assert.deepEqual(after, before, "an adopt run wrote a file other than the lock");
   return result;
 }
@@ -446,6 +445,94 @@ test("properties: flat keys are adopted, an empty value and a missing key stay p
 test("properties: a fully translated project gets the lock a run would have written", (t) => {
   const p = project(t, { "translate.config.json": JAVA, "src/messages_en.properties": JAVA_SOURCE, "src/messages_de.properties": "", "src/messages_pt_BR.properties": "" });
   adoptsWhatARunWrote(p, ["de", "pt_BR"]);
+});
+
+// --- every format: an existing lock, --dry-run and --locales -----------------
+for (const [name, files, sourcePath, edit, key, value, locale, other] of [
+  ["YAML", { "translate.config.json": RAILS, "config/locales/en.yml": RAILS_SOURCE, "config/locales/de.yml": "de: {}\n", "config/locales/pt-BR.yml": "" },
+    "config/locales/en.yml", ["title: Hello", "title: Hello there"], "title", "Hello there", "pt-BR", "de"],
+  ["ARB", { "translate.config.json": ARB, "lib/l10n/app_en.arb": ARB_SOURCE, "lib/l10n/app_de.arb": "{}\n", "lib/l10n/app_pt_BR.arb": "{}\n" },
+    "lib/l10n/app_en.arb", ['"Shop"', '"Store"'], "appTitle", "Store", "pt_BR", "de"],
+  ["properties", { "translate.config.json": JAVA, "src/messages_en.properties": JAVA_SOURCE, "src/messages_de.properties": "", "src/messages_pt_BR.properties": "" },
+    "src/messages_en.properties", ["farewell=Goodbye", "farewell=See you"], "farewell", "See you", "pt_BR", "de"],
+]) {
+  test(`${name}: after a source edit, --adopt keeps the changed key pending unless --include-changed is passed`, (t) => {
+    const p = project(t, files);
+    passed(p.run([], { replies: [{ tag: "T" }, { tag: "T" }] }));
+    const recorded = p.lock().hashes[key];
+    p.write(sourcePath, p.read(sourcePath).replace(...edit));
+    const lock = p.read("translate.lock");
+
+    // The safe default, as a plan and for real: nothing is adopted.
+    for (const flags of [["--dry-run"], []]) {
+      const safe = passed(adopt(p, `--locales=${locale}`, ...flags));
+      assert.equal(row(safe.stdout, locale)[0], 0);
+      assert.equal(row(safe.stdout, locale)[4], 1);
+      assert.equal(row(safe.stdout, other), undefined);
+      assert.match(safe.stdout, /Nothing to adopt\. translate\.lock was left as it is\./);
+      assert.match(safe.stdout, new RegExp(`The next run for the selected locales sends 1 key: ${locale} 1\\.`));
+      assert.equal(p.read("translate.lock"), lock);
+    }
+    // The override, as a plan (nothing written) and for real.
+    assert.match(passed(adopt(p, `--locales=${locale}`, "--include-changed", "--dry-run")).stdout, /Would adopt 1 translation in 1 locale \(dry-run: translate\.lock was not written\)\./);
+    assert.equal(p.read("translate.lock"), lock);
+    const forced = passed(adopt(p, `--locales=${locale}`, "--include-changed"));
+    assert.equal(row(forced.stdout, locale)[0], 1);
+    assert.match(forced.stdout, new RegExp(`Not selected, not adopted: ${other}\\.`));
+    // One locale has caught up: its own entry, the shared hash unchanged.
+    assert.deepEqual(p.lock().localeHashes, { [locale]: { [key]: hash(value) } });
+    assert.equal(p.lock().hashes[key], recorded);
+    passed(p.run(["--check", `--locales=${locale}`]));
+
+    // The run sends the changed key to the other locale only, and the lock converges.
+    passed(p.run([], { replies: [{ tag: "U" }] }));
+    assert.deepEqual(sent(p), { [other]: { [key]: value } });
+    assert.equal(p.lock().localeHashes, undefined);
+    assert.equal(p.lock().hashes[key], hash(value));
+    passed(p.run(["--check"]));
+  });
+}
+
+test("--adopt follows --source, --messages-dir, --lock-file, --files and --config", (t) => {
+  const p = project(t, {
+    "i18n/en.json": SOURCE, "i18n/de.json": { bye: "Tschüss" },
+    "lib/app_en.arb": ARB_SOURCE, "lib/app_de.arb": '{ "appTitle": "Laden" }\n',
+    "cfg/t.json": { source: "../src/messages_en.properties", files: "../src/messages_[locale].properties", lockFile: "java.lock" },
+    "src/messages_en.properties": JAVA_SOURCE, "src/messages_de.properties": "farewell=Tschüss\n",
+  });
+  assert.match(passed(adopt(p, "--source=i18n/en.json", "--messages-dir=i18n", "--lock-file=locks/json.lock")).stdout, /Adopted 1 translation in 1 locale → locks.json\.lock/);
+  assert.equal(p.read("locks/json.lock"), `version: 1\nsource: ../i18n/en.json\nhashes:\n  bye: ${hash("Goodbye")}\n`);
+  passed(adopt(p, "--source=lib/app_en.arb", "--files=lib/app_[locale].arb", "--lock-file=arb.lock"));
+  assert.equal(p.read("arb.lock"), `version: 1\nsource: lib/app_en.arb\nhashes:\n  appTitle: ${hash("Shop")}\n`);
+  passed(adopt(p, "--config=cfg/t.json"));
+  assert.equal(p.read("cfg/java.lock"), `version: 1\nsource: ../src/messages_en.properties\nhashes:\n  farewell: ${hash("Goodbye")}\n`);
+  assert.equal(p.exists("translate.lock"), false);
+  // A JSON source that does not parse is one line, with nothing written.
+  p.write("i18n/en.json", "{ broken");
+  rmSync(join(p.cwd, "locks/json.lock"));
+  const broken = failed(adopt(p, "--source=i18n/en.json", "--messages-dir=i18n", "--lock-file=locks/json.lock"));
+  assert.match(broken.stderr, /^\[translate\] i18n.en\.json: .*JSON.*\n$/);
+  assert.equal(p.exists("locks/json.lock"), false);
+});
+
+test("YAML: a neighbour left out by --locales gets no lock entry, so it is still skipped afterwards", (t) => {
+  for (const namespaces of [undefined, { admin: ["fr"] }]) {
+    const p = project(t, {
+      "translate.config.json": { source: "locales/en.yml", messagesDir: "locales", ...(namespaces ? { namespaces } : {}) },
+      "locales/en.yml": "title: Hello\nadmin:\n  x: Admin\n",
+      "locales/fr.yml": "title: Bonjour\nadmin:\n  x: Administration\n",
+      // "nav" is a language code; this file is a menu, not a catalog.
+      "locales/nav.yml": "home: /\nabout: /about\ncontact: /contact\n",
+      "locales/it.yml": "title: Ciao\n",
+    });
+    const result = passed(adopt(p, "--locales=fr"));
+    assert.match(result.stdout, /Not selected, not adopted: it\./);
+    assert.equal(Object.hasOwn(p.lock().localeHashes ?? {}, "nav"), false);
+    const next = passed(p.run(["--dry-run"]));
+    assert.match(next.stderr, /Skipping locales.nav\.yml: /);
+    assert.match(next.stdout, new RegExp(`it\\s+→ ${namespaces ? 1 : 2} keys \\(dry-run\\)`));
+    assert.doesNotMatch(next.stdout, /nav\s+→/);
+  }
 });
 
 // --- init and doctor ---------------------------------------------------------

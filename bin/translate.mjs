@@ -282,6 +282,8 @@ async function run() {
   } catch (error) {
     // Nothing is translated or written from a source that cannot be read.
     if (error instanceof CatalogError) throw new Fatal(error.message);
+    // Adoption reports a JSON source that does not parse in one line too.
+    if (ADOPT && error instanceof SyntaxError) throw new Fatal(`${displayPath(SOURCE_FILE)}: ${error.message}`);
     if (CATALOGS.unknownExtension && error instanceof SyntaxError) {
       console.error(`[translate] ${SOURCE_FILE} was read as JSON because its file extension names no supported format (${SUPPORTED_EXTENSIONS.join(", ")}).`);
     }
@@ -477,10 +479,22 @@ async function run() {
   if (strandedNote) console.log(`[translate] ${strandedNote}`);
 
   if (ADOPT) {
+    // A file left out by --locales was not looked at above. One that is not a
+    // catalog must get no entry in the lock: history would make it a target.
+    const notSelected = discovered.filter((locale) => !selected.has(locale)).filter((locale) => {
+      if (CATALOGS.legacyJson || CATALOGS.allowlist) return true;
+      try {
+        const target = readCatalogFile(catalogPath(locale), locale);
+        return !isForeignTarget({ format: FORMAT, locale, target, source: { messages: source, meta: sourceMeta }, lock });
+      } catch {
+        // Missing or unreadable: pending, as in a run.
+        return true;
+      }
+    });
+    const tracked = new Set([...targets, ...notSelected]);
     adoptExisting({
-      plans, lock, sourceFlat, sourceHashes, sourceForLocale, notAdopted, skippedFiles,
-      unprocessed: new Set([...discovered, ...targets].filter((locale) => !foreign.has(locale))),
-      notSelected: discovered.filter((locale) => !selected.has(locale)),
+      plans, lock, sourceFlat, sourceHashes, sourceForLocale, notAdopted, skippedFiles, notSelected,
+      unprocessed: new Set([...discovered, ...targets].filter((locale) => !foreign.has(locale) && tracked.has(locale))),
       dryRun: Boolean(args["dry-run"]),
     });
     if (unreadable.length) throw new Fatal(unreadableNote);
