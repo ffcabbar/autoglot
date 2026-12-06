@@ -1048,11 +1048,14 @@ function saveLock(lock, sourceForLocale, sourceHashes, removed, completed, unpro
       .map((key) => [key, sourceHashes.get(key)]);
     if (held) {
       // Adoption: held keys keep their recorded hash, and so does every key
-      // outside this locale's list, because no catalog file was rewritten.
+      // outside this locale's list, because no catalog file was rewritten: its
+      // own entries, and any key it has history for whose shared hash moves
+      // (a value outside its namespaces stays in the file, as old as it was).
       const keep = held.get(locale);
       const listed = new Set(keys);
       const own = lock.localeHashes?.[locale] ?? {};
-      const previous = Object.keys(own).filter((key) => !listed.has(key));
+      const previous = [...new Set([...Object.keys(own), ...changedShared])]
+        .filter((key) => !listed.has(key) && (Object.hasOwn(own, key) || recordedHash(lock, locale, key) !== null));
       overrides.length = 0;
       for (const key of [...keys, ...previous]) {
         const h = keep.has(key) || !listed.has(key) ? recordedHash(lock, locale, key) : sourceHashes.get(key);

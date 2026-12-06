@@ -319,6 +319,36 @@ test("JSON: namespaces restrict what a locale adopts, and the lock matches a run
   assert.deepEqual(row(result.stdout, "fr"), [2, 0, 0, 0, 0, 0]);
 });
 
+test("JSON: a value outside a locale's namespaces keeps the hash recorded for it when the shared hash moves", (t) => {
+  const p = project(t, {
+    "translate.config.json": { namespaces: { admin: ["fr"] } },
+    "messages/en.json": { hi: "Hi", admin: { t: "Admin v2" } },
+    "messages/de.json": { hi: "Hallo", admin: { t: "Admin v1 (de)" } },
+    "messages/fr.json": { hi: "Salut", admin: { t: "Admin v2 (fr), updated by hand" } },
+    "translate.lock": `version: 1\nsource: messages/en.json\nhashes:\n  hi: ${hash("Hi")}\n  admin.t: ${hash("Admin v1")}\n`,
+  });
+  const result = passed(adopt(p, "--include-changed"));
+  assert.deepEqual(row(result.stdout, "fr"), [1, 1, 0, 0, 0, 0]);
+  assert.deepEqual(row(result.stdout, "de"), [0, 1, 0, 0, 0, 1]);
+  // French is recorded for the new text. German's value, outside its
+  // namespaces and never looked at, stays recorded against the old one.
+  assert.deepEqual(p.lock().hashes, { hi: hash("Hi"), "admin.t": hash("Admin v2") });
+  assert.deepEqual(p.lock().localeHashes, { de: { "admin.t": hash("Admin v1") } });
+  const lock = p.read("translate.lock");
+  for (const flags of [["--include-changed"], []]) {
+    assert.match(passed(adopt(p, ...flags)).stdout, /Nothing to adopt\./);
+    assert.equal(p.read("translate.lock"), lock);
+  }
+
+  // With the namespace lifted, German's value is translated, not taken as current.
+  p.write("translate.config.json", JSON.stringify({ namespaces: {} }));
+  assert.match(failed(p.run(["--check"])).stdout, /Locales needing updates: de\n/);
+  passed(p.run([], { replies: [{ tag: "T" }] }));
+  assert.deepEqual(sent(p), { de: { "admin.t": "Admin v2" } });
+  assert.equal(p.lock().localeHashes, undefined);
+  passed(p.run(["--check"]));
+});
+
 test("--adopt needs no provider, rejects a value, and cannot be combined with --check or the importer", (t) => {
   const p = project(t, { "messages/en.json": SOURCE, "messages/de.json": { bye: "Tschüss" } });
   p.write("replies.json", "[]");
