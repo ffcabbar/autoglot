@@ -1,7 +1,7 @@
 {
   "name": "autoglot",
-  "version": "0.5.0",
-  "description": "AI-powered i18n translation bot. Diff your en.json on every push, translate only what changed, commit the JSON files back. Open-source alternative to Languine, Lokalise, and Crowdin.",
+  "version": "0.6.0",
+  "description": "AI-powered i18n translation bot. Diff your source catalog on every push, translate only what changed, commit the translated files back. JSON, Flutter ARB, YAML and Java .properties. Open-source alternative to Languine, Lokalise, and Crowdin.",
   "type": "module",
   "bin": {
     "autoglot": "bin/cli.mjs"
@@ -46,6 +46,12 @@
     "transifex-alternative",
     "translate-json",
     "json-translation",
+    "flutter",
+    "arb",
+    "rails",
+    "rails-i18n",
+    "yaml",
+    "java-properties",
     "messages",
     "locale",
     "locales",

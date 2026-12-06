@@ -25,7 +25,7 @@ autoglot translates message catalogs (JSON, Flutter ARB, YAML, Java `.properties
 
 - **Incremental.** A committed lock file tracks source strings. autoglot translates new, changed, and missing keys and removes orphaned entries.
 - **Runs where you work.** Use Node.js 20+ locally or in CI. The CLI has zero runtime dependencies and sends translation requests to the AI provider you choose, with your own API key.
-- **Reviewable.** The GitHub Action commits JSON changes and can post token usage and estimated cost on an open PR.
+- **Reviewable.** The GitHub Action commits the translated catalog files and can post token usage and estimated cost on an open PR.
 
 ## Quickstart
 
@@ -36,8 +36,8 @@ With Node.js 20 or newer, create an empty directory and preview German translati
 ```bash
 mkdir autoglot-demo
 cd autoglot-demo
-npx --yes autoglot@0.5.0 init --locales=de
-npx --yes autoglot@0.5.0 --dry-run
+npx --yes autoglot@0.6.0 init --locales=de
+npx --yes autoglot@0.6.0 --dry-run
 ```
 
 `init` creates the English and German JSON catalogs and `translate.config.json`. It also generates a GitHub workflow file that you can ignore for local use. The dry run exits with status `0` and includes these lines for the fresh starter catalog.
@@ -50,7 +50,7 @@ npx --yes autoglot@0.5.0 --dry-run
 To check whether translations are up to date, run this separately.
 
 ```bash
-npx --yes autoglot@0.5.0 --check
+npx --yes autoglot@0.6.0 --check
 ```
 
 On this fresh catalog, the check prints `Locales needing updates: de` and exits with status `1` because the German translations are pending. Both commands leave the catalogs and lock file untouched.
@@ -60,7 +60,7 @@ On this fresh catalog, the check prints `Locales needing updates: de` and exits 
 When you're ready to translate, edit `messages/en.json`, set `ANTHROPIC_API_KEY` in your environment, and run the CLI without a preview flag. This sends requests to Anthropic and can incur API charges.
 
 ```bash
-npx --yes autoglot@0.5.0
+npx --yes autoglot@0.6.0
 ```
 
 To translate with a different provider, see [Providers](#providers).
@@ -69,7 +69,7 @@ For a dry run with existing catalogs, see the [basic example](https://github.com
 
 ### Set up an existing app
 
-Run `npx autoglot init` in your app directory and choose your target locales. To set them without prompts, use `npx --yes autoglot@0.5.0 init --locales=de,pt-BR`. Setup creates missing files and skips existing paths. Add `--install` to install the suggested runtime libraries. If that install fails, unattended setup exits with an error after printing the retry command.
+Run `npx autoglot init` in your app directory and choose your target locales. To set them without prompts, use `npx --yes autoglot@0.6.0 init --locales=de,pt-BR`. Setup creates missing files and skips existing paths. Add `--install` to install the suggested runtime libraries. If that install fails, unattended setup exits with an error after printing the retry command.
 
 For GitHub automation, add `ANTHROPIC_API_KEY` to your repository secrets before pushing changes to the source catalog. To scaffold for another provider, pass `--provider=<name>`; setup then writes that provider to the config, uses its secret name in the workflow, and prints which secret to add. For a provider that runs on your machine, such as `ollama`, setup skips the GitHub workflow, because a GitHub runner cannot reach it.
 
@@ -190,7 +190,7 @@ The action detects pull_request events automatically and pushes translations to 
 | `model` | `claude-haiku-4-5` for Anthropic | Model id. Every other provider needs one, here or in the config. |
 | `base-url` | the provider's endpoint | API base URL. Needed for `openai-compatible`. |
 | `config` | `translate.config.json` | Path to the config file. |
-| `source`, `messages-dir`, `lock-file` | from the config | Path overrides. |
+| `source`, `messages-dir`, `files`, `lock-file` | from the config | Path overrides. `files` is a catalog path pattern with one `[locale]` in the file name and replaces `messages-dir`. |
 | `commit` | `true` | Commit and push translation changes to the branch. |
 | `pr-comment` | `true` | Post the cost summary on the open PR. |
 | `package-version` | bundled CLI | Run a specific npm version of the CLI. |
@@ -447,6 +447,8 @@ Files are read the way `java.util.Properties` reads them: `key=value`, `key:valu
 --allow-insecure-http    Allow sending an API key over plain http to another machine.
 --source=<path>          Override config.source.
 --messages-dir=<path>    Override config.messagesDir.
+--files=<pattern>        Catalog path pattern with one [locale] in the file name, e.g.
+                         lib/l10n/app_[locale].arb. Replaces --messages-dir.
 --lock-file=<path>       Override config.lockFile.
 --config=<path>          Custom config file path.
 --import-languine[=path] Seed the lock file from languine.lock.
@@ -568,9 +570,11 @@ Add them to `glossary` in `translate.config.json`. They'll be passed to the mode
 
 - [x] Anthropic, JSON catalogs, GitHub Action, Languine importer, parallel locales, lock file
 - [x] Multi-provider — OpenAI, Gemini, xAI, DeepSeek, and OpenAI-compatible endpoints (simulated responses only so far)
-- [ ] Run each non-Anthropic provider against its live API
 - [x] File formats — ARB, YAML and Java `.properties` next to JSON, with a `[locale]` file name pattern
-- [ ] More formats and layouts — PO, `.strings` / `.xcstrings`, Android XML, one directory per locale (gated on demand)
+- [ ] Run each non-Anthropic provider against its live API
+- [ ] Adopt existing translations into the lock without translating them again (in development)
+- [ ] One directory per locale
+- [ ] More formats — PO, `.strings` / `.xcstrings`, Android XML
 - [ ] Provider-fallback chain
 
 See the [roadmap](ROADMAP.md) for upcoming work and the [open issues](https://github.com/ffcabbar/autoglot/issues) for current maintenance tasks.
@@ -579,7 +583,8 @@ See the [roadmap](ROADMAP.md) for upcoming work and the [open issues](https://gi
 
 Issues, PRs, and bug reports welcome. The codebase is intentionally tiny:
 
-- `bin/translate.mjs` (≈ 750 lines) — the translation engine
+- `bin/translate.mjs` (≈ 960 lines) — the translation engine
+- `bin/formats/` — one module per catalog format (JSON, ARB, YAML, `.properties`)
 - `bin/providers/` — one small module per wire format (Anthropic, OpenAI Responses, OpenAI-compatible Chat Completions, Gemini) plus the preset list
 - `bin/helpers.mjs` — pure helpers
 - `tests/helpers.test.mjs` — `node:test` suite, runs offline
