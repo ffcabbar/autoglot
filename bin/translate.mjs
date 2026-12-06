@@ -455,6 +455,26 @@ async function run() {
   }
 
   const dryRun = Boolean(args["dry-run"]);
+  // Outside the JSON default layout, a target whose file could not be read
+  // may not be a catalog at all: it gets no lock history it did not have.
+  const unread = new Set(CATALOGS.legacyJson ? [] : unreadable);
+  // A --locales run does not translate the other discovered files. One that
+  // is a neighbour, not a catalog, must get no lock history either: with
+  // history, every later run would take it for a target and rewrite it. They
+  // are sorted out here, before anything is paid for, and a file that cannot
+  // be judged for any reason counts as unread.
+  if (!dryRun && !CATALOGS.legacyJson && !CATALOGS.allowlist) {
+    for (const locale of discovered) {
+      if (selected.has(locale)) continue;
+      try {
+        const target = readCatalogFile(catalogPath(locale), locale);
+        if (isForeignTarget({ format: FORMAT, locale, target, source: { messages: source, meta: sourceMeta }, lock })) foreign.add(locale);
+        else FORMAT.checkTarget?.({ meta: target.meta, sourceMeta, locale }, { file: displayPath(catalogPath(locale)) });
+      } catch {
+        unread.add(locale);
+      }
+    }
+  }
   // The endpoint is printed once on stdout: before the first request when
   // there is one, otherwise with the summary. The markdown always has it.
   let endpointShown = false;
@@ -557,26 +577,6 @@ async function run() {
   if (!dryRun) {
     const completed = new Map(results.filter(Boolean));
     if (!failure || completed.size) {
-      // Outside the JSON default layout, a target whose file could not be read
-      // may not be a catalog at all: it gets no lock history it did not have.
-      const unread = new Set(CATALOGS.legacyJson ? [] : unreadable);
-      // A --locales run did not read the other discovered files. One that is
-      // a neighbour, not a catalog, must get no lock history either: with
-      // history, every later run would take it for a target and rewrite it.
-      if (!CATALOGS.legacyJson && !CATALOGS.allowlist) {
-        for (const locale of discovered) {
-          if (selected.has(locale)) continue;
-          try {
-            const target = readCatalogFile(catalogPath(locale), locale);
-            if (isForeignTarget({ format: FORMAT, locale, target, source: { messages: source, meta: sourceMeta }, lock })) foreign.add(locale);
-            else FORMAT.checkTarget?.({ meta: target.meta, sourceMeta, locale }, { file: displayPath(catalogPath(locale)) });
-          } catch (error) {
-            // A JSON catalog that does not parse throws a SyntaxError.
-            if (!(error instanceof CatalogError || error instanceof SyntaxError) && !error.code) throw error;
-            unread.add(locale);
-          }
-        }
-      }
       const unprocessed = new Set([...discovered, ...targets].filter((locale) => !completed.has(locale) && !foreign.has(locale)));
       try {
         // A run that updated no catalog has no reason to forget a hash: its

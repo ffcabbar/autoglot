@@ -1203,3 +1203,22 @@ test("a target that cannot be read gets no new lock history, keeps the history i
   assert.equal(j.lock().localeHashes, undefined);
   assert.equal(j.read("i18n/de.json"), "{ not json");
 });
+
+test("an unselected file that cannot be judged never costs a --locales run its lock", (t) => {
+  // fr.json holds null: no catalog, and reading it as one throws.
+  const p = project(t, {
+    "translate.config.json": { files: "locales/[locale].json" },
+    "locales/en.json": { a: "Hello", b: "Bye" },
+    "locales/de.json": {},
+    "locales/fr.json": "null\n",
+  });
+  const first = passed(p.run(["--locales=de"], { replies: [{ tag: "T" }] }));
+  assert.equal(first.stderr, "");
+  assert.deepEqual(payloads(p), [{ a: "Hello", b: "Bye" }]);
+  assert.equal(p.read("locales/de.json"), '{\n  "a": "[T] Hello",\n  "b": "[T] Bye"\n}\n');
+  assert.deepEqual(p.lock().localeHashes, { de: { a: hash("Hello"), b: hash("Bye") } });
+  // Nothing paid for is asked for again.
+  passed(p.run(["--locales=de"], { replies: [] }));
+  assert.deepEqual(p.requests(), []);
+  assert.equal(p.read("locales/fr.json"), "null\n");
+});
