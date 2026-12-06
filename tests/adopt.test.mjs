@@ -125,15 +125,17 @@ test("JSON: missing and empty keys stay pending, target-only keys are counted an
   assert.match(result.stdout, /1 adopted value is identical to the source text \(fr 1\)\./);
   assert.match(result.stdout, /The next run sends 6 keys: de 2, ja 4\./);
   assert.match(result.stdout, /The next run also removes 2 target-only keys \(keys the source catalog does not have[^)]*\): de 2\./);
-  // The empty key is held back for everyone; the locale that has it keeps it.
+  // A key that one locale lacks or holds empty is held back for everyone, and
+  // each locale that has it records it as its own. Japanese has nothing yet,
+  // so no key reaches the shared hashes before its first run.
   assert.equal(p.read("translate.lock"), [
-    "version: 1", "source: messages/en.json", "hashes:",
-    `  home.title: ${hash("Welcome")}`, `  bye: ${hash("Goodbye")}`, `  ok: ${hash("OK")}`,
-    "localeHashes:", "  fr:", `    home.cta: ${hash("Buy {count} now")}`, "",
+    "version: 1", "source: messages/en.json", "hashes:", "localeHashes:",
+    "  de:", `    home.title: ${hash("Welcome")}`, `    bye: ${hash("Goodbye")}`,
+    "  fr:", `    home.title: ${hash("Welcome")}`, `    home.cta: ${hash("Buy {count} now")}`, `    bye: ${hash("Goodbye")}`, `    ok: ${hash("OK")}`, "",
   ].join("\n"));
 
   const check = failed(p.run(["--check"]));
-  assert.match(check.stdout, /Delta keys: home\.cta\n/);
+  assert.match(check.stdout, /Delta keys: home\.title, home\.cta, bye, ok\n/);
   assert.match(check.stdout, /Locales needing updates: de, ja\n/);
   assert.match(passed(p.run(["--dry-run"])).stdout, /de\s+→ 2 keys \(dry-run\)\n\[translate\] fr\s+→ up to date \(skipped\)\n\[translate\] ja\s+→ 4 keys \(dry-run\)/);
 
@@ -146,7 +148,7 @@ test("JSON: missing and empty keys stay pending, target-only keys are counted an
   assert.deepEqual(JSON.parse(p.read("messages/de.json")), { home: { title: "Willkommen", cta: "[T] Buy {count} now" }, bye: "Tschüss", ok: "[T] OK" });
   assert.deepEqual(JSON.parse(p.read("messages/fr.json")), fr);
   assert.equal(p.lock().localeHashes, undefined);
-  assert.deepEqual(Object.keys(p.lock().hashes), ["home.title", "bye", "ok", "home.cta"]);
+  assert.deepEqual(Object.keys(p.lock().hashes), ["home.title", "home.cta", "bye", "ok"]);
   passed(p.run([]));
   assert.deepEqual(p.requests(), []);
   passed(p.run(["--check"]));
@@ -209,11 +211,12 @@ test("JSON: with a lock, a key whose source text changed is not adopted unless -
   assert.match(safe.stdout, /Not adopted: 2 keys whose source text changed since the lock recorded it \(de 1, fr 1\)\.[^\n]* run --adopt --include-changed\./);
   assert.match(safe.stdout, /The next run sends 3 keys: de 1, fr 2\./);
   // Nothing recorded before is changed or dropped, including the removed key.
-  // The new key is recorded; French lacks it, which alone keeps it pending there.
-  assert.deepEqual(p.lock().hashes, { ...before.hashes, fresh: hash("New") });
+  // The new key is recorded for German only: French lacks it, so it stays out
+  // of the shared hashes and pending for French by its hash too.
+  assert.deepEqual(p.lock().hashes, before.hashes);
   assert.equal(p.lock().hashes.bye, hash("Goodbye"));
   assert.equal(p.lock().hashes.ok, hash("OK"));
-  assert.equal(p.lock().localeHashes, undefined);
+  assert.deepEqual(p.lock().localeHashes, { de: { fresh: hash("New") } });
   assert.match(passed(p.run(["--dry-run"])).stdout, /de\s+→ 1 keys \(dry-run\)\n\[translate\] fr\s+→ 2 keys \(dry-run\)/);
   const again = p.read("translate.lock");
   assert.match(passed(adopt(p)).stdout, /Nothing to adopt\. translate\.lock was left as it is\./);
@@ -225,12 +228,67 @@ test("JSON: with a lock, a key whose source text changed is not adopted unless -
   assert.match(forced.stdout, /The next run sends 1 key: fr 1\./);
   assert.equal(p.lock().hashes.bye, hash("See you"));
   assert.equal(p.lock().hashes.ok, hash("OK"));
+  assert.deepEqual(p.lock().localeHashes, { de: { fresh: hash("New") } });
   passed(p.run([], { replies: [{ tag: "V" }] }));
   assert.deepEqual(sent(p), { fr: { fresh: "New" } });
   // The run then removes the dropped key from the targets and the lock, as always.
   assert.equal(JSON.parse(p.read("messages/de.json")).bye, "[T] Goodbye");
   assert.equal("ok" in JSON.parse(p.read("messages/de.json")), false);
   assert.deepEqual(Object.keys(p.lock().hashes).sort(), ["bye", "fresh", "home.cta", "home.title"]);
+  passed(p.run(["--check"]));
+});
+
+// A key that a target lacks must stay pending there by its hash, not only by
+// its absence: it can appear in the file before the next run (an extraction
+// tool writes "", a merge brings an old value, someone copies the English).
+test("JSON: a key one target lacks stays pending there after --adopt, even once it appears in the file", (t) => {
+  for (const value of ["", "Cherry"]) {
+    const p = project(t, {
+      "messages/en.json": { a: "Apple", b: "Banana", c: "Cherry" },
+      "messages/de.json": { a: "Apfel", b: "Banane", c: "Kirsche" },
+      "messages/fr.json": { a: "Pomme", b: "Banane" },
+    });
+    const result = passed(adopt(p));
+    assert.deepEqual(row(result.stdout, "fr"), [2, 0, 1, 0, 0, 0]);
+    assert.deepEqual(p.lock().hashes, { a: hash("Apple"), b: hash("Banana") });
+    assert.deepEqual(p.lock().localeHashes, { de: { c: hash("Cherry") } });
+
+    p.write("messages/fr.json", JSON.stringify({ a: "Pomme", b: "Banane", c: value }));
+    assert.match(failed(p.run(["--check"])).stdout, /Delta keys: c\n[^]*Locales needing updates: fr\n/);
+    assert.match(passed(p.run(["--dry-run"])).stdout, /de\s+→ up to date \(skipped\)\n\[translate\] fr\s+→ 1 keys \(dry-run\)/);
+    passed(p.run([], { replies: [{ tag: "T" }] }));
+    assert.deepEqual(sent(p), { fr: { c: "Cherry" } });
+    assert.equal(p.lock().localeHashes, undefined);
+    passed(p.run(["--check"]));
+  }
+});
+
+test("JSON: --adopt keeps what a run left pending for a locale, and only adds what that locale has", (t) => {
+  const p = project(t, { "messages/en.json": { a: "Apple", b: "Banana" }, "messages/de.json": {}, "messages/fr.json": {} });
+  passed(p.run([], { replies: [{ tag: "T" }, { tag: "T" }] }));
+  // The source grows and only German is translated.
+  p.write("messages/en.json", JSON.stringify({ a: "Apple", b: "Banana", c: "Cherry", d: "Date" }));
+  passed(p.run(["--locales=de"], { replies: [{ tag: "T" }] }));
+  assert.deepEqual(p.lock().hashes, { a: hash("Apple"), b: hash("Banana") });
+  assert.deepEqual(p.lock().localeHashes, { de: { c: hash("Cherry"), d: hash("Date") } });
+  // French gets one of the new keys by hand.
+  p.write("messages/fr.json", JSON.stringify({ ...JSON.parse(p.read("messages/fr.json")), d: "Datte" }));
+  failed(p.run(["--check"]));
+
+  const result = passed(adopt(p));
+  assert.deepEqual(row(result.stdout, "de"), [0, 4, 0, 0, 0, 0]);
+  assert.deepEqual(row(result.stdout, "fr"), [1, 2, 1, 0, 0, 0]);
+  // d is recorded for everyone. c is not: French still lacks it.
+  assert.deepEqual(p.lock().hashes, { a: hash("Apple"), b: hash("Banana"), d: hash("Date") });
+  assert.deepEqual(p.lock().localeHashes, { de: { c: hash("Cherry") } });
+
+  // c then appears in the French file without a translation: it is still sent.
+  p.write("messages/fr.json", JSON.stringify({ ...JSON.parse(p.read("messages/fr.json")), c: "" }));
+  assert.match(failed(p.run(["--check"])).stdout, /Delta keys: c\n[^]*Locales needing updates: fr\n/);
+  passed(p.run([], { replies: [{ tag: "U" }] }));
+  assert.deepEqual(sent(p), { fr: { c: "Cherry" } });
+  assert.equal(JSON.parse(p.read("messages/fr.json")).d, "Datte");
+  assert.equal(p.lock().localeHashes, undefined);
   passed(p.run(["--check"]));
 });
 
@@ -399,15 +457,17 @@ test("ARB: metadata is not adopted, a partial target keeps its missing keys pend
   const result = passed(adopt(p));
   assert.deepEqual(row(result.stdout, "de"), [3, 0, 0, 0, 0, 0]);
   assert.deepEqual(row(result.stdout, "pt_BR"), [1, 0, 2, 0, 0, 1]);
+  // The keys pt_BR lacks are recorded for German alone until pt_BR has them.
   assert.equal(p.read("translate.lock"), [
-    "version: 1", "source: lib/l10n/app_en.arb", "hashes:",
-    `  appTitle: ${hash("Shop")}`, `  greeting: ${hash("Hello {name}")}`,
-    `  cart: ${hash("{count, plural, =0{No items} one{item} other{{count} items}}")}`, "",
+    "version: 1", "source: lib/l10n/app_en.arb", "hashes:", `  appTitle: ${hash("Shop")}`,
+    "localeHashes:", "  de:", `    greeting: ${hash("Hello {name}")}`,
+    `    cart: ${hash("{count, plural, =0{No items} one{item} other{{count} items}}")}`, "",
   ].join("\n"));
-  assert.match(failed(p.run(["--check"])).stdout, /Locales needing updates: pt_BR\n/);
+  assert.match(failed(p.run(["--check"])).stdout, /Delta keys: greeting, cart\n[^]*Locales needing updates: pt_BR\n/);
   passed(p.run([], { replies: [{ tag: "T" }] }));
   assert.deepEqual(sent(p), { pt_BR: { greeting: "Hello {name}", cart: "{count, plural, =0{No items} one{item} other{{count} items}}" } });
   assert.match(p.read("lib/l10n/app_pt_BR.arb"), /"appTitle": "Loja",\n  "@appTitle": \{\n    "x-reviewed": true\n  \},\n  "greeting": "\[T\] Hello \{name\}"/);
+  assert.equal(p.lock().localeHashes, undefined);
   passed(p.run(["--check"]));
 });
 
@@ -430,14 +490,16 @@ test("properties: flat keys are adopted, an empty value and a missing key stay p
   const result = passed(adopt(p, "--locales=de,fr"));
   assert.deepEqual(row(result.stdout, "de"), [1, 0, 1, 1, 0, 1]);
   assert.deepEqual(row(result.stdout, "fr"), [3, 0, 0, 0, 0, 0]);
+  // German holds checkout.total empty and lacks farewell: French records both.
   assert.equal(p.read("translate.lock"), [
     "version: 1", "source: src/messages_en.properties", "hashes:",
-    `  checkout.title: ${hash("Checkout")}`, `  farewell: ${hash("Goodbye")}`,
-    "localeHashes:", "  fr:", `    checkout.total: ${hash("Total: {0}")}`, "",
+    `  checkout.title: ${hash("Checkout")}`,
+    "localeHashes:", "  fr:", `    checkout.total: ${hash("Total: {0}")}`, `    farewell: ${hash("Goodbye")}`, "",
   ].join("\n"));
   passed(p.run([], { replies: [{ tag: "T" }] }));
   assert.deepEqual(sent(p), { de: { "checkout.total": "Total: {0}", farewell: "Goodbye" } });
   assert.equal(p.read("src/messages_de.properties"), "checkout.title=Kasse\ncheckout.total=[T] Total: {0}\nfarewell=[T] Goodbye\n");
+  assert.equal(p.lock().localeHashes, undefined);
   passed(p.run([]));
   assert.deepEqual(p.requests(), []);
 });

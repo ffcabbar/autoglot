@@ -383,7 +383,7 @@ export function pickAllowedSource(source, allowedNs) {
 // `held` lists the keys whose recorded hash must stay as it is, so that the
 // next run still sends them: every `changed` and `empty` key, and a missing
 // key with an older recorded hash. `free` lists the missing keys that have
-// no history: absence alone keeps them pending. `staleAdopted` counts adopted
+// no history; --adopt keeps them unrecorded too. `staleAdopted` counts adopted
 // keys that had an older recorded hash, `identical` the adopted values equal
 // to the source text.
 export function classifyAdoption({ keys, source, target, sourceHashes, recorded, includeChanged = false, allowEmpty = false }) {

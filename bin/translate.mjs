@@ -720,12 +720,13 @@ function adoptExisting({ plans, lock, sourceFlat, sourceHashes, sourceForLocale,
       next: plan.allowedKeys.filter((key) => !Object.hasOwn(plan.existingFlat, key) || !settled.has(key)).length,
     };
   });
-  // A key that no locale has is not recorded for any of them: it stays new.
-  const backed = new Set(rows.flatMap(({ sorted }) => [...sorted.current, ...sorted.adopt]));
-  const held = new Map(rows.map(({ locale, sorted }) => [locale, {
-    keep: new Set([...sorted.held, ...sorted.free.filter((key) => !backed.has(key))]),
-    inherit: new Set(sorted.free.filter((key) => backed.has(key))),
-  }]));
+  // Every key a locale has to keep pending holds the shared hash back, as for
+  // a locale a run leaves out. That includes a key the target lacks: it then
+  // stays pending by its hash, not only by its absence, so a value that later
+  // appears in the file by other means (an extraction tool, a merge, a hand
+  // edit) is still sent. The locales that have the key record it as their own
+  // until the one that lacks it is translated.
+  const held = new Map(rows.map(({ locale, sorted }) => [locale, new Set([...sorted.held, ...sorted.free])]));
   const total = (field) => rows.reduce((sum, row) => sum + row[field], 0);
   const adopted = total("adopted");
 
@@ -1019,9 +1020,8 @@ function normalizeLocaleHashes(lock, resolveCatalogLocale) {
 // would no longer record a hash the current one records. Locales in `unread`
 // keep the per-locale history they have and get none if they have none.
 // `held` is only passed by --adopt. For each completed locale it names the
-// keys that do not move to the current source hash: `keep` keys stay at their
-// recorded hash, `inherit` keys (absent from the target, never recorded) get
-// no entry of their own and follow the shared hash.
+// keys that do not move to the current source hash: they stay at their
+// recorded hash and hold the shared hash back, as for a locale left out.
 function saveLock(lock, sourceForLocale, sourceHashes, removed, completed, unprocessed, { keepHistory = false, unread = new Set(), held = null } = {}) {
   // Keep the v1 shared hash until every applicable locale has caught up.
   const pending = new Set();
@@ -1030,7 +1030,7 @@ function saveLock(lock, sourceForLocale, sourceHashes, removed, completed, unpro
       if (recordedHash(lock, locale, key) !== sourceHashes.get(key)) pending.add(key);
     }
   }
-  for (const { keep } of held?.values() ?? []) for (const key of keep) pending.add(key);
+  for (const keep of held?.values() ?? []) for (const key of keep) pending.add(key);
   const hashes = { ...lock.hashes };
   const changedShared = new Set(removed);
   for (const key of removed) delete hashes[key];
@@ -1049,15 +1049,13 @@ function saveLock(lock, sourceForLocale, sourceHashes, removed, completed, unpro
     if (held) {
       // Adoption: held keys keep their recorded hash, and so does every key
       // outside this locale's list, because no catalog file was rewritten.
-      const { keep, inherit } = held.get(locale);
+      const keep = held.get(locale);
       const listed = new Set(keys);
       const own = lock.localeHashes?.[locale] ?? {};
       const previous = Object.keys(own).filter((key) => !listed.has(key));
       overrides.length = 0;
       for (const key of [...keys, ...previous]) {
-        const follows = inherit.has(key);
-        if (follows && !Object.hasOwn(own, key)) continue;
-        const h = follows || keep.has(key) || !listed.has(key) ? recordedHash(lock, locale, key) : sourceHashes.get(key);
+        const h = keep.has(key) || !listed.has(key) ? recordedHash(lock, locale, key) : sourceHashes.get(key);
         if (changedFromShared(key, h)) overrides.push([key, h]);
       }
     }
