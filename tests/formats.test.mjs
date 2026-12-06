@@ -6,7 +6,7 @@ import { describe, test } from "node:test";
 import { catalogLayout, parsePattern } from "../bin/catalogs.mjs";
 import { resolvePaths } from "../bin/config.mjs";
 import { icuArguments } from "../bin/formats/arb.mjs";
-import { CatalogError, FORMATS, SUPPORTED_EXTENSIONS, checkKeys, formatForFile, readCatalog } from "../bin/formats/index.mjs";
+import { CatalogError, FORMATS, SUPPORTED_EXTENSIONS, checkKeys, formatForFile, holdsJson, readCatalog } from "../bin/formats/index.mjs";
 import { extractPlaceholders, flatten, mergeOrdered } from "../bin/helpers.mjs";
 import { ADVERSARIAL, KEYS, rng } from "./fixtures/seeded.mjs";
 
@@ -54,6 +54,25 @@ describe("format registry", () => {
     rejects(() => readCatalog(properties, file, { file: "messages_de.properties" }),
       "messages_de.properties: not valid UTF-8 (convert the file to UTF-8; ISO-8859-1 is not supported)");
   });
+});
+
+test("a JSON catalog under a .properties or YAML name is recognised, and nothing those formats read is mistaken for one", () => {
+  const object = '{\n  "hello": "Hello",\n  "nav": { "home": "Home" }\n}\n';
+  for (const format of [properties, yaml]) {
+    assert.equal(holdsJson(format, object), true, format.name);
+    assert.equal(holdsJson(format, `\ufeff \r\n${object}\n\n`), true, format.name);
+  }
+  // ARB is JSON by definition; JSON is JSON.
+  for (const format of [json, arb]) assert.equal(holdsJson(format, object), false, format.name);
+  // `{}` is an empty YAML mapping, which YAML reads; as .properties it is one junk key.
+  assert.equal(holdsJson(yaml, "{}\n"), false);
+  assert.deepEqual(yaml.parse("{}\n", { file: "en.yml" }).messages, {});
+  assert.equal(holdsJson(properties, "{}\n"), true);
+  // Only a whole text that is one JSON object counts.
+  for (const text of ["{a: b}\n", '{"a": "b",}\n', '# note\n{"a": "b"}\n', '{"a": "b"}\nc=d\n', '["a"]\n', '"a"\n', "null\n", "{\n", "{=brace\nb=c\n", "a=b\n", "a: b\n", ""]) {
+    assert.equal(holdsJson(properties, text), false, JSON.stringify(text));
+    assert.equal(holdsJson(yaml, text), false, JSON.stringify(text));
+  }
 });
 
 describe("JSON", () => {

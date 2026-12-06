@@ -1020,3 +1020,228 @@ test("under a flat source, a file whose only key is its own name is a neighbour;
   }
   assert.match(cliRun(r, "doctor").stdout, /11 target locales: /);
 });
+
+// --- a source named for one format that holds another ------------------------
+const lockFor = (source, values) => ["version: 1", `source: ${source}`, "hashes:", ...Object.entries(values).map(([key, value]) => `  ${key}: ${hash(value)}`), ""].join("\n");
+
+test("a .properties or YAML source that holds JSON stops the run, --check and --dry-run before anything is written", (t) => {
+  const text = '\ufeff{\n  "hello": "Hello",\n  "nav": { "home": "Home" }\n}\n';
+  const advice = {
+    "Java properties": 'Rename it to en.json (or set "source" to a .json file).',
+    YAML: 'Rename it to en.json (or set "source" to a .json file), or rewrite it as block-style YAML.',
+  };
+  for (const [source, label, content = text] of [["messages/en.properties", "Java properties"], ["messages/en.properties", "Java properties", "{}\n"], ["config/locales/en.yml", "YAML"]]) {
+    const dir = source.slice(0, source.lastIndexOf("/"));
+    const ext = source.slice(source.lastIndexOf("."));
+    const lock = lockFor(source, { hello: "Hello", "nav.home": "Home" });
+    const p = project(t, {
+      "translate.config.json": { source, messagesDir: dir },
+      [source]: content,
+      [`${dir}/de.json`]: '{"hello":"Hallo","nav":{"home":"Start"}}',
+      [`${dir}/fr${ext}`]: "",
+      "translate.lock": lock,
+    });
+    for (const args of [[], ["--check"], ["--dry-run"], ["--locales=fr"]]) {
+      const result = failed(p.run(args, { replies: [{ tag: "T" }] }));
+      assert.equal(result.stdout, "", args.join(" "));
+      assert.equal(result.stderr, `[translate] ${join(...source.split("/"))} contains JSON, but its ${ext} extension makes autoglot read it as ${label}. ${advice[label]} Nothing was written.\n`);
+      assert.equal(p.read("translate.lock"), lock);
+      assert.equal(p.read(`${dir}/fr${ext}`), "");
+      assert.equal(p.exists("translate-summary.md"), false);
+      assert.deepEqual(p.requests(), []);
+    }
+  }
+  // Under a "files" pattern, the pattern's extension has to change too.
+  const java = project(t, { "translate.config.json": { files: "src/messages_[locale].properties" }, "src/messages_en.properties": text });
+  assert.equal(failed(java.run([])).stderr, `[translate] ${join("src", "messages_en.properties")} contains JSON, but its .properties extension makes autoglot read it as Java properties. Rename it to messages_en.json and change the extension in "files" to .json. Nothing was written.\n`);
+});
+
+test("a source read in the wrong format, with no target catalog, leaves the lock byte-identical", (t) => {
+  // JSON with a comment and a trailing comma is not JSON, so it is read as .properties lines.
+  const lock = lockFor("messages/en.properties", { hello: "Hello", bye: "Bye" });
+  const p = project(t, {
+    "translate.config.json": { source: "messages/en.properties", messagesDir: "messages" },
+    "messages/en.properties": '{\n  // greeting\n  "hello": "Hello",\n  "bye": "Bye",\n}\n',
+    "translate.lock": lock,
+  });
+  const result = passed(p.run([]));
+  assert.equal(p.read("translate.lock"), lock);
+  assert.match(result.stdout, /^\[translate\] translate\.lock left unchanged: this run found no target catalog it could read, and saving the lock would drop the hashes it records for keys the source does not have\.$/m);
+  // Written as .properties, the same keys are up to date.
+  p.write("messages/en.properties", "hello=Hello\nbye=Bye\n");
+  passed(p.run(["--check"]));
+  assert.doesNotMatch(passed(p.run([])).stdout, /left unchanged/);
+  assert.equal(p.read("translate.lock"), lock);
+});
+
+test("JSON catalogs next to a source in another format, or lock history with no file, are reported and fail --check", (t) => {
+  // 0.5.0 read every source as JSON: flat JSON in en.arb translated de.json and pt_BR.json.
+  const source = '{\n  "hello": "Hello",\n  "bye": "Bye"\n}\n';
+  const lock = lockFor("messages/en.arb", { hello: "Hello", bye: "Bye" });
+  const p = project(t, {
+    "translate.config.json": { source: "messages/en.arb", messagesDir: "messages" },
+    "messages/en.arb": source,
+    "messages/de.json": '{"hello":"Hallo","bye":"Tschüss"}',
+    "messages/pt_BR.json": '{"hello":"Olá","bye":"Tchau"}',
+    "messages/settings.json": "{}",
+    // Named like a locale (Navajo, Indonesian), but not translations of the source.
+    "messages/nav.json": '{"items":["/","/about"]}',
+    "messages/id.json": "null",
+    "translate.lock": lock,
+  });
+  const note = `[translate] No [locale].arb target found, but ${join("messages", "de.json")} and ${join("messages", "pt_BR.json")} are JSON translations of the source. Only [locale].arb files are targets: the source file's extension (.arb) chooses the format. If ${join("messages", "en.arb")} holds JSON, rename it to en.json; otherwise convert those files to .arb.`;
+  const check = failed(p.run(["--check"]));
+  assert.equal(check.stdout.split("\n").filter((line) => line === note).length, 1, check.stdout);
+  assert.doesNotMatch(check.stdout, /All selected locales up to date|autoglot add/);
+  for (const args of [["--dry-run", "--summary-path=plan.md"], []]) {
+    const result = passed(p.run(args, { replies: [] }));
+    assert.equal(result.stdout.split("\n").filter((line) => line === note).length, 1, result.stdout);
+    // The note replaces the hint to add targets, which would not help here.
+    assert.doesNotMatch(result.stdout, /No target locales found|autoglot add/);
+    assert.ok(p.read(args.length ? "plan.md" : "translate-summary.md").includes(`\n- **Warning:** ${note.slice("[translate] ".length)}\n`));
+  }
+  assert.equal(p.read("translate.lock"), lock);
+  assert.equal(p.read("messages/de.json"), '{"hello":"Hallo","bye":"Tschüss"}');
+  assert.deepEqual(p.requests(), []);
+
+  // With en.json next to en.arb, renaming is no way out; under "files", the pattern changes too.
+  p.write("messages/en.json", "{}");
+  assert.match(failed(p.run(["--check"])).stdout, /are JSON translations of the source\. Only \[locale\]\.arb files are targets: the source file's extension \(\.arb\) chooses the format\. Convert those files to \.arb to translate them from .*en\.arb\.\n/);
+  const flutter = project(t, {
+    "translate.config.json": { files: "lib/l10n/app_[locale].arb" },
+    "lib/l10n/app_en.arb": source,
+    "lib/l10n/app_de.json": '{"hello":"Hallo"}',
+  });
+  assert.match(failed(flutter.run(["--check"])).stdout, /app_de\.json is a JSON translation of the source\. [^\n]* If .*app_en\.arb holds JSON, rename it to app_en\.json and change the extension in "files" to \.json; otherwise convert that file to \.arb\.\n/);
+
+  // History in the lock for locales whose catalog is gone is reported, with no advice to rename.
+  const java = project(t, {
+    "translate.config.json": { files: "src/messages_[locale].properties" },
+    "src/messages_en.properties": "hello=Hello\n",
+    "translate.lock": ["version: 1", "source: src/messages_en.properties", "hashes:", `  hello: ${hash("Hello")}`, "localeHashes:", "  de:", `    hello: ${hash("Hi")}`, "  fr:", `    hello: ${hash("Hi")}`, ""].join("\n"),
+  });
+  assert.match(failed(java.run(["--check"])).stdout, /^\[translate\] No messages_\[locale\]\.properties target found, but translate\.lock records translations for de and fr, which have no messages_\[locale\]\.properties file\. Only messages_\[locale\]\.properties files are targets: the source file's extension \(\.properties\) chooses the format\.$/m);
+
+  // A project that has not added a target yet is not warned, and its --check passes.
+  for (const files of [{}, { "messages/settings.json": "{}", "messages/en.json": "{}", "messages/nav.json": '{"items":["/"]}', "messages/de.json": '{"title":"Titel","menu":"Menü"}' }]) {
+    const fresh = project(t, {
+      "translate.config.json": { source: "messages/en.arb", messagesDir: "messages" },
+      "messages/en.arb": source,
+      "translate.lock": lock,
+      ...files,
+    });
+    const clean = passed(fresh.run(["--check"]));
+    assert.doesNotMatch(clean.stdout, /target found, but/);
+    assert.match(clean.stdout, /No target locales found — add one with `autoglot add <locale>`/);
+    assert.match(clean.stdout, /All selected locales up to date/);
+  }
+});
+
+// --- neighbours and unreadable files in a --locales run ----------------------
+const NEIGHBOUR = "x: 1\ny: two\nz: three\n";
+function withNeighbour(t, files, config = {}) {
+  return project(t, {
+    "translate.config.json": { source: "config/locales/en.yml", messagesDir: "config/locales", ...config },
+    // An unrelated file whose name is a language code (Indonesian).
+    "config/locales/id.yml": NEIGHBOUR,
+    ...files,
+  });
+}
+function neighbourUntouched(p) {
+  assert.equal(p.read("config/locales/id.yml"), NEIGHBOUR);
+  assert.equal(Object.hasOwn(p.lock().localeHashes ?? {}, "id"), false);
+}
+
+test("a neighbour file gets no lock history when a --locales run follows a removed source key", (t) => {
+  const p = withNeighbour(t, { "config/locales/en.yml": "a: Apple\nb: Banana\nc: Cherry\n", "config/locales/fr.yml": "" });
+  passed(p.run([], { replies: [{ tag: "T" }] }));
+  p.write("config/locales/en.yml", "a: Apple\nb: Banana\n");
+  passed(p.run(["--locales=fr"], { replies: [] }));
+  neighbourUntouched(p);
+  assert.match(passed(p.run([], { replies: [{ tag: "X" }] })).stderr, /Skipping config.locales.id\.yml/);
+  neighbourUntouched(p);
+  assert.deepEqual(p.requests(), []);
+});
+
+test("a neighbour file gets no lock history from a --locales run over a namespace only one locale has", (t) => {
+  const p = withNeighbour(t, { "config/locales/en.yml": "title: Hello\nadmin:\n  panel: Panel\n", "config/locales/fr.yml": "" }, { namespaces: { admin: ["fr"] } });
+  passed(p.run(["--locales=fr"], { replies: [{ tag: "T" }] }));
+  neighbourUntouched(p);
+  passed(p.run([], { replies: [{ tag: "X" }] }));
+  neighbourUntouched(p);
+  assert.deepEqual(p.requests(), []);
+});
+
+test("under a rooted source, a neighbour file gets no lock history from a --locales run, so later runs still pass", (t) => {
+  // With history, the neighbour would be a target with the wrong root, and every run would exit 1.
+  const p = withNeighbour(t, { "config/locales/en.yml": "en:\n  a: Apple\n  b: Banana\n  c: Cherry\n", "config/locales/fr.yml": "fr: {}\n" });
+  passed(p.run([], { replies: [{ tag: "T" }] }));
+  p.write("config/locales/en.yml", "en:\n  a: Apple\n  b: Banana\n");
+  passed(p.run(["--locales=fr"], { replies: [] }));
+  neighbourUntouched(p);
+  passed(p.run([], { replies: [] }));
+  passed(p.run(["--check"]));
+  neighbourUntouched(p);
+});
+
+test("a target that cannot be read gets no new lock history, keeps the history it has, and stays pending", (t) => {
+  const broken = "a: &x Apfel\nb: *x\n";
+  const p = project(t, {
+    "translate.config.json": { source: "config/locales/en.yml", messagesDir: "config/locales" },
+    "config/locales/en.yml": "a: Apple\nb: Banana\nc: Cherry\n",
+    "config/locales/fr.yml": "",
+  });
+  passed(p.run([], { replies: [{ tag: "T" }] }));
+  p.write("config/locales/de.yml", broken);
+  // Unselected and unread in a --locales run.
+  p.write("config/locales/en.yml", "a: Apple\nb: Banana\n");
+  passed(p.run(["--locales=fr"], { replies: [] }));
+  assert.equal(p.lock().localeHashes, undefined);
+  // Selected and unreadable in a full run.
+  p.write("config/locales/en.yml", "a: Apple\n");
+  assert.match(failed(p.run([], { replies: [] })).stderr, /1 target catalog could not be read and was left untouched: de\./);
+  assert.equal(p.lock().localeHashes, undefined);
+  assert.equal(p.read("config/locales/de.yml"), broken);
+  failed(p.run(["--check", "--locales=de"]));
+
+  // History it already has is kept.
+  const lock = ["version: 1", "source: config/locales/en.yml", "hashes:", `  a: ${hash("Apple")}`, "localeHashes:", "  de:", `    a: ${hash("Apfel")}`, ""].join("\n");
+  p.write("translate.lock", lock);
+  p.write("config/locales/en.yml", "a: Apple\nb: Banana\n");
+  passed(p.run(["--locales=fr"], { replies: [{ tag: "T" }] }));
+  // de holds the shared hash of b back, so fr records its own.
+  assert.deepEqual(p.lock().localeHashes, { fr: { b: hash("Banana") }, de: { a: hash("Apfel") } });
+  // Fixed, de is translated: its recorded hash is not the source's.
+  p.write("config/locales/de.yml", "a: Apfel\n");
+  passed(p.run([], { replies: [{ tag: "T" }] }));
+  assert.deepEqual(p.requests().map(({ payload }) => payload), [{ a: "Apple", b: "Banana" }]);
+  passed(p.run(["--check"]));
+
+  // A JSON catalog under a "files" pattern that does not parse is unread the same way.
+  const j = project(t, { "translate.config.json": { files: "i18n/[locale].json" }, "i18n/en.json": { a: "Apple", b: "Banana" }, "i18n/fr.json": {} });
+  passed(j.run([], { replies: [{ tag: "T" }] }));
+  j.write("i18n/de.json", "{ not json");
+  j.write("i18n/en.json", JSON.stringify({ a: "Apple" }));
+  passed(j.run(["--locales=fr"], { replies: [] }));
+  assert.equal(j.lock().localeHashes, undefined);
+  assert.equal(j.read("i18n/de.json"), "{ not json");
+});
+
+test("an unselected file that cannot be judged never costs a --locales run its lock", (t) => {
+  // fr.json holds null: no catalog, and reading it as one throws.
+  const p = project(t, {
+    "translate.config.json": { files: "locales/[locale].json" },
+    "locales/en.json": { a: "Hello", b: "Bye" },
+    "locales/de.json": {},
+    "locales/fr.json": "null\n",
+  });
+  const first = passed(p.run(["--locales=de"], { replies: [{ tag: "T" }] }));
+  assert.equal(first.stderr, "");
+  assert.deepEqual(payloads(p), [{ a: "Hello", b: "Bye" }]);
+  assert.equal(p.read("locales/de.json"), '{\n  "a": "[T] Hello",\n  "b": "[T] Bye"\n}\n');
+  assert.deepEqual(p.lock().localeHashes, { de: { a: hash("Hello"), b: hash("Bye") } });
+  // Nothing paid for is asked for again.
+  passed(p.run(["--locales=de"], { replies: [] }));
+  assert.deepEqual(p.requests(), []);
+  assert.equal(p.read("locales/fr.json"), "null\n");
+});

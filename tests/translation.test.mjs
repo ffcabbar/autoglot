@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
@@ -78,7 +78,7 @@ function fixture(t, source, locales = {}, lockSource) {
   const requests = () => exists("requests.jsonl") ? read("requests.jsonl").trim().split("\n").map(JSON.parse) : [];
   const lock = () => parseLockYaml(read("translate.lock"));
   const locale = (code) => JSON.parse(read(`messages/${code}.json`));
-  return { run, write, json, read, rename, remove, link, symlink, exists, requests, lock, locale };
+  return { cwd, run, write, json, read, rename, remove, link, symlink, exists, requests, lock, locale };
 }
 
 function passed(result) {
@@ -626,6 +626,43 @@ test("check catches deleted keys, missing translations and orphans; pruning uses
   passed(f.run(["--check"]));
 });
 
+test("a run with no target catalog keeps the lock's hashes for deleted keys; the first run with a target drops them", (t) => {
+  const f = fixture(t, { a: "Hello" }, {}, { a: "Hello", gone: "Bye" });
+  const before = f.read("translate.lock");
+  const result = f.run();
+  passed(result);
+  assert.equal(f.read("translate.lock"), before);
+  assert.match(result.stdout, /^\[translate\] translate\.lock left unchanged: this run found no target catalog it could read, and saving the lock would drop the hashes it records for keys the source does not have\.$/m);
+  const check = f.run(["--check"]);
+  assert.equal(check.status, 1);
+  assert.match(check.stdout, /Removed source keys: gone\n/);
+
+  // With a target, the deleted key leaves the lock and the catalog, with no request.
+  f.json("messages/de.json", { a: "Hallo", gone: "Tschüss" });
+  const pruned = f.run();
+  passed(pruned);
+  assert.doesNotMatch(pruned.stdout, /left unchanged/);
+  assert.deepEqual(f.requests(), []);
+  assert.deepEqual(f.locale("de"), { a: "Hallo" });
+  assert.equal(f.read("translate.lock"), `version: 1\nsource: messages/en.json\nhashes:\n  a: ${hash("Hello")}\n`);
+  passed(f.run(["--check"]));
+
+  // A target that is read counts even when it needs nothing: the deleted key leaves the lock.
+  const current = fixture(t, { a: "Hello" }, { de: { a: "Hallo" } }, { a: "Hello", r: "Remove me" });
+  const skippedRun = current.run();
+  passed(skippedRun);
+  assert.match(skippedRun.stdout, /Locales:  0 processed, 1 skipped/);
+  assert.doesNotMatch(skippedRun.stdout, /left unchanged/);
+  assert.deepEqual(current.lock().hashes, { a: hash("Hello") });
+
+  // A new project with no target yet still gets its lock, as before.
+  const fresh = fixture(t, { a: "Hello" });
+  const first = fresh.run();
+  passed(first);
+  assert.doesNotMatch(first.stdout, /left unchanged/);
+  assert.equal(fresh.read("translate.lock"), "version: 1\nsource: messages/en.json\nhashes:\n");
+});
+
 test("dry-run makes no network requests or catalog writes, and CI keeps verbose logs", (t) => {
   const f = fixture(t, { key: "Hello" }, { es: {} });
   const result = f.run(["--dry-run", "--quiet", "--summary-path=plan.md"], { ci: true });
@@ -938,4 +975,88 @@ test("--import-languine refuses --check and --locales and writes nothing", (t) =
     assert.match(result.stderr, error);
     assert.equal(f.exists("translate.lock"), false);
   }
+});
+
+test("a Languine import that cannot write its lock file stops with one line, and its dry run stops the same way", (t) => {
+  const f = fixture(t, { a: "Hello" }, { es: { a: "Hola" } });
+  f.write("languine.lock", ["version: 1", "files:", "  messages/en.json:", `    a: ${hash("Hello")}`, ""].join("\n"));
+  f.write("f.txt", "x\n");
+  f.write("dir.lock/keep", "");
+  const cases = [
+    ["f.txt/translate.lock", /^\[translate\] .*f\.txt.translate\.lock cannot be created: .*f\.txt is a file, not a directory\. Pass --lock-file=<path> in a directory, then run the import again\.\n$/],
+    ["f.txt/deeper/translate.lock", /^\[translate\] .*deeper.translate\.lock cannot be created: .*f\.txt is a file, not a directory\./],
+    ["dir.lock", /^\[translate\] .*dir\.lock is a directory, not a lock file\. Move it, or pass --lock-file=<path to a file>, then run the import again\.\n$/],
+  ];
+  try {
+    f.symlink("missing/x.lock", "dangling.lock");
+    f.symlink("x.lock", "near.lock");
+    cases.push(
+      ["dangling.lock", /^\[translate\] .*dangling\.lock is a symbolic link to missing.x\.lock, which does not exist\. Remove the link or create the file it points to, then run the import again\.\n$/],
+      ["near.lock", /^\[translate\] .*near\.lock is a symbolic link to x\.lock, which does not exist\./],
+    );
+  } catch (error) {
+    if (!["EACCES", "ENOSYS", "EPERM"].includes(error.code)) throw error;
+  }
+  for (const [lockFile, error] of cases) {
+    for (const args of [[], ["--dry-run"]]) {
+      const result = f.run(["--import-languine", `--lock-file=${lockFile}`, ...args]);
+      assert.equal(result.status, 1, lockFile);
+      assert.match(result.stderr, error, lockFile);
+      // The dry run prints its preview first, as for a lock it would not replace.
+      assert.equal(result.stdout === "", !args.length, lockFile);
+    }
+  }
+  assert.equal(f.read("f.txt"), "x\n");
+  assert.equal(f.exists("missing"), false);
+  assert.equal(f.exists("x.lock"), false);
+  assert.equal(f.exists("translate.lock"), false);
+});
+
+test("a Languine import names a lock file it cannot read or a directory it cannot write, and its dry run does too", { skip: process.platform === "win32" || process.getuid?.() === 0 }, (t) => {
+  const f = fixture(t, { a: "Hello" }, { es: { a: "Hola" } });
+  f.write("languine.lock", ["version: 1", "files:", "  messages/en.json:", `    a: ${hash("Hello")}`, ""].join("\n"));
+  f.write("translate.lock", "version: 1\n");
+  f.write("empty.lock", "");
+  mkdirSync(join(f.cwd, "state"));
+  const path = (name) => join(f.cwd, name);
+  chmodSync(path("translate.lock"), 0o000);
+  chmodSync(path("empty.lock"), 0o444);
+  chmodSync(path("state"), 0o555);
+  try {
+    for (const [lockFile, error] of [
+      ["translate.lock", /^\[translate\] .*translate\.lock exists but could not be read \(EACCES\), so the import cannot tell whether it records translation history\. Fix its permissions or move it, then run the import again\.\n$/],
+      ["empty.lock", /^\[translate\] .*empty\.lock is not writable\. Fix its permissions or move it, then run the import again\.\n$/],
+      ["state/sub/current.lock", /^\[translate\] .*current\.lock cannot be created: .*state is not writable\. Fix its permissions or pass another --lock-file, then run the import again\.\n$/],
+    ]) {
+      for (const args of [[], ["--dry-run"]]) {
+        const result = f.run(["--import-languine", `--lock-file=${lockFile}`, ...args]);
+        assert.equal(result.status, 1, lockFile);
+        assert.match(result.stderr, error, lockFile);
+      }
+    }
+  } finally {
+    // The fixture's clean-up removes the directory and needs these back.
+    chmodSync(path("translate.lock"), 0o644);
+    chmodSync(path("state"), 0o755);
+  }
+  assert.equal(f.exists("state/sub"), false);
+  assert.equal(f.read("empty.lock"), "");
+});
+
+test("--import-languine= with no path, or with a directory, is a one-line error", (t) => {
+  const f = fixture(t, { a: "Hello" }, { es: { a: "Hola" } });
+  // A languine.lock that the default would read is not read in its place.
+  f.write("languine.lock", ["version: 1", "files:", "  messages/en.json:", `    a: ${hash("Hello")}`, ""].join("\n"));
+  for (const [arg, error] of [
+    ["--import-languine=", /^\[translate\] --import-languine= has no path\. Pass --import-languine=<path to languine\.lock>, or --import-languine alone to read \.\/languine\.lock\.\n$/],
+    ["--import-languine=messages", /^\[translate\] .*messages is a directory, not a languine\.lock file\.\n$/],
+  ]) {
+    for (const args of [[], ["--dry-run"]]) {
+      const result = f.run([arg, ...args]);
+      assert.equal(result.status, 1, arg);
+      assert.equal(result.stdout, "", arg);
+      assert.match(result.stderr, error, arg);
+    }
+  }
+  assert.equal(f.exists("translate.lock"), false);
 });

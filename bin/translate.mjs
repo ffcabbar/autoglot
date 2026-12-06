@@ -34,8 +34,8 @@
 //   --lock-file=<path>          Override config.lockFile.
 //   --import-languine[=<path>]  Import a languine.lock to seed our lock file.
 
-import { readFileSync, writeFileSync, existsSync, mkdirSync, statSync, lstatSync } from "node:fs";
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { readFileSync, writeFileSync, existsSync, mkdirSync, statSync, lstatSync, readdirSync, readlinkSync, accessSync, constants as fsConstants } from "node:fs";
+import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { tmpdir } from "node:os";
 import {
   parseArgs,
@@ -57,7 +57,9 @@ import {
 } from "./helpers.mjs";
 import { resolvePaths } from "./config.mjs";
 import { catalogLayout, isForeignTarget, isLocaleName, noTargetsMessage } from "./catalogs.mjs";
-import { CatalogError, SUPPORTED_EXTENSIONS, readCatalog } from "./formats/index.mjs";
+import { CatalogError, SUPPORTED_EXTENSIONS, holdsJson, readCatalog } from "./formats/index.mjs";
+import { json as JSON_FORMAT } from "./formats/json.mjs";
+import { sameLocale } from "./formats/shared.mjs";
 import { GENERIC_KEY_ENV, ProviderError, providerHelpLines, requireApiKey, resolveProvider } from "./providers/index.mjs";
 import { parseRetryAfter } from "./providers/shared.mjs";
 
@@ -184,6 +186,10 @@ if ("import-languine" in args) {
     console.error("[translate] --import-languine cannot be combined with --locales: the imported hashes apply to every locale. Run the import without --locales.");
     process.exit(1);
   }
+  if (args["import-languine"] === "") {
+    console.error("[translate] --import-languine= has no path. Pass --import-languine=<path to languine.lock>, or --import-languine alone to read ./languine.lock.");
+    process.exit(1);
+  }
   const src = typeof args["import-languine"] === "string"
     ? resolvePath(args["import-languine"])
     : resolvePath("languine.lock");
@@ -234,6 +240,16 @@ async function run() {
     process.exit(1);
   }
 
+  // Since 0.6.0 the extension chooses the format. A JSON source named
+  // en.properties would otherwise be read as lines of junk keys.
+  if (FORMAT.name !== "json" && holdsJson(FORMAT, readFileSync(SOURCE_FILE, "utf8"))) {
+    const ext = extname(SOURCE_FILE);
+    const rename = __paths.files
+      ? `Rename it to ${basename(SOURCE_FILE, ext)}.json and change the extension in "files" to .json`
+      : `Rename it to ${basename(SOURCE_FILE, ext)}.json (or set "source" to a .json file)`;
+    const rewrite = FORMAT.name === "yaml" ? ", or rewrite it as block-style YAML" : "";
+    throw new Fatal(`${displayPath(SOURCE_FILE)} contains JSON, but its ${ext} extension makes autoglot read it as ${FORMAT.label}. ${rename}${rewrite}. Nothing was written.`);
+  }
   let source, sourceMeta;
   try {
     ({ messages: source, meta: sourceMeta } = readCatalogFile(SOURCE_FILE, CATALOGS.sourceLocale));
@@ -413,11 +429,15 @@ async function run() {
     : "";
 
   console.log(`[translate] source: ${newDelta.length} new keys, ${changedDelta.length} modified (${newDelta.length + changedDelta.length} total delta)`);
-  if (targets.length === 0) {
+  // When the format looks to be what stopped translation, that is said
+  // instead of suggesting `autoglot add`.
+  const strandedNote = targets.length ? "" : strandedCatalogsNote(lock, source, sourceMeta);
+  if (targets.length === 0 && !strandedNote) {
     console.log(CATALOGS.legacyJson
       ? "[translate] No target locales found — drop a <locale>.json into messagesDir."
       : `[translate] No target locales found — add one with \`autoglot add <locale>\` (files are named ${CATALOGS.pattern} in ${displayPath(CATALOGS.dir)}).`);
   }
+  if (strandedNote) console.log(`[translate] ${strandedNote}`);
 
   if (args.check) {
     const delta = [...newDelta, ...changedDelta];
@@ -436,12 +456,32 @@ async function run() {
       console.log("[translate] No target catalogs to check.");
       return;
     }
-    if (unreadable.length || pending.length || (checkSharedLock && (delta.length || removed.length))) process.exit(1);
+    if (strandedNote || unreadable.length || pending.length || (checkSharedLock && (delta.length || removed.length))) process.exit(1);
     console.log("[translate] All selected locales up to date.");
     return;
   }
 
   const dryRun = Boolean(args["dry-run"]);
+  // Outside the JSON default layout, a target whose file could not be read
+  // may not be a catalog at all: it gets no lock history it did not have.
+  const unread = new Set(CATALOGS.legacyJson ? [] : unreadable);
+  // A --locales run does not translate the other discovered files. One that
+  // is a neighbour, not a catalog, must get no lock history either: with
+  // history, every later run would take it for a target and rewrite it. They
+  // are sorted out here, before anything is paid for, and a file that cannot
+  // be judged for any reason counts as unread.
+  if (!dryRun && !CATALOGS.legacyJson && !CATALOGS.allowlist) {
+    for (const locale of discovered) {
+      if (selected.has(locale)) continue;
+      try {
+        const target = readCatalogFile(catalogPath(locale), locale);
+        if (isForeignTarget({ format: FORMAT, locale, target, source: { messages: source, meta: sourceMeta }, lock })) foreign.add(locale);
+        else FORMAT.checkTarget?.({ meta: target.meta, sourceMeta, locale }, { file: displayPath(catalogPath(locale)) });
+      } catch {
+        unread.add(locale);
+      }
+    }
+  }
   // The endpoint is printed once on stdout: before the first request when
   // there is one, otherwise with the summary. The markdown always has it.
   let endpointShown = false;
@@ -546,7 +586,11 @@ async function run() {
     if (!failure || completed.size) {
       const unprocessed = new Set([...discovered, ...targets].filter((locale) => !completed.has(locale) && !foreign.has(locale)));
       try {
-        saveLock(lock, sourceForLocale, sourceHashes, removed, completed, unprocessed);
+        // A run that found no target it could read has no reason to forget a
+        // hash: its source may be the wrong file, or read in the wrong format.
+        if (!saveLock(lock, sourceForLocale, sourceHashes, removed, completed, unprocessed, { keepHistory: !plans.length, unread })) {
+          console.log(`[translate] ${displayPath(LOCK_FILE)} left unchanged: this run found no target catalog it could read, and saving the lock would drop the hashes it records for keys the source does not have.`);
+        }
       } catch (error) {
         if (!failure) throw error;
         console.error(`[translate] Could not save translation progress: ${error.message}`);
@@ -570,6 +614,7 @@ async function run() {
     newKeys: newDelta.length,
     modifiedKeys: changedDelta.length,
     skippedFiles,
+    warning: strandedNote,
   });
   console.log("[translate] ──────────────────────────────────────");
   console.log(summary.stdout);
@@ -811,7 +856,10 @@ function normalizeLocaleHashes(lock, resolveCatalogLocale) {
   }));
 }
 
-function saveLock(lock, sourceForLocale, sourceHashes, removed, completed, unprocessed) {
+// Returns false, writing nothing, when `keepHistory` is set and the new lock
+// would no longer record a hash the current one records. Locales in `unread`
+// keep the per-locale history they have and get none if they have none.
+function saveLock(lock, sourceForLocale, sourceHashes, removed, completed, unprocessed, { keepHistory = false, unread = new Set() } = {}) {
   // Keep the v1 shared hash until every applicable locale has caught up.
   const pending = new Set();
   for (const locale of unprocessed) {
@@ -838,6 +886,7 @@ function saveLock(lock, sourceForLocale, sourceHashes, removed, completed, unpro
   }
   for (const locale of new Set([...unprocessed, ...Object.keys(lock.localeHashes ?? {})])) {
     if (completed.has(locale)) continue;
+    if (unread.has(locale) && !Object.hasOwn(lock.localeHashes ?? {}, locale)) continue;
     // A removed key or an out-of-scope namespace can leave an untouched
     // translation on disk, so retain its history when the shared hash moves.
     const previous = lock.localeHashes?.[locale] ?? {};
@@ -855,8 +904,19 @@ function saveLock(lock, sourceForLocale, sourceHashes, removed, completed, unpro
     return h !== (Object.hasOwn(hashes, key) ? hashes[key] : null);
   }
 
+  const next = { ...lock, source: LOCK_SOURCE, hashes, localeHashes };
+  if (keepHistory && forgetsHistory(lock, next)) return false;
   mkdirSync(dirname(LOCK_FILE), { recursive: true });
-  writeFileSync(LOCK_FILE, dumpLockYaml({ ...lock, source: LOCK_SOURCE, hashes, localeHashes }));
+  writeFileSync(LOCK_FILE, dumpLockYaml(next));
+  return true;
+}
+
+// True when `next` no longer records a hash that `lock` records: a shared
+// hash, or a locale's own hash that the shared ones would not give it.
+function forgetsHistory(lock, next) {
+  return Object.keys(lock.hashes).some((key) => !Object.hasOwn(next.hashes, key)) ||
+    Object.entries(lock.localeHashes ?? {}).some(([locale, hashes]) =>
+      Object.entries(hashes).some(([key, h]) => recordedHash(next, locale, key) !== h));
 }
 
 // loadConfig moved to ./config.mjs (shared with add/doctor; resolves
@@ -874,7 +934,14 @@ function importLanguineLock(srcPath, { dryRun }) {
   // Languine writes paths relative to the lock's own directory. Fall back to
   // the working directory only when nothing matches there, and never merge
   // entries: a path meant for another catalog must not supply a hash.
-  const all = parseLanguineLock(readFileSync(srcPath, "utf8"));
+  let languine;
+  try {
+    languine = readFileSync(srcPath, "utf8");
+  } catch (error) {
+    console.error(error.code === "EISDIR" ? `[translate] ${srcPath} is a directory, not a languine.lock file.` : `[translate] Could not read ${srcPath}: ${error.message}`);
+    process.exit(1);
+  }
+  const all = parseLanguineLock(languine);
   const matching = (base) => all.filter(({ path }) => resolve(base, path) === SOURCE_FILE);
   let files = matching(dirname(srcPath));
   if (!files.length) files = matching(CWD);
@@ -903,20 +970,21 @@ function importLanguineLock(srcPath, { dryRun }) {
   }
   const [{ entries, unreadable }] = files;
   const { hashes, arrays, stale } = mapLanguineHashes(source, entries);
-  // The import writes a whole new lock. Replacing one that records history
-  // (shared hashes for keys Languine lacks, per-locale overrides) would send
-  // those keys to the provider again, so only a missing or empty lock is written.
-  const refusal = lockHoldsHistory()
-    ? `${LOCK_FILE} already exists and the import would replace the translation history it records. Move or delete it, then run the import again.`
-    : null;
+  const refusal = lockRefusal();
   if (!dryRun) {
     if (refusal) {
       console.error(`[translate] ${refusal}`);
       process.exit(1);
     }
     const lock = { version: 1, source: LOCK_SOURCE, hashes };
-    mkdirSync(dirname(LOCK_FILE), { recursive: true });
-    writeFileSync(LOCK_FILE, dumpLockYaml(lock));
+    try {
+      mkdirSync(dirname(LOCK_FILE), { recursive: true });
+      writeFileSync(LOCK_FILE, dumpLockYaml(lock));
+    } catch (error) {
+      if (!error.code) throw error;
+      console.error(`[translate] Could not write ${LOCK_FILE}: ${error.message}`);
+      process.exit(1);
+    }
   }
   console.log(dryRun
     ? `[translate] Dry run, nothing written: would import ${Object.keys(hashes).length} hashes from ${srcPath} → ${LOCK_FILE}`
@@ -945,15 +1013,105 @@ function importLanguineLock(srcPath, { dryRun }) {
   }
 }
 
-// An empty or whitespace-only lock records nothing, so the import may replace it.
-function lockHoldsHistory() {
+// Why the import cannot write its lock file, as one line, or null. The import
+// and its dry run both ask, so a preview fails the way the import would.
+//
+// The import writes a whole new lock. Replacing one that records history
+// (shared hashes for keys Languine lacks, per-locale overrides) would send
+// those keys to the provider again, so only a missing or empty lock is written.
+function lockRefusal() {
+  const again = "then run the import again.";
+  let entry;
   try {
-    return readFileSync(LOCK_FILE, "utf8").trim() !== "";
+    entry = lstatSync(LOCK_FILE);
   } catch (error) {
-    // A missing file has nothing to lose. A directory or an unreadable file
-    // is left alone.
-    return error.code !== "ENOENT" && error.code !== "ENOTDIR";
+    if (error.code !== "ENOENT" && error.code !== "ENOTDIR") return `${LOCK_FILE} could not be checked (${error.code}). Fix its permissions or pass another --lock-file, ${again}`;
   }
+  if (entry) {
+    let text;
+    try {
+      text = readFileSync(LOCK_FILE, "utf8");
+    } catch (error) {
+      if (error.code === "EISDIR") return `${LOCK_FILE} is a directory, not a lock file. Move it, or pass --lock-file=<path to a file>, ${again}`;
+      if (error.code === "ENOENT" && entry.isSymbolicLink()) return `${LOCK_FILE} is a symbolic link to ${readlinkSync(LOCK_FILE)}, which does not exist. Remove the link or create the file it points to, ${again}`;
+      return `${LOCK_FILE} exists but could not be read (${error.code}), so the import cannot tell whether it records translation history. Fix its permissions or move it, ${again}`;
+    }
+    // An empty or whitespace-only lock records nothing, so the import may replace it.
+    if (text.trim() !== "") return `${LOCK_FILE} already exists and the import would replace the translation history it records. Move or delete it, ${again}`;
+    return writable(LOCK_FILE) ? null : `${LOCK_FILE} is not writable. Fix its permissions or move it, ${again}`;
+  }
+  // A new file: the nearest directory on its path that exists must be one
+  // autoglot can create the rest in.
+  for (let dir = dirname(LOCK_FILE); ; dir = dirname(dir)) {
+    let found;
+    try {
+      found = statSync(dir);
+    } catch (error) {
+      if (error.code !== "ENOENT" && error.code !== "ENOTDIR") return `${LOCK_FILE} cannot be created: ${dir} could not be checked (${error.code}). Fix its permissions or pass another --lock-file, ${again}`;
+      if (error.code === "ENOENT" && lstatSync(dir, { throwIfNoEntry: false })) return `${LOCK_FILE} cannot be created: ${dir} is a symbolic link to ${readlinkSync(dir)}, which does not exist. Remove the link or create the directory it points to, ${again}`;
+      if (dirname(dir) === dir) return null;
+      continue;
+    }
+    if (!found.isDirectory()) return `${LOCK_FILE} cannot be created: ${dir} is a file, not a directory. Pass --lock-file=<path> in a directory, ${again}`;
+    return writable(dir) ? null : `${LOCK_FILE} cannot be created: ${dir} is not writable. Fix its permissions or pass another --lock-file, ${again}`;
+  }
+}
+
+function writable(path) {
+  try {
+    accessSync(path, fsConstants.W_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// Since 0.6.0 the source file's extension chooses the format, and targets
+// have the same extension. When a source in another format finds no target,
+// say so if translation looks to have stopped rather than not started: JSON
+// translations of the source named like targets (what 0.5.0 translated,
+// reading every source as JSON), or lock history for locales that now have
+// no file. A JSON file counts only when its keys make it a translation of the
+// source, by the rule that decides which discovered files are targets; the
+// source locale's own JSON file never does. A new project has neither.
+// Returns one line, or "".
+function strandedCatalogsNote(lock, source, sourceMeta) {
+  if (FORMAT.name === "json") return "";
+  const { dir, prefix, pattern, sourceLocale } = CATALOGS;
+  const isTranslation = (name, locale) => {
+    if (!isLocaleName(locale) || (sourceLocale && sameLocale(locale, sourceLocale))) return false;
+    try {
+      const messages = JSON.parse(readFileSync(join(dir, name), "utf8"));
+      if (!messages || typeof messages !== "object" || Array.isArray(messages)) return false;
+      return !isForeignTarget({ format: JSON_FORMAT, locale, target: { messages, meta: null }, source: { messages: source, meta: sourceMeta }, lock });
+    } catch {
+      return false;
+    }
+  };
+  const json = (existsSync(dir) ? readdirSync(dir) : [])
+    .filter((name) => name.startsWith(prefix) && name.endsWith(".json") && isTranslation(name, name.slice(prefix.length, -".json".length)))
+    .sort()
+    .map((name) => displayPath(join(dir, name)));
+  const history = Object.keys(lock.localeHashes ?? {}).filter((locale) => !existsSync(CATALOGS.pathFor(locale))).sort();
+  if (!json.length && !history.length) return "";
+  const and = (items) => (items.length > 1 ? `${items.slice(0, -1).join(", ")} and ${items.at(-1)}` : items[0]);
+  const found = [
+    ...(json.length ? [`${and(json)} ${json.length === 1 ? "is a JSON translation" : "are JSON translations"} of the source`] : []),
+    ...(history.length ? [`${displayPath(LOCK_FILE)} records translations for ${and(history)}, which ${history.length === 1 ? "has" : "have"} no ${pattern} file`] : []),
+  ];
+  const ext = extname(SOURCE_FILE);
+  const stem = basename(SOURCE_FILE, ext);
+  const lines = [
+    `No ${pattern} target found, but ${found.join(", and ")}.`,
+    `Only ${pattern} files are targets: the source file's extension (${ext}) chooses the format.`,
+  ];
+  if (json.length) {
+    // With a JSON twin next to the source, renaming it is no way out.
+    lines.push(existsSync(join(dirname(SOURCE_FILE), `${stem}.json`))
+      ? `Convert ${json.length === 1 ? "that file" : "those files"} to ${ext} to translate ${json.length === 1 ? "it" : "them"} from ${displayPath(SOURCE_FILE)}.`
+      : `If ${displayPath(SOURCE_FILE)} holds JSON, rename it to ${stem}.json${__paths.files ? ' and change the extension in "files" to .json' : ""}; otherwise convert ${json.length === 1 ? "that file" : "those files"} to ${ext}.`);
+  }
+  return lines.join(" ");
 }
 
 // One line about files that look like catalogs by name and were left alone.
@@ -961,7 +1119,7 @@ function skippedNote(files) {
   return `Not catalogs, left untouched: ${files.join(", ")} (${files.length} ${files.length === 1 ? "file" : "files"}; list your target locales in "locales" to include one).`;
 }
 
-function renderSummary({ provider, endpoint, endpointInStdout, model, processed, skipped, totalIn, totalOut, totalCost, perLocale, dryRun, newKeys, modifiedKeys, skippedFiles = [] }) {
+function renderSummary({ provider, endpoint, endpointInStdout, model, processed, skipped, totalIn, totalOut, totalCost, perLocale, dryRun, newKeys, modifiedKeys, skippedFiles = [], warning = "" }) {
   const stdout = [
     ...(provider ? [`[translate] Provider: ${provider}`] : []),
     ...(endpoint && endpointInStdout ? [`[translate] Endpoint: ${endpoint}`] : []),
@@ -985,6 +1143,7 @@ function renderSummary({ provider, endpoint, endpointInStdout, model, processed,
     `- **Tokens:** ${totalIn.toLocaleString()} in / ${totalOut.toLocaleString()} out`,
     `- **Cost:** ${formatCost(totalCost, 4)}`,
     ...(skippedFiles.length ? [`- **Skipped:** ${skippedNote(skippedFiles)}`] : []),
+    ...(warning ? [`- **Warning:** ${warning}`] : []),
     "",
     "| Locale | Keys | Input tokens | Output tokens | Cost |",
     "|---|---|---|---|---|",

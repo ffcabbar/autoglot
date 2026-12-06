@@ -346,6 +346,8 @@ See [`examples/providers`](https://github.com/ffcabbar/autoglot/tree/main/exampl
 
 The format is chosen from the extension of the source file. Target files use the same extension. A source file with any other extension, or none, is read as JSON, as in earlier versions; a `files` pattern with an unsupported extension is an error.
 
+A JSON catalog named `.properties`, `.yaml` or `.yml` is not read as JSON: the run stops with an error that says to rename it. When a source in another format finds no target catalog but the catalog directory holds JSON translations of it named like targets (`de.json` next to `en.arb`), or the lock file records translations for locales that have no file, the run prints a line that names them and `--check` exits with status `1`. A run that finds no target catalog it can read never removes hashes from the lock file. The hash of a key deleted from the source then stays until a run reads a target, so if the key comes back with the same text, a target that already holds a value for it is taken as translated, as any pre-filled new target is.
+
 | Format | Extensions | What is translated | What a target file keeps | Limits |
 |---|---|---|---|---|
 | JSON | `.json` | Every value of a nested object | Source key order | Unchanged from earlier versions. |
@@ -496,11 +498,11 @@ npx autoglot --import-languine=languine.lock
 npx autoglot --dry-run
 ```
 
-`languine.lock` sits next to `languine.json`. The importer reads the entry for your source JSON catalog and ignores entries for other files.
+`languine.lock` sits next to `languine.json`. The importer reads the entry for your source JSON catalog and ignores entries for other files. It prints the entries it did not carry over. Any key it could not match to your source catalog appears as new and is re-translated, and array values are re-translated on the first run because Languine hashes each array item while autoglot hashes the whole array as one value.
 
-To preview the import first, add `--dry-run`: `npx autoglot --import-languine=languine.lock --dry-run` prints the same report (how many hashes it would import, what it would leave out and the lock file it would write) and writes nothing. The import only creates a lock file. If `translate.lock` already exists and is not empty, the import and its preview stop with an error and leave it untouched, because replacing it would drop the history it records and the next run would translate those keys again. Move or delete it, then run the import again. `--import-languine` cannot be combined with `--check` or `--locales`.
+To preview the import first, add `--dry-run`: `npx autoglot --import-languine=languine.lock --dry-run` prints the same report (how many hashes it would import, what it would leave out and the lock file it would write) and writes nothing. The import only creates a lock file. If the lock file (`translate.lock` by default) already exists and is not empty, the import and its preview stop with an error and leave it untouched, because replacing it would drop the history it records and the next run would translate those keys again. Move or delete it, then run the import again. They also stop with an error when the lock file cannot be written: its path is a directory, a symbolic link to a file that does not exist, under a regular file, or not writable. `--import-languine` cannot be combined with `--check` or `--locales`.
 
-Keep your existing locale files and review the dry-run output before replacing the Languine workflow: it prints how many keys each locale would get. To see key names, run `npx autoglot --check`, which lists the new or changed source keys and the locales that need updates, and exits with status `1` while anything is pending. The import prints the entries it did not carry over. Any key it could not match to your source catalog appears as new and is re-translated, and array values are re-translated on the first run because Languine hashes each array item while autoglot hashes the whole array as one value.
+After the import, keep your existing locale files and run `npx autoglot --dry-run`, the second command above, before replacing the Languine workflow. It previews the first translation run, writes nothing, and prints how many keys each locale would get. To see key names, run `npx autoglot --check`, which lists the new or changed source keys and the locales that need updates, and exits with status `1` while anything is pending.
 
 ## How it works
 
