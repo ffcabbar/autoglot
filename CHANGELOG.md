@@ -30,6 +30,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - A catalog key named like a built-in object member (`constructor`, `toString`, `valueOf`, `__proto__`) is now an ordinary key. Before, such a key could be dropped from a target file when another key changed, and a top-level `constructor` key stopped the run.
+- YAML with a source file that has no locale root: a neighbouring file whose only top-level key is its own name or locale (`nav: /navigation` in `nav.yml`, `de: 3` in `de.yml`, `no: Nei` in `no.yml`) is skipped with the usual warning and left untouched. Before, with no lock history, it was taken for a target and its content was replaced by translations. With a rooted source (`en:`) such a file is still reported as a target with the wrong root.
 
 ## [0.5.0] - 2026-12-06
 
