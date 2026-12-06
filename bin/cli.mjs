@@ -71,6 +71,13 @@ Translation flags (when no subcommand given)
   --lock-file=<path>          Override config.lockFile (default: translate.lock).
   --config=<path>             Custom config file path (default: translate.config.json).
   --import-languine[=<path>]  Seed our lock file from a languine.lock and exit.
+  --adopt                     Record the translations already in your target files
+                              as current in the lock file and exit, so the next
+                              run sends only what is missing. Makes no provider
+                              request, needs no API key, writes no catalog file.
+                              Works with --locales and --dry-run.
+  --include-changed           With --adopt: also accept translations of keys whose
+                              source text changed since the lock recorded them.
   --summary-path=<path>       Where to write the markdown summary.
 
 Providers (--provider=<name>, with the API key variable each one reads)

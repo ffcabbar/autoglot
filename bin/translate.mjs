@@ -33,6 +33,8 @@
 //   --files=<pattern>           Catalog path pattern, e.g. lib/l10n/app_[locale].arb.
 //   --lock-file=<path>          Override config.lockFile.
 //   --import-languine[=<path>]  Import a languine.lock to seed our lock file.
+//   --adopt                     Record the translations already in the target
+//                               files as current. No AI call, no catalog writes.
 
 import { readFileSync, writeFileSync, existsSync, mkdirSync, statSync, lstatSync, readdirSync, readlinkSync, accessSync, constants as fsConstants } from "node:fs";
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
@@ -52,6 +54,7 @@ import {
   allowedTopLevelNamespaces,
   pickAllowedSource,
   pLimit,
+  classifyAdoption,
   hasOwnKey,
   setOwn,
 } from "./helpers.mjs";
@@ -94,6 +97,13 @@ Flags
   --lock-file=<path>          Override config.lockFile (default: translate.lock).
   --config=<path>             Custom config file path (default: translate.config.json).
   --import-languine[=<path>]  Seed our lock file from a languine.lock and exit.
+  --adopt                     Record the translations already in your target files
+                              as current in the lock file and exit, so the next
+                              run sends only what is missing. Makes no provider
+                              request, needs no API key, writes no catalog file.
+                              Works with --locales and --dry-run.
+  --include-changed           With --adopt: also accept translations of keys whose
+                              source text changed since the lock recorded them.
   --summary-path=<path>       Where to write the markdown summary.
   -v, --version               Print version and exit.
   -h, --help                  Print this help and exit.
@@ -174,6 +184,21 @@ const SUMMARY_FILE = args["summary-path"]
   ? resolvePath(args["summary-path"])
   : join(tmpdir(), "translate-summary.md");
 const STEP_SUMMARY = process.env.GITHUB_STEP_SUMMARY;
+// --adopt records what the target files already hold; see adoptExisting().
+const ADOPT = "adopt" in args;
+const adoptMisuse = ADOPT && args.adopt !== true
+  ? "--adopt takes no value. Use --adopt, or --adopt --include-changed to also accept translations of keys whose source text changed."
+  : "include-changed" in args && !ADOPT
+    ? "--include-changed only applies to --adopt."
+    : ADOPT && args["include-changed"] !== undefined && args["include-changed"] !== true
+      ? "--include-changed takes no value."
+      : ADOPT && (args.check || "import-languine" in args)
+        ? `--adopt cannot be combined with ${args.check ? "--check" : "--import-languine"}. Run them one after the other.`
+        : "";
+if (adoptMisuse) {
+  console.error(`[translate] ${adoptMisuse}`);
+  process.exit(1);
+}
 // The importer needs no provider, so a provider setting can never block it.
 if ("import-languine" in args) {
   // The import writes hashes shared by every locale and checks nothing, so a
@@ -200,7 +225,8 @@ if ("import-languine" in args) {
 let PROVIDER, PRICE, CHUNK_SIZE;
 // Resolved from the environment right before the first request. Never printed.
 let API_KEY = "";
-try {
+// Adoption makes no request, so like the importer it needs no provider.
+if (!ADOPT) try {
   if (["apiKey", "api_key", "apikey"].some((field) => Object.hasOwn(config, field))) {
     throw new Error(`Remove the API key from ${CONFIG_PATH}. Keys are read from the environment only (${GENERIC_KEY_ENV} or the provider's own variable).`);
   }
@@ -212,7 +238,7 @@ try {
   console.error(`[translate] ${err.message}`);
   process.exit(1);
 }
-const MODEL = PROVIDER.model;
+const MODEL = PROVIDER?.model;
 const ALLOW_EMPTY = config.allowEmptyTranslations === true;
 // --quiet suppresses per-locale and per-chunk progress lines. The summary
 // (totals + per-locale table) always prints. CI runs default to verbose so
@@ -385,6 +411,7 @@ async function run() {
   const unreadable = [];
   const foreign = new Set();
   const skippedFiles = [];
+  const notAdopted = [];
   const plans = targets.map((locale) => {
     const targetPath = catalogPath(locale);
     let existing = {};
@@ -392,6 +419,9 @@ async function run() {
     if (existsSync(targetPath)) {
       try {
         ({ messages: existing, meta: existingMeta } = readCatalogFile(targetPath, locale));
+        if (ADOPT && (existing === null || typeof existing !== "object" || Array.isArray(existing))) {
+          throw new CatalogError(`${displayPath(targetPath)}: expected an object of messages at the root of the file`);
+        }
         // A discovered file whose content is not this catalog is not a target.
         if (!CATALOGS.legacyJson && !CATALOGS.allowlist && isForeignTarget({ format: FORMAT, locale, target: { messages: existing, meta: existingMeta }, source: { messages: source, meta: sourceMeta }, lock })) {
           if (args.locales !== undefined) {
@@ -401,12 +431,19 @@ async function run() {
           console.warn(`[translate] Skipping ${displayPath(targetPath)}: fewer than half of its keys are keys of the source catalog, so it is not treated as a translation of it. If it is one, list your target locales as "locales": [..., "${locale}"] in ${CONFIG_PATH}.`);
           foreign.add(locale);
           skippedFiles.push(displayPath(targetPath));
+          if (ADOPT) {
+            const keys = Object.keys(flatten(existing));
+            notAdopted.push({ locale, file: displayPath(targetPath), total: keys.length, extra: keys.filter((key) => !Object.hasOwn(sourceFlat, key)).length });
+          }
           return null;
         }
         FORMAT.checkTarget?.({ meta: existingMeta, sourceMeta, locale }, { file: displayPath(targetPath) });
       } catch (error) {
-        if (!(error instanceof CatalogError)) throw error;
-        console.error(`[translate] ${error.message}`);
+        // A JSON target that does not parse stops a run as it always has.
+        // Adoption reads only, so it reports the file and goes on.
+        const adoptable = ADOPT && error instanceof SyntaxError;
+        if (!(error instanceof CatalogError) && !adoptable) throw error;
+        console.error(`[translate] ${adoptable ? `${displayPath(targetPath)}: ${error.message}` : error.message}`);
         unreadable.push(locale);
         return null;
       }
@@ -422,7 +459,7 @@ async function run() {
       !Object.hasOwn(existingFlat, key) || recordedHash(lock, locale, key) !== sourceHashes.get(key)
     );
     const hasOrphans = Object.keys(existingFlat).some((key) => !Object.hasOwn(allowedFlat, key) && !keptKeys.has(key));
-    return { locale, targetPath, existing, existingMeta, filteredSource, allowedKeys, keysToTranslate, hasOrphans, kept };
+    return { locale, targetPath, existing, existingMeta, filteredSource, allowedKeys, keysToTranslate, hasOrphans, kept, existingFlat, allowedFlat, keptKeys };
   }).filter(Boolean);
   const unreadableNote = unreadable.length
     ? `${unreadable.length} target ${unreadable.length === 1 ? "catalog" : "catalogs"} could not be read and ${unreadable.length === 1 ? "was" : "were"} left untouched: ${unreadable.join(", ")}. Fix the ${unreadable.length === 1 ? "file" : "files"} named above and run again.`
@@ -438,6 +475,17 @@ async function run() {
       : `[translate] No target locales found — add one with \`autoglot add <locale>\` (files are named ${CATALOGS.pattern} in ${displayPath(CATALOGS.dir)}).`);
   }
   if (strandedNote) console.log(`[translate] ${strandedNote}`);
+
+  if (ADOPT) {
+    adoptExisting({
+      plans, lock, sourceFlat, sourceHashes, sourceForLocale, notAdopted, skippedFiles,
+      unprocessed: new Set([...discovered, ...targets].filter((locale) => !foreign.has(locale))),
+      notSelected: discovered.filter((locale) => !selected.has(locale)),
+      dryRun: Boolean(args["dry-run"]),
+    });
+    if (unreadable.length) throw new Fatal(unreadableNote);
+    return;
+  }
 
   if (args.check) {
     const delta = [...newDelta, ...changedDelta];
@@ -621,6 +669,103 @@ async function run() {
   if (STEP_SUMMARY && !dryRun) writeFileSync(STEP_SUMMARY, summary.markdown, { flag: "a" });
   if (!dryRun || args["summary-path"]) writeFileSync(SUMMARY_FILE, summary.markdown);
   if (unreadable.length) throw new Fatal(unreadableNote);
+}
+
+// --- Adopting existing translations (--adopt) ------------------------------
+// Records the translations the target files already hold as translations of
+// the current source text, so the next run sends only what is missing. It
+// reads the catalogs and writes the lock file through saveLock(), the same
+// way a run does: a locale is saved as completed, except for the keys it has
+// to keep pending. No provider is called and no catalog file is written.
+function adoptExisting({ plans, lock, sourceFlat, sourceHashes, sourceForLocale, unprocessed, notSelected, notAdopted, skippedFiles, dryRun }) {
+  const say = (line) => console.log(`[translate] ${line}`);
+  const lockName = displayPath(LOCK_FILE);
+  const hasHistory = Object.keys(lock.hashes).length > 0 || Object.keys(lock.localeHashes ?? {}).length > 0;
+  const includeChanged = args["include-changed"] === true;
+  const count = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+  const perLocale = (rows, field) => rows.filter((row) => row[field]).map((row) => `${row.locale} ${row[field]}`).join(", ");
+
+  const rows = plans.map((plan) => {
+    const sorted = classifyAdoption({
+      keys: plan.allowedKeys,
+      source: sourceFlat,
+      target: plan.existingFlat,
+      sourceHashes,
+      recorded: (key) => recordedHash(lock, plan.locale, key),
+      includeChanged,
+      allowEmpty: ALLOW_EMPTY,
+    });
+    const targetOnly = Object.keys(plan.existingFlat).filter((key) => !Object.hasOwn(plan.allowedFlat, key) && !plan.keptKeys.has(key)).length;
+    const settled = new Set([...sorted.current, ...sorted.adopt]);
+    return {
+      locale: plan.locale, keys: plan.allowedKeys, sorted, targetOnly,
+      adopted: sorted.adopt.length, current: sorted.current.length, missing: sorted.missing.length,
+      empty: sorted.empty.length, changed: sorted.changed.length, identical: sorted.identical, staleAdopted: sorted.staleAdopted,
+      // What the next run sends: the keys the target lacks and the keys that
+      // are still not recorded as current.
+      next: plan.allowedKeys.filter((key) => !Object.hasOwn(plan.existingFlat, key) || !settled.has(key)).length,
+    };
+  });
+  // A key that no locale has is not recorded for any of them: it stays new.
+  const backed = new Set(rows.flatMap(({ sorted }) => [...sorted.current, ...sorted.adopt]));
+  const held = new Map(rows.map(({ locale, sorted }) => [locale, {
+    keep: new Set([...sorted.held, ...sorted.free.filter((key) => !backed.has(key))]),
+    inherit: new Set(sorted.free.filter((key) => backed.has(key))),
+  }]));
+  const total = (field) => rows.reduce((sum, row) => sum + row[field], 0);
+  const adopted = total("adopted");
+
+  say(`Adopting existing translations${dryRun ? " (dry-run)" : ""}: no provider request, no catalog file is written.`);
+  if (!hasHistory && rows.length) {
+    say(`${lockName} ${existsSync(LOCK_FILE) ? "has no history" : "does not exist yet"}, so there is nothing to compare against: every translation found is accepted as a translation of the current source text.`);
+  }
+  if (rows.length) {
+    const columns = [["locale", "locale"], ["adopted", "adopted"], ["current", "already current"], ["missing", "missing"], ["empty", "empty"], ["changed", "source changed"], ["targetOnly", "target-only"]];
+    const width = ([field, title]) => Math.max(title.length, ...rows.map((row) => String(row[field]).length));
+    const line = (cell) => columns.map((column, index) => (index === 0 ? cell(column).padEnd(width(column)) : cell(column).padStart(width(column)))).join("  ");
+    say(line(([, title]) => title));
+    for (const row of rows) say(line(([field]) => String(row[field])));
+  } else {
+    say("No target catalog to adopt.");
+  }
+
+  if (adopted === 0) {
+    say(`Nothing to adopt. ${lockName} was left as it is.`);
+  } else if (dryRun) {
+    say(`Would adopt ${count(adopted, "translation")} in ${count(rows.filter((row) => row.adopted).length, "locale")} (dry-run: ${lockName} was not written).`);
+  } else {
+    const completed = new Map(rows.map(({ locale, keys }) => [locale, keys]));
+    saveLock(lock, sourceForLocale, sourceHashes, [], completed, new Set([...unprocessed].filter((locale) => !completed.has(locale))), { held });
+    say(`Adopted ${count(adopted, "translation")} in ${count(rows.filter((row) => row.adopted).length, "locale")} → ${lockName}`);
+  }
+
+  if (total("staleAdopted")) {
+    say(`${count(total("staleAdopted"), "adopted translation")} ${total("staleAdopted") === 1 ? "belongs" : "belong"} to a key whose source text changed since the lock recorded it (--include-changed): ${perLocale(rows, "staleAdopted")}. Check that they still match the source.`);
+  }
+  if (total("changed")) {
+    say(`Not adopted: ${count(total("changed"), "key")} whose source text changed since the lock recorded it (${perLocale(rows, "changed")}). The translation may be out of date, so the next run translates it again. To accept those translations as current, run --adopt --include-changed.`);
+  }
+  if (total("empty")) {
+    say(`Not adopted: ${count(total("empty"), "key")} with an empty value in the target (${perLocale(rows, "empty")}).${ALLOW_EMPTY ? "" : ' Set "allowEmptyTranslations": true in the config if empty translations are intended.'}`);
+  }
+  if (total("identical")) {
+    say(`${count(total("identical"), "adopted value")} ${total("identical") === 1 ? "is" : "are"} identical to the source text (${perLocale(rows, "identical")}). autoglot cannot tell an untranslated copy from a translation; adopted keys are not sent again until their source text changes.`);
+  }
+  for (const { file, locale, total: keys, extra } of notAdopted) {
+    say(`Not adopted: ${file} (see the warning above). If it is a translation of ${displayPath(SOURCE_FILE)}, add "locales": [..., "${locale}"] to ${displayPath(CONFIG_PATH)} and run --adopt again. Be aware that the next run then removes the ${extra} of its ${count(keys, "message")} that the source catalog does not have.`);
+  }
+  if (notSelected.length) say(`Not selected, not adopted: ${notSelected.join(", ")}.`);
+
+  if (rows.length) {
+    const scope = args.locales === undefined ? "" : " for the selected locales";
+    say(total("next")
+      ? `The next run${scope} sends ${count(total("next"), "key")}: ${perLocale(rows, "next")}.`
+      : `The next run${scope} sends nothing: every key is recorded as translated.`);
+  }
+  if (total("targetOnly")) {
+    say(`The next run also removes ${count(total("targetOnly"), "target-only key")} (keys the source catalog does not have, or that are outside the locale's namespaces): ${perLocale(rows, "targetOnly")}. Add them to the source first if they should stay.`);
+  }
+  if (skippedFiles.length) say(skippedNote(skippedFiles));
 }
 
 // --- Provider call --------------------------------------------------------
@@ -859,7 +1004,11 @@ function normalizeLocaleHashes(lock, resolveCatalogLocale) {
 // Returns false, writing nothing, when `keepHistory` is set and the new lock
 // would no longer record a hash the current one records. Locales in `unread`
 // keep the per-locale history they have and get none if they have none.
-function saveLock(lock, sourceForLocale, sourceHashes, removed, completed, unprocessed, { keepHistory = false, unread = new Set() } = {}) {
+// `held` is only passed by --adopt. For each completed locale it names the
+// keys that do not move to the current source hash: `keep` keys stay at their
+// recorded hash, `inherit` keys (absent from the target, never recorded) get
+// no entry of their own and follow the shared hash.
+function saveLock(lock, sourceForLocale, sourceHashes, removed, completed, unprocessed, { keepHistory = false, unread = new Set(), held = null } = {}) {
   // Keep the v1 shared hash until every applicable locale has caught up.
   const pending = new Set();
   for (const locale of unprocessed) {
@@ -867,6 +1016,7 @@ function saveLock(lock, sourceForLocale, sourceHashes, removed, completed, unpro
       if (recordedHash(lock, locale, key) !== sourceHashes.get(key)) pending.add(key);
     }
   }
+  for (const { keep } of held?.values() ?? []) for (const key of keep) pending.add(key);
   const hashes = { ...lock.hashes };
   const changedShared = new Set(removed);
   for (const key of removed) delete hashes[key];
@@ -882,6 +1032,21 @@ function saveLock(lock, sourceForLocale, sourceHashes, removed, completed, unpro
   for (const [locale, keys] of completed) {
     const overrides = keys.filter((key) => changedFromShared(key, sourceHashes.get(key)))
       .map((key) => [key, sourceHashes.get(key)]);
+    if (held) {
+      // Adoption: held keys keep their recorded hash, and so does every key
+      // outside this locale's list, because no catalog file was rewritten.
+      const { keep, inherit } = held.get(locale);
+      const listed = new Set(keys);
+      const own = lock.localeHashes?.[locale] ?? {};
+      const previous = Object.keys(own).filter((key) => !listed.has(key));
+      overrides.length = 0;
+      for (const key of [...keys, ...previous]) {
+        const follows = inherit.has(key);
+        if (follows && !Object.hasOwn(own, key)) continue;
+        const h = follows || keep.has(key) || !listed.has(key) ? recordedHash(lock, locale, key) : sourceHashes.get(key);
+        if (changedFromShared(key, h)) overrides.push([key, h]);
+      }
+    }
     if (overrides.length) localeHashes[locale] = Object.fromEntries(overrides);
   }
   for (const locale of new Set([...unprocessed, ...Object.keys(lock.localeHashes ?? {})])) {
