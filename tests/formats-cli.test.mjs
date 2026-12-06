@@ -1077,31 +1077,46 @@ test("JSON catalogs next to a source in another format, or lock history with no 
     "messages/de.json": '{"hello":"Hallo","bye":"Tschüss"}',
     "messages/pt_BR.json": '{"hello":"Olá","bye":"Tchau"}',
     "messages/settings.json": "{}",
+    // Named like a locale (Navajo, Indonesian), but not translations of the source.
+    "messages/nav.json": '{"items":["/","/about"]}',
+    "messages/id.json": "null",
     "translate.lock": lock,
   });
-  const note = `[translate] No [locale].arb target found, but ${join("messages", "de.json")} and ${join("messages", "pt_BR.json")} are JSON catalogs. autoglot reads the catalog format from the source file's extension (.arb) and translates only [locale].arb files. If ${join("messages", "en.arb")} holds JSON, rename it to en.json; otherwise convert the targets to .arb.`;
+  const note = `[translate] No [locale].arb target found, but ${join("messages", "de.json")} and ${join("messages", "pt_BR.json")} are JSON translations of the source. Only [locale].arb files are targets: the source file's extension (.arb) chooses the format. If ${join("messages", "en.arb")} holds JSON, rename it to en.json; otherwise convert those files to .arb.`;
   const check = failed(p.run(["--check"]));
   assert.equal(check.stdout.split("\n").filter((line) => line === note).length, 1, check.stdout);
-  assert.doesNotMatch(check.stdout, /All selected locales up to date/);
+  assert.doesNotMatch(check.stdout, /All selected locales up to date|autoglot add/);
   for (const args of [["--dry-run", "--summary-path=plan.md"], []]) {
     const result = passed(p.run(args, { replies: [] }));
     assert.equal(result.stdout.split("\n").filter((line) => line === note).length, 1, result.stdout);
+    // The note replaces the hint to add targets, which would not help here.
+    assert.doesNotMatch(result.stdout, /No target locales found|autoglot add/);
     assert.ok(p.read(args.length ? "plan.md" : "translate-summary.md").includes(`\n- **Warning:** ${note.slice("[translate] ".length)}\n`));
   }
   assert.equal(p.read("translate.lock"), lock);
   assert.equal(p.read("messages/de.json"), '{"hello":"Hallo","bye":"Tschüss"}');
   assert.deepEqual(p.requests(), []);
 
-  // History in the lock for locales whose catalog is gone is reported the same way.
+  // With en.json next to en.arb, renaming is no way out; under "files", the pattern changes too.
+  p.write("messages/en.json", "{}");
+  assert.match(failed(p.run(["--check"])).stdout, /are JSON translations of the source\. Only \[locale\]\.arb files are targets: the source file's extension \(\.arb\) chooses the format\. Convert those files to \.arb to translate them from .*en\.arb\.\n/);
+  const flutter = project(t, {
+    "translate.config.json": { files: "lib/l10n/app_[locale].arb" },
+    "lib/l10n/app_en.arb": source,
+    "lib/l10n/app_de.json": '{"hello":"Hallo"}',
+  });
+  assert.match(failed(flutter.run(["--check"])).stdout, /app_de\.json is a JSON translation of the source\. [^\n]* If .*app_en\.arb holds JSON, rename it to app_en\.json and change the extension in "files" to \.json; otherwise convert that file to \.arb\.\n/);
+
+  // History in the lock for locales whose catalog is gone is reported, with no advice to rename.
   const java = project(t, {
     "translate.config.json": { files: "src/messages_[locale].properties" },
     "src/messages_en.properties": "hello=Hello\n",
     "translate.lock": ["version: 1", "source: src/messages_en.properties", "hashes:", `  hello: ${hash("Hello")}`, "localeHashes:", "  de:", `    hello: ${hash("Hi")}`, "  fr:", `    hello: ${hash("Hi")}`, ""].join("\n"),
   });
-  assert.match(failed(java.run(["--check"])).stdout, /^\[translate\] No messages_\[locale\]\.properties target found, but translate\.lock records translations for de and fr, which have no messages_\[locale\]\.properties file\. autoglot reads the catalog format from the source file's extension \(\.properties\) and translates only messages_\[locale\]\.properties files\. If .*messages_en\.properties holds JSON, rename it to messages_en\.json; otherwise convert the targets to \.properties\.$/m);
+  assert.match(failed(java.run(["--check"])).stdout, /^\[translate\] No messages_\[locale\]\.properties target found, but translate\.lock records translations for de and fr, which have no messages_\[locale\]\.properties file\. Only messages_\[locale\]\.properties files are targets: the source file's extension \(\.properties\) chooses the format\.$/m);
 
   // A project that has not added a target yet is not warned, and its --check passes.
-  for (const files of [{}, { "messages/settings.json": "{}", "messages/en.json": "{}" }]) {
+  for (const files of [{}, { "messages/settings.json": "{}", "messages/en.json": "{}", "messages/nav.json": '{"items":["/"]}', "messages/de.json": '{"title":"Titel","menu":"Menü"}' }]) {
     const fresh = project(t, {
       "translate.config.json": { source: "messages/en.arb", messagesDir: "messages" },
       "messages/en.arb": source,
@@ -1110,6 +1125,7 @@ test("JSON catalogs next to a source in another format, or lock history with no 
     });
     const clean = passed(fresh.run(["--check"]));
     assert.doesNotMatch(clean.stdout, /target found, but/);
+    assert.match(clean.stdout, /No target locales found — add one with `autoglot add <locale>`/);
     assert.match(clean.stdout, /All selected locales up to date/);
   }
 });

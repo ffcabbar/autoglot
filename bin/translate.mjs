@@ -58,6 +58,7 @@ import {
 import { resolvePaths } from "./config.mjs";
 import { catalogLayout, isForeignTarget, isLocaleName, noTargetsMessage } from "./catalogs.mjs";
 import { CatalogError, SUPPORTED_EXTENSIONS, holdsJson, readCatalog } from "./formats/index.mjs";
+import { json as JSON_FORMAT } from "./formats/json.mjs";
 import { sameLocale } from "./formats/shared.mjs";
 import { GENERIC_KEY_ENV, ProviderError, providerHelpLines, requireApiKey, resolveProvider } from "./providers/index.mjs";
 import { parseRetryAfter } from "./providers/shared.mjs";
@@ -424,12 +425,14 @@ async function run() {
     : "";
 
   console.log(`[translate] source: ${newDelta.length} new keys, ${changedDelta.length} modified (${newDelta.length + changedDelta.length} total delta)`);
-  if (targets.length === 0) {
+  // When the format looks to be what stopped translation, that is said
+  // instead of suggesting `autoglot add`.
+  const strandedNote = targets.length ? "" : strandedCatalogsNote(lock, source, sourceMeta);
+  if (targets.length === 0 && !strandedNote) {
     console.log(CATALOGS.legacyJson
       ? "[translate] No target locales found — drop a <locale>.json into messagesDir."
       : `[translate] No target locales found — add one with \`autoglot add <locale>\` (files are named ${CATALOGS.pattern} in ${displayPath(CATALOGS.dir)}).`);
   }
-  const strandedNote = targets.length ? "" : strandedCatalogsNote(lock);
   if (strandedNote) console.log(`[translate] ${strandedNote}`);
 
   if (args.check) {
@@ -1062,27 +1065,49 @@ function writable(path) {
 // Since 0.6.0 the source file's extension chooses the format, and targets
 // have the same extension. When a source in another format finds no target,
 // say so if translation looks to have stopped rather than not started: JSON
-// catalogs named like the targets (what 0.5.0 translated, reading every
-// source as JSON), or lock history for locales that now have no file. A new
-// project has neither. The source locale's own JSON file is not a target.
+// translations of the source named like targets (what 0.5.0 translated,
+// reading every source as JSON), or lock history for locales that now have
+// no file. A JSON file counts only when its keys make it a translation of the
+// source, by the rule that decides which discovered files are targets; the
+// source locale's own JSON file never does. A new project has neither.
 // Returns one line, or "".
-function strandedCatalogsNote(lock) {
+function strandedCatalogsNote(lock, source, sourceMeta) {
   if (FORMAT.name === "json") return "";
   const { dir, prefix, pattern, sourceLocale } = CATALOGS;
-  const isTarget = (locale) => isLocaleName(locale) && !(sourceLocale && sameLocale(locale, sourceLocale));
+  const isTranslation = (name, locale) => {
+    if (!isLocaleName(locale) || (sourceLocale && sameLocale(locale, sourceLocale))) return false;
+    try {
+      const messages = JSON.parse(readFileSync(join(dir, name), "utf8"));
+      if (!messages || typeof messages !== "object" || Array.isArray(messages)) return false;
+      return !isForeignTarget({ format: JSON_FORMAT, locale, target: { messages, meta: null }, source: { messages: source, meta: sourceMeta }, lock });
+    } catch {
+      return false;
+    }
+  };
   const json = (existsSync(dir) ? readdirSync(dir) : [])
-    .filter((name) => name.startsWith(prefix) && name.endsWith(".json") && isTarget(name.slice(prefix.length, -".json".length)))
+    .filter((name) => name.startsWith(prefix) && name.endsWith(".json") && isTranslation(name, name.slice(prefix.length, -".json".length)))
     .sort()
     .map((name) => displayPath(join(dir, name)));
   const history = Object.keys(lock.localeHashes ?? {}).filter((locale) => !existsSync(CATALOGS.pathFor(locale))).sort();
   if (!json.length && !history.length) return "";
   const and = (items) => (items.length > 1 ? `${items.slice(0, -1).join(", ")} and ${items.at(-1)}` : items[0]);
   const found = [
-    ...(json.length ? [`${and(json)} ${json.length === 1 ? "is a JSON catalog" : "are JSON catalogs"}`] : []),
+    ...(json.length ? [`${and(json)} ${json.length === 1 ? "is a JSON translation" : "are JSON translations"} of the source`] : []),
     ...(history.length ? [`${displayPath(LOCK_FILE)} records translations for ${and(history)}, which ${history.length === 1 ? "has" : "have"} no ${pattern} file`] : []),
   ];
   const ext = extname(SOURCE_FILE);
-  return `No ${pattern} target found, but ${found.join(", and ")}. autoglot reads the catalog format from the source file's extension (${ext}) and translates only ${pattern} files. If ${displayPath(SOURCE_FILE)} holds JSON, rename it to ${basename(SOURCE_FILE, ext)}.json; otherwise convert the targets to ${ext}.`;
+  const stem = basename(SOURCE_FILE, ext);
+  const lines = [
+    `No ${pattern} target found, but ${found.join(", and ")}.`,
+    `Only ${pattern} files are targets: the source file's extension (${ext}) chooses the format.`,
+  ];
+  if (json.length) {
+    // With a JSON twin next to the source, renaming it is no way out.
+    lines.push(existsSync(join(dirname(SOURCE_FILE), `${stem}.json`))
+      ? `Convert ${json.length === 1 ? "that file" : "those files"} to ${ext} to translate ${json.length === 1 ? "it" : "them"} from ${displayPath(SOURCE_FILE)}.`
+      : `If ${displayPath(SOURCE_FILE)} holds JSON, rename it to ${stem}.json${__paths.files ? ' and change the extension in "files" to .json' : ""}; otherwise convert ${json.length === 1 ? "that file" : "those files"} to ${ext}.`);
+  }
+  return lines.join(" ");
 }
 
 // One line about files that look like catalogs by name and were left alone.
