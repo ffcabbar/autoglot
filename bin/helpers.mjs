@@ -86,10 +86,11 @@ export function chunk(arr, size) {
 // and one with an unpaired surrogate (changed by the UTF-8 round trip) were
 // lost on the next read and translated again on every run. Those keys, and
 // only those, are written as JSON strings in sections of their own
-// (quotedHashes, quotedLocaleHashes, quotedSource). Every key the plain line
-// already stored keeps its plain line, so existing lock files read and write
-// byte for byte as before, and a release that predates the quoted sections
-// skips them as unknown sections instead of misreading their lines.
+// (quotedHashes, quotedLocaleHashes). Every key the plain line already stored
+// keeps its plain line and the plain sections are read by the same rules, so
+// existing lock files read and write byte for byte as before, and a release
+// that predates the quoted sections skips them as unknown sections instead of
+// misreading their lines.
 
 const LINE_BREAK = /[\n\r\u2028\u2029]/;
 const PLAIN_LOCALE = /^[a-z0-9-]+$/i;
@@ -98,11 +99,6 @@ const QUOTED_ENTRY = /^(".*"):[ \t]+(\S+)[ \t]*$/;
 
 function isPlainLockKey(key) {
   return key !== "" && key !== "__proto__" && !LINE_BREAK.test(key) && !/^\s*#/.test(key) && key.isWellFormed();
-}
-
-// The plain source line trims its value, so ask the reader's own pattern.
-function isPlainLockSource(source) {
-  return !source.includes("\n") && source.isWellFormed() && ("source: " + source).match(/^source:\s*(.+?)\s*$/)?.[1] === source;
 }
 
 // JSON string, plus escapes for the characters editors and Git tooling may
@@ -143,8 +139,6 @@ export function parseLockYaml(raw, defaultSource = "") {
       if (m) { lock.version = Number(m[1]); continue; }
       m = line.match(/^source:\s*(.+?)\s*$/);
       if (m) { lock.source = m[1]; continue; }
-      m = line.match(/^quotedSource:[ \t]+(".*")[ \t]*$/);
-      if (m) { lock.source = unquoteLockString(m[1]) ?? lock.source; continue; }
       section = line.match(/^(hashes|localeHashes|quotedHashes|quotedLocaleHashes):\s*$/)?.[1];
     } else if (section === "hashes") {
       const m = line.match(/^\s{2}(.+):\s*(\S+)\s*$/);
@@ -156,9 +150,6 @@ export function parseLockYaml(raw, defaultSource = "") {
         locale = lock.localeHashes[header[1]] = {};
         continue;
       }
-      // A locale header that cannot be read ends the previous locale, so the
-      // entries under it are dropped instead of joining the wrong locale.
-      if (/^ {2}\S[^]*:\s*$/.test(line)) { locale = undefined; continue; }
       const entry = line.match(/^ {4}(.+):\s*(\S+)\s*$/);
       if (locale && entry) locale[entry[1]] = entry[2] === "null" ? null : entry[2];
     } else if (section === "quotedHashes") {
@@ -185,7 +176,9 @@ export function parseLockYaml(raw, defaultSource = "") {
 export function dumpLockYaml(lock) {
   const source = String(lock.source);
   let out = "version: " + lock.version + "\n";
-  out += isPlainLockSource(source) ? "source: " + source + "\n" : "quotedSource: " + quoteLockString(source) + "\n";
+  // The reader falls back to the configured path when the line is absent; a
+  // path with a line break would otherwise add lines of its own to the file.
+  if (!source.includes("\n")) out += "source: " + source + "\n";
   out += "hashes:\n";
   let quoted = "";
   for (const key of Object.keys(lock.hashes)) {

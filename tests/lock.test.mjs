@@ -30,6 +30,14 @@ const WHOLE = [
   "hashes", "hashes:", "version", "source", "localeHashes", "quotedHashes", "quotedLocaleHashes", "null", '"quoted"', "'quoted'",
   '"a": b', '"', "\ud800", "a\u2028b", "\ufeffbom", "- item", "? key", "x".repeat(5000),
 ];
+// Keys whose continuation lines look like locale headers, entries or sections.
+// (A key that spells out a quoted section of its own, header line and JSON
+// string entry, is the one thing a 0.4.3 file can hold that now reads
+// differently; no real catalog key looks like that.)
+const MULTILINE = [
+  "A\n  See details:\n    more", "x\n  de:", "x\n  de:\n    y", "x\n  pt_BR:", "x\n  fr:\n", "x\n    y", "x\n  y", "x\n  y: z\n",
+  "x\n  \"q\":", "x\nhashes:", "x\nlocaleHashes:\n  es:", "x\nother:",
+];
 const LOCALES = ["de", "es-419", "pt-BR", "zh-Hant-TW", "EN"];
 const randomKey = ({ next, pick, int }) =>
   next() < 0.15 ? pick(WHOLE) : Array.from({ length: 1 + int(3) }, () => pick(ATOMS)).join("");
@@ -87,13 +95,17 @@ test("lock: a key keeps its plain line exactly when 0.4.3 could read it back", (
     }
     assert.deepEqual(parseLockYaml(disk(dumpLockYaml(named)), "s"), named, JSON.stringify(key));
 
+    // The source line is written as before unless the path has a line break,
+    // which would add lines of its own; then both readers use the default.
     const sourced = { version: 1, source: key, hashes: { a: H } };
-    if (legacyKeepsSource(key)) {
+    if (!key.includes("\n")) {
       assert.equal(dumpLockYaml(sourced), legacyDump(sourced), JSON.stringify(key));
+      if (legacyKeepsSource(key)) assert.deepEqual(parseLockYaml(disk(dumpLockYaml(sourced)), "DEFAULT"), sourced, JSON.stringify(key));
     } else {
-      assert.deepEqual(legacyParse(disk(dumpLockYaml(sourced)), "DEFAULT"), { version: 1, source: "DEFAULT", hashes: { a: H } }, JSON.stringify(key));
+      const fallback = { version: 1, source: "DEFAULT", hashes: { a: H } };
+      assert.deepEqual(legacyParse(disk(dumpLockYaml(sourced)), "DEFAULT"), fallback, JSON.stringify(key));
+      assert.deepEqual(parseLockYaml(disk(dumpLockYaml(sourced)), "DEFAULT"), fallback, JSON.stringify(key));
     }
-    assert.deepEqual(parseLockYaml(disk(dumpLockYaml(sourced)), "DEFAULT"), sourced, JSON.stringify(key));
   }
   assert.ok(plain > 1000 && quoted > 1000, `${plain} plain, ${quoted} quoted`);
 });
@@ -113,30 +125,30 @@ test("lock: random locks round-trip through the file and read safely in 0.4.3", 
 
     const text = dumpLockYaml(lock);
     const back = parseLockYaml(disk(text), "DEFAULT");
-    assert.deepEqual(back, lock, JSON.stringify(text));
+    // The source path is informational and read as 0.4.3 read it.
+    const readSource = source.includes("\n") ? "DEFAULT" : legacyParse(disk(legacyDump({ version: 1, source, hashes: {} })), "DEFAULT").source;
+    assert.deepEqual(back, { ...lock, source: readSource }, JSON.stringify(text));
     // Writing what was read changes nothing, so an idle run leaves no diff.
-    assert.equal(dumpLockYaml(back), text);
+    if (readSource === source) assert.equal(dumpLockYaml(back), text);
 
     // 0.4.3 sees exactly the entries it could always store, on their own keys.
     const expected = {
       version: 1,
-      source: legacyKeepsSource(source) ? source : "DEFAULT",
+      source: readSource,
       hashes: own(hashes.filter(([key]) => legacyKeepsKey(key))),
     };
     const visible = locales.filter(([name]) => legacyKeepsLocale(name))
       .map(([name, entries]) => [name, own(entries.filter(([key]) => legacyKeepsKey(key)))]);
     if (visible.length) expected.localeHashes = own(visible);
     assert.deepEqual(legacyParse(disk(text), "DEFAULT"), expected, JSON.stringify(text));
-    // Where 0.4.3 wrote no broken lines itself, it reads the same hashes from
-    // the new file as from its own. (It trims a source path it cannot hold;
-    // from the new file it falls back to the configured path instead.)
+    // Where 0.4.3 wrote no broken lines itself, it reads the new file exactly
+    // as it reads its own.
     // 0.4.3 turns its own "__proto__: null" line into a prototype change.
     const clean = (s) => !s.includes("\n") && s.isWellFormed() && s !== "__proto__";
-    if (hashes.every(([key]) => clean(key)) &&
+    if (clean(source) && hashes.every(([key]) => clean(key)) &&
         locales.every(([name, entries]) => LOCALES.includes(name) && entries.every(([key]) => clean(key)))) {
       comparable++;
-      const theirs = legacyParse(disk(legacyDump({ ...lock, source: "s" })), "s");
-      assert.deepEqual({ ...legacyParse(disk(text), "DEFAULT"), source: "s" }, theirs, JSON.stringify(text));
+      assert.deepEqual(legacyParse(disk(text), "DEFAULT"), legacyParse(disk(legacyDump(lock)), "DEFAULT"), JSON.stringify(text));
     }
   }
   assert.ok(comparable > 100, String(comparable));
@@ -167,23 +179,52 @@ test("lock: locks written by 0.4.3 keep their bytes and their meaning", () => {
   assert.equal(dumpLockYaml(parseLockYaml(disk(text))), text);
   assert.equal(parseLockYaml(text.replaceAll("\n", "\r\n")).hashes['"quoted"'], hash('"quoted"'));
 
-  // A file 0.4.3 wrote with lines it could not read back still reads as it
-  // did. (Per-locale keys with a line break are left out: such a key can put
-  // a line shaped like a locale header in the file, which now ends the locale
-  // above it.)
+  // Any file 0.4.3 wrote still reads as it did, including one with lines it
+  // could not read back: keys with line breaks, whose continuation lines can
+  // look like entries, locale headers or section headers.
   for (let i = 0; i < 1500; i++) {
-    const keys = (lineBreaks) => [...new Set(Array.from({ length: g.int(5) }, () => randomKey(g)))]
-      .filter((key) => lineBreaks || !key.includes("\n"));
+    const keys = () => [...new Set(Array.from({ length: g.int(5) }, () => (g.next() < 0.25 ? g.pick(MULTILINE) : randomKey(g))))];
     const old = {
       version: 1,
       source: g.next() < 0.2 ? randomKey(g) : "messages/en.json",
-      hashes: own(keys(true).map((key) => [key, H])),
+      hashes: own(keys().map((key) => [key, H])),
       localeHashes: own([...new Set(Array.from({ length: g.int(3) }, () => g.pick(LOCALES)))]
-        .map((name) => [name, own(keys(false).map((key) => [key, g.next() < 0.5 ? null : H]))])),
+        .map((name) => [name, own(keys().map((key) => [key, g.next() < 0.5 ? null : H]))])),
     };
     const written = disk(legacyDump(old));
     assert.deepEqual(parseLockYaml(written, "DEFAULT"), legacyParse(written, "DEFAULT"), JSON.stringify(written));
   }
+});
+
+test("lock: a 0.4.3 lock with a multi-line key in a locale's overrides reads as it did", () => {
+  // Written by 0.4.3 for { "A\n  See details:\n    more": "N", plain: "P2", other: "O" }
+  // after `plain` changed and only German was translated again.
+  const written = [
+    "version: 1",
+    "source: messages/en.json",
+    "hashes:",
+    "  A",
+    "  See details:",
+    `    more: ${hash("N")}`,
+    `  plain: ${hash("P")}`,
+    `  other: ${hash("O")}`,
+    "localeHashes:",
+    "  de:",
+    "    A",
+    "  See details:",
+    `    more: ${hash("N")}`,
+    `    plain: ${hash("P2")}`,
+    "",
+  ].join("\n");
+  const lock = {
+    version: 1,
+    source: "messages/en.json",
+    hashes: { "A\n  See details:\n    more": hash("N"), plain: hash("P"), other: hash("O") },
+    localeHashes: { de: { "A\n  See details:\n    more": hash("N"), plain: hash("P2") } },
+  };
+  assert.equal(legacyDump(lock), written);
+  assert.deepEqual(legacyParse(written).localeHashes, { de: { more: hash("N"), plain: hash("P2") } });
+  assert.deepEqual(parseLockYaml(written), legacyParse(written));
 });
 
 test("lock: keys the plain line cannot hold are written as JSON strings in their own sections", () => {
@@ -231,9 +272,9 @@ test("lock: keys the plain line cannot hold are written as JSON strings in their
     localeHashes: { de: { title: null }, es: {} },
   });
 
-  const odd = { version: 1, source: " a\nhashes:\n  injected: x", hashes: { title: H } };
-  assert.equal(dumpLockYaml(odd), `version: 1\nquotedSource: " a\\nhashes:\\n  injected: x"\nhashes:\n  title: ${H}\n`);
-  assert.deepEqual(parseLockYaml(dumpLockYaml(odd), "DEFAULT"), odd);
+  const odd = { version: 1, source: "a\nhashes:\n  injected: x", hashes: { title: H } };
+  assert.equal(dumpLockYaml(odd), `version: 1\nhashes:\n  title: ${H}\n`);
+  assert.deepEqual(parseLockYaml(dumpLockYaml(odd), "DEFAULT"), { ...odd, source: "DEFAULT" });
 });
 
 test("lock: a line is never read as a different key than it was written for", () => {
@@ -258,10 +299,8 @@ test("lock: a line is never read as a different key than it was written for", ()
   ).hashes, { "#ok": H });
   assert.deepEqual(parse("quotedHashes:", `  "__proto__": ${H}`).hashes, own([["__proto__", H]]));
   assert.equal(Object.getPrototypeOf(parse("quotedHashes:", `  "__proto__": ${H}`).hashes), Object.prototype);
-  // Entries under a locale header that cannot be read are dropped rather
-  // than added to the locale above it.
-  assert.deepEqual(parse("localeHashes:", "  de:", "    a: null", "  pt_BR:", "    b: null", "  es:", "    c: null").localeHashes,
-    { de: { a: null }, es: { c: null } });
+  // In a quoted section, entries under a header that cannot be read are
+  // dropped rather than added to the locale above it.
   assert.deepEqual(parse("quotedLocaleHashes:", '  "de":', '    "a": null', "  'fr':", '    "b": null', '  "es":', '    "c": null', "    d: null").localeHashes,
     { de: { a: null }, es: { c: null } });
   // Plain and quoted entries of one locale are merged.
