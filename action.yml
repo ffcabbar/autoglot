@@ -18,10 +18,13 @@ inputs:
     description: 'API base URL. Required for provider openai-compatible; overrides the default endpoint of any other provider.'
     required: false
   source:
-    description: 'Path to your source locale file (e.g. messages/en.json).'
+    description: 'Path to your source locale file (e.g. messages/en.json). Its extension picks the format: .json, .arb, .yaml, .yml or .properties.'
     required: false
   messages-dir:
-    description: 'Directory containing your locale JSON files.'
+    description: 'Directory containing your locale files.'
+    required: false
+  files:
+    description: 'Catalog path pattern with one [locale] placeholder in the file name, for example lib/l10n/app_[locale].arb. Replaces messages-dir. Defaults to "files" in translate.config.json.'
     required: false
   lock-file:
     description: 'Path to the translation lock file.'
@@ -63,6 +66,7 @@ runs:
         ACTION_PATH: ${{ github.action_path }}
         AUTOGLOT_SOURCE: ${{ inputs.source }}
         AUTOGLOT_MESSAGES_DIR: ${{ inputs.messages-dir }}
+        AUTOGLOT_FILES: ${{ inputs.files }}
         AUTOGLOT_LOCK_FILE: ${{ inputs.lock-file }}
         AUTOGLOT_CONFIG: ${{ inputs.config }}
         AUTOGLOT_INPUT_MODEL: ${{ inputs.model }}
@@ -77,6 +81,7 @@ runs:
         ACTION_PATH: ${{ github.action_path }}
         AUTOGLOT_SOURCE: ${{ inputs.source }}
         AUTOGLOT_MESSAGES_DIR: ${{ inputs.messages-dir }}
+        AUTOGLOT_FILES: ${{ inputs.files }}
         AUTOGLOT_LOCK_FILE: ${{ inputs.lock-file }}
         AUTOGLOT_CONFIG: ${{ inputs.config }}
         SUMMARY_PATH: ${{ runner.temp }}/translate-summary.md

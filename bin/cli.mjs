@@ -64,6 +64,10 @@ Translation flags (when no subcommand given)
                               host other than this machine.
   --source=<path>             Override config.source (default: messages/en.json).
   --messages-dir=<path>       Override config.messagesDir (default: messages).
+  --files=<pattern>           Catalog path pattern with one [locale] in the file
+                              name, e.g. lib/l10n/app_[locale].arb. Replaces
+                              --messages-dir. Formats: .json .arb .yaml .yml
+                              .properties (chosen from the source file).
   --lock-file=<path>          Override config.lockFile (default: translate.lock).
   --config=<path>             Custom config file path (default: translate.config.json).
   --import-languine[=<path>]  Seed our lock file from a languine.lock and exit.

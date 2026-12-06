@@ -7,6 +7,9 @@ import { readFileSync, existsSync, readdirSync, statSync } from "node:fs";
 import { join, relative, basename } from "node:path";
 import { ok, warn, err, info, step } from "./prompts.mjs";
 import { resolvePaths, parseSharedFlags, findRepoRoot } from "./config.mjs";
+import { catalogLayout, isForeignTarget, noTargetsMessage } from "./catalogs.mjs";
+import { readCatalog } from "./formats/index.mjs";
+import { parseLockYaml } from "./helpers.mjs";
 import { GENERIC_KEY_ENV, keyNames, resolveApiKey, resolveProvider } from "./providers/index.mjs";
 
 export async function run(argv = []) {
@@ -54,30 +57,71 @@ export async function run(argv = []) {
   const keyVars = provider ? keyNames(provider.def, provider.baseUrl) : ["ANTHROPIC_API_KEY"];
   const keyRequired = provider ? provider.def.keyRequired : true;
 
-  // 2. Source file
+  // 2. Catalog format and file naming
+  let layout = null;
+  try {
+    layout = catalogLayout(paths);
+    if (!layout.legacyJson) {
+      ok(`Catalog format ${layout.format.label}, files named ${layout.pattern} in ${relative(cwd, layout.dir) || layout.dir}/.`);
+    }
+  } catch (errObj) {
+    e(errObj.message);
+  }
+
+  // 2b. Source file
+  let sourceMessages = null;
+  let sourceCatalog = null;
   const sourceDisplay = relative(cwd, paths.source) || paths.source;
-  if (existsSync(paths.source)) {
+  if (!layout) {
+    // Reported above: the file type is not one autoglot reads.
+  } else if (existsSync(paths.source)) {
     try {
-      const sourceObj = JSON.parse(readFileSync(paths.source, "utf8"));
+      sourceCatalog = readCatalog(layout.format, paths.source, { file: sourceDisplay, locale: layout.sourceLocale });
+      const sourceObj = sourceCatalog.messages;
+      sourceMessages = sourceObj;
       const keys = countLeafKeys(sourceObj);
       if (keys === 0) w(`${sourceDisplay} has no keys yet. Add your strings before running autoglot.`);
       else ok(`${sourceDisplay} parses with ${keys} key${keys === 1 ? "" : "s"}.`);
     } catch (errObj) {
-      e(`${sourceDisplay} failed to parse: ${errObj.message}`);
+      e(layout.legacyJson ? `${sourceDisplay} failed to parse: ${errObj.message}` : `Source catalog failed to parse: ${errObj.message}`);
     }
   } else {
     e(`Source file ${sourceDisplay} not found.`);
   }
 
   // 3. Target locales
-  if (existsSync(paths.messagesDir) && statSync(paths.messagesDir).isDirectory()) {
+  if (layout && existsSync(paths.messagesDir) && statSync(paths.messagesDir).isDirectory()) {
     const sourceBase = basename(paths.source);
-    const targets = readdirSync(paths.messagesDir)
-      .filter((f) => f.endsWith(".json") && f !== sourceBase);
-    if (targets.length === 0) {
+    let named = [];
+    try {
+      named = layout.names();
+    } catch (errObj) {
+      e(errObj.message);
+    }
+    named = named
+      .filter((locale) => basename(layout.pathFor(locale)) !== sourceBase);
+    // The same rule as the translation run: a file found by name whose
+    // content is not this catalog is not a target.
+    const skipped = layout.legacyJson || layout.allowlist || !sourceMessages ? [] : named.filter((locale) => {
+      try {
+        const lock = existsSync(paths.lockFile) ? parseLockYaml(readFileSync(paths.lockFile, "utf8")) : { hashes: {} };
+        const target = readCatalog(layout.format, layout.pathFor(locale), { locale });
+        return isForeignTarget({ format: layout.format, locale, target, source: sourceCatalog, lock });
+      } catch {
+        return false;
+      }
+    });
+    const targets = named.filter((locale) => !skipped.includes(locale));
+    for (const locale of skipped) {
+      const file = relative(cwd, layout.pathFor(locale)) || layout.pathFor(locale);
+      info(`${file} is not treated as a target: fewer than half of its keys are keys of the source catalog. autoglot will not write it. If it is a translation, list your target locales as "locales": [..., "${locale}"] in translate.config.json.`);
+    }
+    if (targets.length === 0 && layout.allowlist) {
+      e(noTargetsMessage(paths.configPath));
+    } else if (targets.length === 0) {
       w(`No target locale files in ${relative(cwd, paths.messagesDir) || paths.messagesDir}/. Add some with \`autoglot add <locale>\`.`);
     } else {
-      ok(`${targets.length} target locale${targets.length === 1 ? "" : "s"}: ${targets.map((f) => f.replace(".json", "")).join(", ")}`);
+      ok(`${targets.length} target locale${targets.length === 1 ? "" : "s"}: ${targets.join(", ")}`);
     }
   }
 

@@ -10,7 +10,7 @@
 // catches ~80% of real strings with very few false positives.
 
 import { readFileSync, writeFileSync, statSync, existsSync, mkdirSync } from "node:fs";
-import { join, relative, resolve, dirname } from "node:path";
+import { join, relative, resolve, dirname, extname } from "node:path";
 import { step, info, ok, warn, err, c } from "./prompts.mjs";
 import { resolvePaths } from "./config.mjs";
 import {
@@ -66,6 +66,10 @@ export async function run(args = []) {
     paths = resolvePaths(opts, cwd);
     if (opts.config !== undefined && !paths.config) {
       throw new Error(`Configuration file ${opts.config || "(empty path)"} not found.`);
+    }
+    // --write merges candidates as JSON. Never do that to another format.
+    if (opts.write && [".arb", ".yaml", ".yml", ".properties"].includes(extname(paths.source).toLowerCase())) {
+      throw new Error(`extract --write merges into JSON catalogs only; ${relative(cwd, paths.source) || paths.source} is not JSON. Run extract without --write and add the strings by hand.`);
     }
   } catch (error) {
     err(error.message);

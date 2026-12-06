@@ -1,0 +1,16 @@
+en:
+  # Home page
+  home:
+    title: Welcome back
+    greeting: "Hello %{name}"
+    footer: |
+      Questions?
+      Write to us.
+  date:
+    abbr_day_names: [Sun, Mon, Tue, Wed, Thu, Fri, Sat]
+    order:
+      - :year
+      - :month
+      - :day
+  number:
+    precision: 2

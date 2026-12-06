@@ -5,6 +5,32 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- File formats: Flutter ARB (`.arb`), YAML (`.yaml`, `.yml`) and Java `.properties` catalogs next to JSON. The format is chosen from the extension of the source file. ARB metadata (`@@locale`, `@key`) is never sent to the model and each target gets its own `@@locale`. YAML is read with a built-in parser for a documented subset that stops with the file and line on anything else; a Rails locale root (`en:`) is rewritten to the target locale and left out of the lock keys; values that are not text are copied unchanged. `.properties` keys stay flat and files are UTF-8. See "File formats" in the README for what each format keeps and its limits.
+- `"files"` in the config, `--files=<pattern>` and the Action input `files`: a catalog path pattern with one `[locale]` placeholder in the file name, such as `lib/l10n/app_[locale].arb` or `messages_[locale].properties`. It replaces `messagesDir`. A pattern with `[locale]` in a directory name, or one that contradicts `messagesDir` or `source`, is an error. Translation, `--check`, `--dry-run`, `--locales`, `add`, `doctor`, `init` and the Action's staging step all use it.
+- `"locales": ["de", "fr"]` in the config: the exact list of target locales, for every format. Without it, JSON projects find targets as before, and the new formats take a file as a target only when its name is a known language code (with a known script and region if present) and its content is not something else: a file that has content, no lock history, and fewer than half of its keys in the source is skipped with a warning and listed in the run summary. In these layouts `pt-BR` and `pt_BR` name the same catalog.
+- Placeholder checks per format: ICU arguments in ARB (an apostrophe before a placeholder is accepted, as Flutter reads it), `%{name}` and `%<name>d` in YAML (with the conversion letter), numbered `{0}` arguments with their format type in `.properties`. The system prompt names the format's placeholder syntax; the prompt for JSON catalogs is unchanged.
+- Outside the JSON default layout, two files for one locale (`app_pt_BR.arb` and `app_pt-BR.arb`) stop the run with an error that names both. A `"locales"` list that is empty or holds only the source locale is an error too, in the run and in `autoglot doctor`.
+- YAML: a raw U+2028, U+2029 or U+0085 character in a file is refused with its line, because YAML readers disagree on whether it ends a line.
+- YAML: plural categories that only a target has (`few`, `many`) are kept under a plural mapping.
+- For the new formats, a target file that cannot be read is reported with its file and line, left untouched and kept pending while the other locales are translated; the run exits with status `1`. Every non-JSON file is read back and compared with its translations before it is written.
+- `autoglot add` creates empty targets in the project's format and file naming, and for formats other than JSON accepts locales such as `pt_BR` and `zh-Hans`. `autoglot doctor` prints the detected format and pattern. `autoglot init` on a non-JSON project adds empty targets and a workflow that triggers on the project's catalog files.
+- Examples: `examples/flutter-arb` and `examples/rails-yaml`.
+
+### Changed
+
+- A source file named `*.arb`, `*.yaml`, `*.yml` or `*.properties` is now read in that format, and its targets have the same extension. Before, every source file was read as JSON whatever its name, and targets were always `*.json`. A source with any other extension, or none, is still JSON.
+- `"locales"` and `"files"` in `translate.config.json` now have a meaning. Earlier versions ignored both keys. A `"locales"` that is not a list of locale codes, a `"files"` that is not a string, and `--files` without a value stop the run with an error.
+- When a target file holds a string where the source holds a nested object, the run no longer stops with a `TypeError`; the nested keys are translated.
+- `autoglot add <source locale>` now says that the locale is the source and skips it. Before, it said the file already exists.
+
+### Fixed
+
+- A catalog key named like a built-in object member (`constructor`, `toString`, `valueOf`, `__proto__`) is now an ordinary key. Before, such a key could be dropped from a target file when another key changed, and a top-level `constructor` key stopped the run.
+
 ## [0.5.0] - 2026-12-06
 
 ### Added

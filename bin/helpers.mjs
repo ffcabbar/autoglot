@@ -15,11 +15,18 @@ export function parseArgs(argv) {
   return out;
 }
 
+// Catalog keys are data. A key named `constructor`, `toString` or `__proto__`
+// must behave like any other key, so lookups only see own properties and
+// `__proto__` is stored as an own property instead of changing a prototype.
+export function hasOwnKey(obj, key) {
+  return obj !== null && typeof obj === "object" && Object.hasOwn(obj, key);
+}
+
 export function flatten(obj, prefix = "", out = {}) {
   for (const [k, v] of Object.entries(obj)) {
     const key = prefix ? `${prefix}.${k}` : k;
     if (v && typeof v === "object" && !Array.isArray(v)) flatten(v, key, out);
-    else out[key] = v;
+    else setOwn(out, key, v);
   }
   return out;
 }
@@ -28,9 +35,9 @@ export function mergeOrdered(source, existing, translations) {
   const out = {};
   for (const k of Object.keys(source)) {
     if (source[k] && typeof source[k] === "object" && !Array.isArray(source[k])) {
-      out[k] = mergeOrdered(source[k], existing[k] || {}, translationsPrefix(translations, k));
+      setOwn(out, k, mergeOrdered(source[k], (hasOwnKey(existing, k) && existing[k]) || {}, translationsPrefix(translations, k)));
     } else {
-      out[k] = pickTranslation(translations, existing, k);
+      setOwn(out, k, pickTranslation(translations, existing, k));
     }
   }
   return out;
@@ -41,14 +48,14 @@ function translationsPrefix(translations, prefix) {
   const p = `${prefix}.`;
   for (const k of Object.keys(translations)) {
     if (k === prefix) out[""] = translations[k];
-    else if (k.startsWith(p)) out[k.slice(p.length)] = translations[k];
+    else if (k.startsWith(p)) setOwn(out, k.slice(p.length), translations[k]);
   }
   return out;
 }
 
 function pickTranslation(translations, existing, key) {
-  if (key in translations) return translations[key];
-  if (existing && key in existing) return existing[key];
+  if (hasOwnKey(translations, key)) return translations[key];
+  if (hasOwnKey(existing, key)) return existing[key];
   return "";
 }
 
@@ -120,7 +127,7 @@ function unquoteLockString(text) {
 }
 
 // Plain assignment would drop "__proto__" or replace the prototype.
-function setOwn(obj, key, value) {
+export function setOwn(obj, key, value) {
   Object.defineProperty(obj, key, { value, writable: true, enumerable: true, configurable: true });
   return value;
 }
@@ -345,7 +352,8 @@ export function mapLanguineHashes(source, entries) {
 export function allowedTopLevelNamespaces(source, locale, cfg) {
   const out = new Set();
   for (const ns of Object.keys(source)) {
-    const restriction = cfg.namespaces?.[ns] ?? cfg.namespaces?.[ns.split(".")[0]];
+    const own = (name) => (hasOwnKey(cfg.namespaces, name) ? cfg.namespaces[name] : undefined);
+    const restriction = own(ns) ?? own(ns.split(".")[0]);
     if (!restriction || restriction.includes(locale)) out.add(ns);
   }
   return out;
@@ -353,7 +361,7 @@ export function allowedTopLevelNamespaces(source, locale, cfg) {
 
 export function pickAllowedSource(source, allowedNs) {
   const out = {};
-  for (const k of Object.keys(source)) if (allowedNs.has(k)) out[k] = source[k];
+  for (const k of Object.keys(source)) if (allowedNs.has(k)) setOwn(out, k, source[k]);
   return out;
 }
 

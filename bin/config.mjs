@@ -10,7 +10,8 @@
 // `autoglot doctor` works from any subdirectory of a monorepo.
 
 import { readFileSync, existsSync, statSync } from "node:fs";
-import { resolve, isAbsolute, dirname, join } from "node:path";
+import { resolve, isAbsolute, dirname, extname, join } from "node:path";
+import { LOCALE_PLACEHOLDER, parseLocaleList, parsePattern } from "./catalogs.mjs";
 
 /**
  * Walk up from `cwd` looking for `translate.config.json`. Returns the
@@ -77,6 +78,7 @@ export function loadConfig(configPath) {
   if (parsed.source) out.source = resolveAgainst(baseDir, parsed.source);
   if (parsed.messagesDir) out.messagesDir = resolveAgainst(baseDir, parsed.messagesDir);
   if (parsed.lockFile) out.lockFile = resolveAgainst(baseDir, parsed.lockFile);
+  if (typeof parsed.files === "string" && parsed.files) out.files = resolveAgainst(baseDir, parsed.files);
   out.__configDir = baseDir;
   out.__configPath = configPath;
   return out;
@@ -92,8 +94,14 @@ export function loadConfig(configPath) {
  * @param {string} cwd current working directory (defaults: process.cwd())
  * @returns {{
  *   cwd: string, configPath: string|null, config: object|null,
- *   source: string, messagesDir: string, lockFile: string
+ *   source: string, messagesDir: string, lockFile: string, files: string|null
  * }}
+ *
+ * `files` is the optional catalog path pattern ("lib/l10n/app_[locale].arb").
+ * It replaces `messagesDir` (the directory is the pattern's) and, when no
+ * `source` is given, names the source file too, with `en` as the locale. A
+ * `messagesDir` or `source` that contradicts the pattern is an error, never a
+ * silent choice between the two.
  */
 export function resolvePaths(args, cwd = process.cwd()) {
   let configPath = null;
@@ -111,11 +119,39 @@ export function resolvePaths(args, cwd = process.cwd()) {
       ? config.source
       : resolve(cwd, "messages/en.json");
 
-  const messagesDir = args["messages-dir"]
+  // The optional exact list of target locales.
+  const locales = parseLocaleList(config?.locales);
+
+  const explicitMessagesDir = args["messages-dir"]
     ? resolveAgainst(cwd, args["messages-dir"])
-    : config?.messagesDir
-      ? config.messagesDir
-      : resolve(cwd, "messages");
+    : config?.messagesDir || null;
+
+  if (args.files === true || (config && "files" in config && typeof config.files !== "string")) {
+    throw new Error(`"files" must be a path with one ${LOCALE_PLACEHOLDER} placeholder, for example "lib/l10n/app_${LOCALE_PLACEHOLDER}.arb".`);
+  }
+  const files = args.files ? resolveAgainst(cwd, args.files) : config?.files || null;
+  if (files) {
+    const pattern = parsePattern(files);
+    if (explicitMessagesDir && resolve(explicitMessagesDir) !== resolve(pattern.dir)) {
+      throw new Error(`"files" (${files}) and "messagesDir" (${explicitMessagesDir}) name different directories. Remove "messagesDir": with "files", the directory is the pattern's.`);
+    }
+    const explicitSource = args.source ? source : config?.source || null;
+    if (explicitSource && extname(explicitSource).toLowerCase() !== extname(files).toLowerCase()) {
+      throw new Error(`"source" (${explicitSource}) and "files" (${files}) have different file extensions. Source and target catalogs must be the same format.`);
+    }
+    const lockFile = args["lock-file"]
+      ? resolveAgainst(cwd, args["lock-file"])
+      : config?.lockFile
+        ? config.lockFile
+        : resolve(cwd, "translate.lock");
+    return {
+      cwd, configPath, config,
+      source: explicitSource || files.replace(LOCALE_PLACEHOLDER, "en"),
+      messagesDir: pattern.dir, lockFile, files, locales,
+    };
+  }
+
+  const messagesDir = explicitMessagesDir || resolve(cwd, "messages");
 
   const lockFile = args["lock-file"]
     ? resolveAgainst(cwd, args["lock-file"])
@@ -123,7 +159,7 @@ export function resolvePaths(args, cwd = process.cwd()) {
       ? config.lockFile
       : resolve(cwd, "translate.lock");
 
-  return { cwd, configPath, config, source, messagesDir, lockFile };
+  return { cwd, configPath, config, source, messagesDir, lockFile, files: null, locales };
 }
 
 /**

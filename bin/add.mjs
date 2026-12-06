@@ -1,12 +1,15 @@
 // `autoglot add <locale> [<locale>...]` — add new target locales.
 //
-// Creates an empty messages/<locale>.json. The next push to en.json will
-// populate it. Idempotent: if the file already exists, we leave it alone.
+// Creates an empty target catalog in the project's format and naming
+// (messages/<locale>.json by default). The next run populates it.
+// Idempotent: if the file already exists, we leave it alone.
 
 import { writeFileSync, existsSync } from "node:fs";
 import { join, relative, basename } from "node:path";
 import { info, ok, warn, err, step } from "./prompts.mjs";
 import { resolvePaths, parseSharedFlags } from "./config.mjs";
+import { catalogLayout, isLocaleName } from "./catalogs.mjs";
+import { readCatalog } from "./formats/index.mjs";
 
 export async function run(argv = []) {
   const { args, positional } = parseSharedFlags(argv);
@@ -20,8 +23,10 @@ export async function run(argv = []) {
   step("autoglot add");
 
   let paths;
+  let layout;
   try {
     paths = resolvePaths(args, cwd);
+    layout = catalogLayout(paths);
   } catch (e) {
     err(e.message);
     process.exit(1);
@@ -35,22 +40,53 @@ export async function run(argv = []) {
     process.exit(1);
   }
 
+  // An empty target mirrors the source where the format needs it: the locale
+  // root of a Rails YAML file, "@@locale" in ARB. JSON starts as "{}".
+  let sourceMeta = null;
+  if (!layout.legacyJson) {
+    try {
+      sourceMeta = readCatalog(layout.format, paths.source, {
+        file: relative(cwd, paths.source) || paths.source, locale: layout.sourceLocale,
+      }).meta;
+    } catch (e) {
+      err(e.message);
+      process.exit(1);
+    }
+  }
+
   let added = 0;
   let already = 0;
-  for (const code of positional) {
-    if (!/^[a-z]{2,3}(-[A-Z]{2})?$/.test(code)) {
+  for (const given of positional) {
+    // Other formats also take pt_BR, pt-BR and zh-Hans, and the file gets the
+    // spelling the format's tools expect (app_pt_BR.arb, pt-BR.yml).
+    let code = given;
+    try {
+      // An existing app_pt_BR.arb is the catalog for both pt-BR and pt_BR.
+      if (/^[^\\/]+$/.test(given)) code = layout.resolveName(given);
+    } catch (e) {
+      err(e.message);
+      process.exit(1);
+    }
+    if (!(layout.legacyJson ? /^[a-z]{2,3}(-[A-Z]{2})?$/.test(code) : isLocaleName(code) || layout.allowlist?.(code))) {
       warn(`"${code}" doesn't look like an ISO locale code. Skipping.`);
       continue;
     }
-    const localePath = join(paths.messagesDir, `${code}.json`);
+    const localePath = layout.pathFor(code);
+    if (localePath.toLowerCase() === paths.source.toLowerCase()) {
+      warn(`"${code}" is the source locale. Skipping.`);
+      continue;
+    }
     const displayPath = relative(cwd, localePath) || localePath;
     if (existsSync(localePath)) {
       info(`${displayPath} already exists — leaving it alone.`);
       already++;
       continue;
     }
-    writeFileSync(localePath, "{}\n");
+    writeFileSync(localePath, layout.format.serialize({}, { meta: null, sourceMeta, locale: code }));
     ok(displayPath);
+    if (layout.allowlist && !layout.allowlist(code)) {
+      warn(`"${code}" is not in "locales" in translate.config.json. Add it there, or autoglot will not translate this file.`);
+    }
     added++;
   }
 

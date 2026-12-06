@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// AI translation runner for i18n locale JSON files.
+// AI translation runner for i18n catalog files (JSON, ARB, YAML, .properties).
 // Zero runtime deps. Talks to Anthropic by default, or to OpenAI, Gemini and
 // OpenAI-compatible endpoints (see ./providers/), and keeps a tiny YAML lock file.
 //
@@ -30,10 +30,11 @@
 //   --config=<path>             Custom config file path.
 //   --source=<path>             Override config.source.
 //   --messages-dir=<path>       Override config.messagesDir.
+//   --files=<pattern>           Catalog path pattern, e.g. lib/l10n/app_[locale].arb.
 //   --lock-file=<path>          Override config.lockFile.
 //   --import-languine[=<path>]  Import a languine.lock to seed our lock file.
 
-import { readFileSync, writeFileSync, existsSync, readdirSync, mkdirSync, statSync, lstatSync } from "node:fs";
+import { readFileSync, writeFileSync, existsSync, mkdirSync, statSync, lstatSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { tmpdir } from "node:os";
 import {
@@ -51,8 +52,12 @@ import {
   allowedTopLevelNamespaces,
   pickAllowedSource,
   pLimit,
+  hasOwnKey,
+  setOwn,
 } from "./helpers.mjs";
 import { resolvePaths } from "./config.mjs";
+import { catalogLayout, isForeignTarget, isLocaleName, noTargetsMessage } from "./catalogs.mjs";
+import { CatalogError, SUPPORTED_EXTENSIONS, readCatalog } from "./formats/index.mjs";
 import { GENERIC_KEY_ENV, ProviderError, providerHelpLines, requireApiKey, resolveProvider } from "./providers/index.mjs";
 import { parseRetryAfter } from "./providers/shared.mjs";
 
@@ -80,6 +85,10 @@ Flags
                               host other than this machine.
   --source=<path>             Override config.source (default: messages/en.json).
   --messages-dir=<path>       Override config.messagesDir (default: messages).
+  --files=<pattern>           Catalog path pattern with one [locale] in the file
+                              name, e.g. lib/l10n/app_[locale].arb. Replaces
+                              --messages-dir. Formats: .json .arb .yaml .yml
+                              .properties (chosen from the source file).
   --lock-file=<path>          Override config.lockFile (default: translate.lock).
   --config=<path>             Custom config file path (default: translate.config.json).
   --import-languine[=<path>]  Seed our lock file from a languine.lock and exit.
@@ -145,6 +154,14 @@ try {
   console.error(`[translate] ${err.message}`);
   process.exit(1);
 }
+let CATALOGS;
+try {
+  CATALOGS = catalogLayout(__paths);
+} catch (err) {
+  console.error(`[translate] ${err.message}`);
+  process.exit(1);
+}
+const FORMAT = CATALOGS.format;
 const CONFIG_PATH = __paths.configPath || resolvePath(args.config || "translate.config.json");
 const config = __paths.config || { namespaces: {} };
 const SOURCE_FILE = __paths.source;
@@ -207,18 +224,44 @@ async function run() {
     process.exit(1);
   }
 
-  const source = readJSON(SOURCE_FILE);
+  let source, sourceMeta;
+  try {
+    ({ messages: source, meta: sourceMeta } = readCatalogFile(SOURCE_FILE, CATALOGS.sourceLocale));
+  } catch (error) {
+    // Nothing is translated or written from a source that cannot be read.
+    if (error instanceof CatalogError) throw new Fatal(error.message);
+    if (CATALOGS.unknownExtension && error instanceof SyntaxError) {
+      console.error(`[translate] ${SOURCE_FILE} was read as JSON because its file extension names no supported format (${SUPPORTED_EXTENSIONS.join(", ")}).`);
+    }
+    throw error;
+  }
   const sourceFlat = flatten(source);
   const lock = loadLock();
   const sourceFile = statSync(SOURCE_FILE, { bigint: true });
-  const catalogPath = (locale) => join(MESSAGES_DIR, `${locale}.json`);
+  const catalogPath = CATALOGS.pathFor;
   const isSourceAlias = (path) => {
     const candidate = statSync(path, { bigint: true, throwIfNoEntry: false });
     return candidate?.dev === sourceFile.dev && candidate.ino === sourceFile.ino;
   };
-  const catalogs = discoverCatalogLocales();
+  let catalogs;
+  try {
+    catalogs = CATALOGS.list();
+  } catch (error) {
+    // Two files for one locale: a complete one-line explanation.
+    if (error.code || CATALOGS.legacyJson) throw error;
+    throw new Fatal(error.message);
+  }
+  if (CATALOGS.allowlist) {
+    const targetsListed = catalogs.filter((locale) => basename(catalogPath(locale)) !== basename(SOURCE_FILE));
+    if (targetsListed.length < catalogs.length) {
+      console.warn(`[translate] "locales" in ${CONFIG_PATH} lists the source locale; it is ignored.`);
+    }
+    if (!targetsListed.length) {
+      throw new Fatal(noTargetsMessage(CONFIG_PATH));
+    }
+  }
   const discovered = catalogs.filter((locale) => {
-    if (`${locale}.json` === basename(SOURCE_FILE)) return false;
+    if (basename(catalogPath(locale)) === basename(SOURCE_FILE)) return false;
     try {
       return !isSourceAlias(catalogPath(locale));
     } catch (error) {
@@ -237,16 +280,36 @@ async function run() {
     process.exit(1);
   }
   const selected = new Set();
-  for (const locale of requested) {
+  for (const asked of requested) {
+    // pt-BR and pt_BR name the same catalog: the one whose file exists, or
+    // for a new file the spelling this format's tools use.
+    let locale = asked;
+    if (args.locales !== undefined && !CATALOGS.legacyJson && /^[^\\/]+$/.test(asked)) {
+      try {
+        locale = CATALOGS.resolveName(asked);
+      } catch (error) {
+        if (error.code) throw error;
+        throw new Fatal(error.message);
+      }
+    }
     let validLocale = true;
     try {
-      Intl.getCanonicalLocales(locale);
+      // Flutter and Java write pt_BR; JSON catalogs keep the strict check.
+      Intl.getCanonicalLocales(CATALOGS.legacyJson ? locale : locale.replaceAll("_", "-"));
     } catch {
       validLocale = false;
     }
+    // With a "locales" list in the config, only what it lists can be selected.
+    if (CATALOGS.allowlist && !CATALOGS.allowlist(locale)) {
+      console.error(`[translate] Target locale '${asked}' is not in "locales" in ${CONFIG_PATH}. Add it there to translate it.`);
+      process.exit(1);
+    }
+    // Otherwise, outside the JSON default layout, a catalog name must be a
+    // locale, so --locales=models can never select models.yml for rewriting.
+    if (!CATALOGS.legacyJson && !CATALOGS.allowlist && !isLocaleName(locale)) validLocale = false;
     const path = catalogPath(locale);
     if (!validLocale || path.toLowerCase() === SOURCE_FILE.toLowerCase() || isSourceAlias(path)) {
-      console.error(`[translate] Invalid target locale '${locale}'. Use a locale code different from the source locale file.`);
+      console.error(`[translate] Invalid target locale '${asked}'. Use a locale code different from the source locale file.`);
       process.exit(1);
     }
     selected.add(resolveCatalogLocale(locale, true));
@@ -290,23 +353,60 @@ async function run() {
     else if (lock.hashes[key] !== h) changedDelta.push(key);
   }
   const removed = Object.keys(lock.hashes).filter((key) => !sourceHashes.has(key));
+  // A target that cannot be read is never rewritten: its translations would be
+  // lost. It is reported, left untouched and kept pending in the lock file,
+  // while the other locales go ahead.
+  const unreadable = [];
+  const foreign = new Set();
+  const skippedFiles = [];
   const plans = targets.map((locale) => {
     const targetPath = catalogPath(locale);
-    const existing = existsSync(targetPath) ? readJSON(targetPath) : {};
+    let existing = {};
+    let existingMeta = null;
+    if (existsSync(targetPath)) {
+      try {
+        ({ messages: existing, meta: existingMeta } = readCatalogFile(targetPath, locale));
+        // A discovered file whose content is not this catalog is not a target.
+        if (!CATALOGS.legacyJson && !CATALOGS.allowlist && isForeignTarget({ format: FORMAT, locale, target: { messages: existing, meta: existingMeta }, source: { messages: source, meta: sourceMeta }, lock })) {
+          if (args.locales !== undefined) {
+            console.error(`[translate] Fewer than half of the keys in ${displayPath(targetPath)} are keys of the source catalog, so it is not treated as a translation of it. If it is one, add "locales": [..., "${locale}"] to ${CONFIG_PATH}.`);
+            process.exit(1);
+          }
+          console.warn(`[translate] Skipping ${displayPath(targetPath)}: fewer than half of its keys are keys of the source catalog, so it is not treated as a translation of it. If it is one, list your target locales as "locales": [..., "${locale}"] in ${CONFIG_PATH}.`);
+          foreign.add(locale);
+          skippedFiles.push(displayPath(targetPath));
+          return null;
+        }
+        FORMAT.checkTarget?.({ meta: existingMeta, sourceMeta, locale }, { file: displayPath(targetPath) });
+      } catch (error) {
+        if (!(error instanceof CatalogError)) throw error;
+        console.error(`[translate] ${error.message}`);
+        unreadable.push(locale);
+        return null;
+      }
+    }
     const existingFlat = flatten(existing);
     const filteredSource = sourceForLocale(locale);
     const allowedFlat = flatten(filteredSource);
+    // Keys only this target has and keeps (a language's extra plural forms).
+    const kept = FORMAT.targetOnly?.(filteredSource, existing) ?? [];
+    const keptKeys = new Set(kept.map((path) => path.join(".")));
     const allowedKeys = Object.keys(allowedFlat);
     const keysToTranslate = allowedKeys.filter((key) =>
       !Object.hasOwn(existingFlat, key) || recordedHash(lock, locale, key) !== sourceHashes.get(key)
     );
-    const hasOrphans = Object.keys(existingFlat).some((key) => !Object.hasOwn(allowedFlat, key));
-    return { locale, targetPath, existing, filteredSource, allowedKeys, keysToTranslate, hasOrphans };
-  });
+    const hasOrphans = Object.keys(existingFlat).some((key) => !Object.hasOwn(allowedFlat, key) && !keptKeys.has(key));
+    return { locale, targetPath, existing, existingMeta, filteredSource, allowedKeys, keysToTranslate, hasOrphans, kept };
+  }).filter(Boolean);
+  const unreadableNote = unreadable.length
+    ? `${unreadable.length} target ${unreadable.length === 1 ? "catalog" : "catalogs"} could not be read and ${unreadable.length === 1 ? "was" : "were"} left untouched: ${unreadable.join(", ")}. Fix the ${unreadable.length === 1 ? "file" : "files"} named above and run again.`
+    : "";
 
   console.log(`[translate] source: ${newDelta.length} new keys, ${changedDelta.length} modified (${newDelta.length + changedDelta.length} total delta)`);
   if (targets.length === 0) {
-    console.log("[translate] No target locales found — drop a <locale>.json into messagesDir.");
+    console.log(CATALOGS.legacyJson
+      ? "[translate] No target locales found — drop a <locale>.json into messagesDir."
+      : `[translate] No target locales found — add one with \`autoglot add <locale>\` (files are named ${CATALOGS.pattern} in ${displayPath(CATALOGS.dir)}).`);
   }
 
   if (args.check) {
@@ -318,7 +418,15 @@ async function run() {
     if (pending.length > 0) {
       console.log("[translate] Locales needing updates:", pending.map(({ locale }) => locale).join(", "));
     }
-    if (pending.length || (checkSharedLock && (delta.length || removed.length))) process.exit(1);
+    if (unreadable.length) console.log(`[translate] ${unreadableNote}`);
+    if (skippedFiles.length) console.log(`[translate] ${skippedNote(skippedFiles)}`);
+    // Skipped files are not catalogs, so they are never pending. When they
+    // were the only files found there is no target to bring up to date.
+    if (skippedFiles.length && !plans.length && !unreadable.length) {
+      console.log("[translate] No target catalogs to check.");
+      return;
+    }
+    if (unreadable.length || pending.length || (checkSharedLock && (delta.length || removed.length))) process.exit(1);
     console.log("[translate] All selected locales up to date.");
     return;
   }
@@ -352,7 +460,15 @@ async function run() {
   let totalIn = 0, totalOut = 0, totalCost = 0, skipped = 0;
   const limit = pLimit(LOCALE_CONCURRENCY);
 
-  async function processLocale({ locale, targetPath, existing, filteredSource, keysToTranslate, hasOrphans }) {
+  async function processLocale({ locale, targetPath, existing, existingMeta, filteredSource, keysToTranslate, hasOrphans, kept }) {
+    const save = (merged) => {
+      for (const path of kept) {
+        const leaf = path[path.length - 1];
+        const from = path.slice(0, -1).reduce((node, key) => node[key], existing);
+        setOwn(path.slice(0, -1).reduce((node, key) => node[key], merged), leaf, from[leaf]);
+      }
+      writeFileSync(targetPath, serializeCatalog(merged, { meta: existingMeta, sourceMeta, locale }));
+    };
     if (keysToTranslate.length === 0) {
       if (!hasOrphans) {
         verbose(`[translate] ${locale.padEnd(6)} → up to date (skipped)`);
@@ -364,8 +480,7 @@ async function run() {
         perLocale.push({ locale, keys: 0, inTok: 0, outTok: 0, cost: 0 });
         return;
       }
-      const merged = mergeOrdered(filteredSource, existing, {});
-      writeFileSync(targetPath, JSON.stringify(merged, null, 2) + "\n");
+      save(mergeOrdered(filteredSource, existing, {}));
       verbose(`[translate] ${locale.padEnd(6)} → removed orphan keys`);
       perLocale.push({ locale, keys: 0, inTok: 0, outTok: 0, cost: 0 });
       return;
@@ -386,13 +501,12 @@ async function run() {
         verbose(`[translate] ${locale.padEnd(6)} → chunk ${idx + 1}/${chunks.length} (${keys.length} keys)`);
       }
       const { translations: t, usage } = await translate(locale, payload);
-      Object.assign(translations, t);
+      for (const [key, value] of Object.entries(t)) setOwn(translations, key, value);
       usageIn += usage.input_tokens;
       usageOut += usage.output_tokens;
     }
 
-    const merged = mergeOrdered(filteredSource, existing, translations);
-    writeFileSync(targetPath, JSON.stringify(merged, null, 2) + "\n");
+    save(mergeOrdered(filteredSource, existing, translations));
 
     const cost = PRICE ? (usageIn / 1e6) * PRICE.input + (usageOut / 1e6) * PRICE.output : 0;
     totalIn += usageIn;
@@ -420,7 +534,7 @@ async function run() {
   if (!dryRun) {
     const completed = new Map(results.filter(Boolean));
     if (!failure || completed.size) {
-      const unprocessed = new Set([...discovered, ...targets].filter((locale) => !completed.has(locale)));
+      const unprocessed = new Set([...discovered, ...targets].filter((locale) => !completed.has(locale) && !foreign.has(locale)));
       try {
         saveLock(lock, sourceForLocale, sourceHashes, removed, completed, unprocessed);
       } catch (error) {
@@ -445,11 +559,13 @@ async function run() {
     dryRun,
     newKeys: newDelta.length,
     modifiedKeys: changedDelta.length,
+    skippedFiles,
   });
   console.log("[translate] ──────────────────────────────────────");
   console.log(summary.stdout);
   if (STEP_SUMMARY && !dryRun) writeFileSync(STEP_SUMMARY, summary.markdown, { flag: "a" });
   if (!dryRun || args["summary-path"]) writeFileSync(SUMMARY_FILE, summary.markdown);
+  if (unreadable.length) throw new Fatal(unreadableNote);
 }
 
 // --- Provider call --------------------------------------------------------
@@ -463,21 +579,22 @@ async function run() {
 // A reply without a usable call is retried once and then fails; prose is never
 // scraped for translations.
 async function translate(locale, payload, attempt = 1, rateAttempt = 0, usage = { input_tokens: 0, output_tokens: 0 }) {
-  const localeName = LOCALE_DISPLAY.of(locale) || locale;
+  const localeName = languageName(locale);
   let sourceLanguage = "the source language";
   try {
-    sourceLanguage = LOCALE_DISPLAY.of(basename(SOURCE_FILE, ".json"));
+    if (CATALOGS.legacyJson) sourceLanguage = LOCALE_DISPLAY.of(basename(SOURCE_FILE, ".json"));
+    else if (CATALOGS.sourceLocale) sourceLanguage = languageName(CATALOGS.sourceLocale);
   } catch { /* the source file can have a name other than a locale code */ }
   const namespaces = new Set(Object.keys(payload).map((k) => k.split(".")[0]));
   const nsCtx = [...namespaces]
-    .map((n) => `- ${n}: ${(config.namespaceContext && config.namespaceContext[n]) || "application copy"}`)
+    .map((n) => `- ${n}: ${(hasOwnKey(config.namespaceContext, n) && config.namespaceContext[n]) || "application copy"}`)
     .join("\n");
 
   const glossary = Array.isArray(config.glossary) && config.glossary.length
     ? ` Keep these product names verbatim: ${config.glossary.join(", ")}.`
     : "";
 
-  const system = `You are a professional localization engineer. Translate values from ${sourceLanguage} into ${localeName}. Preserve all placeholders like {name}, {count} exactly. Preserve ICU plural syntax verbatim ({count, plural, one {...} other {...}} — never translate one/other/few/many/zero or the # symbol). Preserve line breaks as actual newline characters, not literal backslash-n sequences.${glossary} Call the emit_translations tool with every input key mapped to its translated string — do not write prose outside the tool call.`;
+  const system = `You are a professional localization engineer. Translate values from ${sourceLanguage} into ${localeName}. Preserve all placeholders like {name}, {count} exactly. Preserve ICU plural syntax verbatim ({count, plural, one {...} other {...}} — never translate one/other/few/many/zero or the # symbol). Preserve line breaks as actual newline characters, not literal backslash-n sequences.${FORMAT.promptHint ?? ""}${glossary} Call the emit_translations tool with every input key mapped to its translated string — do not write prose outside the tool call.`;
 
   const user = `Target locale: ${localeName} (${locale}).\nNamespace context:\n${nsCtx}\n\nTranslate:\n${JSON.stringify(payload, null, 2)}`;
 
@@ -539,9 +656,11 @@ async function translate(locale, payload, attempt = 1, rateAttempt = 0, usage = 
       if (attempt < 2) return translate(locale, payload, attempt + 1, rateAttempt, usage);
       throw new Error(`${where}: model omitted a translation for '${key}'`);
     }
-    const srcP = extractPlaceholders(payload[key]);
-    const outP = extractPlaceholders(translations[key]);
-    if (!setsEqual(srcP, outP)) {
+    const srcSets = placeholdersOf(payload[key]);
+    const outSets = placeholdersOf(translations[key]);
+    const [srcP] = srcSets;
+    const [outP] = outSets;
+    if (!srcSets.some((a) => outSets.some((b) => setsEqual(a, b)))) {
       if (attempt >= 2) throw new Error(`${where}: placeholder mismatch on '${key}'. source=[${[...srcP].join(",")}] got=[${[...outP].join(",")}]`);
       return translate(locale, payload, attempt + 1, rateAttempt, usage);
     }
@@ -607,6 +726,47 @@ function resolvePath(p) {
 
 function readJSON(p) {
   return JSON.parse(readFileSync(p, "utf8"));
+}
+
+function displayPath(p) {
+  return relative(CWD, p) || p;
+}
+
+// Reads a catalog in the project's format. JSON is read as it always was.
+function readCatalogFile(p, locale) {
+  return readCatalog(FORMAT, p, { file: displayPath(p), locale });
+}
+
+// Writes are checked before they reach the disk: the text must read back as
+// exactly the messages it was made from, whatever a translation contains.
+function serializeCatalog(messages, options) {
+  const text = FORMAT.serialize(messages, options);
+  if (FORMAT.name === "json") return text;
+  let back;
+  try {
+    back = JSON.stringify(Object.entries(flatten(FORMAT.parse(text, { file: "output", locale: options.locale }).messages)).sort());
+  } catch (error) {
+    if (!(error instanceof CatalogError)) throw error;
+  }
+  if (back !== JSON.stringify(Object.entries(flatten(messages)).sort())) {
+    throw new Fatal(`${options.locale}: the ${FORMAT.label} output did not read back as the translations it was written from. Nothing was written for this locale. Please report this at https://github.com/ffcabbar/autoglot/issues.`);
+  }
+  return text;
+}
+
+// A format can know its placeholder syntax better than the {name} check.
+// It may offer more than one reading of a value.
+function placeholdersOf(value) {
+  return FORMAT.placeholderSets?.(value) ?? [extractPlaceholders(value)];
+}
+
+function languageName(locale) {
+  if (CATALOGS.legacyJson) return LOCALE_DISPLAY.of(locale) || locale;
+  try {
+    return LOCALE_DISPLAY.of(locale.replaceAll("_", "-")) || locale;
+  } catch {
+    return locale;
+  }
 }
 
 function loadLock() {
@@ -692,15 +852,11 @@ function saveLock(lock, sourceForLocale, sourceHashes, removed, completed, unpro
 // loadConfig moved to ./config.mjs (shared with add/doctor; resolves
 // config-relative paths so monorepo invocations work from any subdir).
 
-function discoverCatalogLocales() {
-  if (!existsSync(MESSAGES_DIR)) return [];
-  return readdirSync(MESSAGES_DIR)
-    .filter((f) => f.endsWith(".json"))
-    .map((f) => f.slice(0, -5))
-    .sort();
-}
-
 function importLanguineLock(srcPath) {
+  if (FORMAT.name !== "json") {
+    console.error(`[translate] --import-languine reads JSON catalogs only; ${SOURCE_FILE} is ${FORMAT.label}.`);
+    process.exit(1);
+  }
   if (!existsSync(srcPath)) {
     console.error(`[translate] ${srcPath} not found.`);
     process.exit(1);
@@ -758,7 +914,12 @@ function importLanguineLock(srcPath) {
   }
 }
 
-function renderSummary({ provider, endpoint, endpointInStdout, model, processed, skipped, totalIn, totalOut, totalCost, perLocale, dryRun, newKeys, modifiedKeys }) {
+// One line about files that look like catalogs by name and were left alone.
+function skippedNote(files) {
+  return `Not catalogs, left untouched: ${files.join(", ")} (${files.length} ${files.length === 1 ? "file" : "files"}; list your target locales in "locales" to include one).`;
+}
+
+function renderSummary({ provider, endpoint, endpointInStdout, model, processed, skipped, totalIn, totalOut, totalCost, perLocale, dryRun, newKeys, modifiedKeys, skippedFiles = [] }) {
   const stdout = [
     ...(provider ? [`[translate] Provider: ${provider}`] : []),
     ...(endpoint && endpointInStdout ? [`[translate] Endpoint: ${endpoint}`] : []),
@@ -766,6 +927,7 @@ function renderSummary({ provider, endpoint, endpointInStdout, model, processed,
     `[translate] Locales:  ${processed} processed, ${skipped} skipped`,
     `[translate] Tokens:   ${totalIn.toLocaleString()} in / ${totalOut.toLocaleString()} out`,
     `[translate] Cost:     ${formatCost(totalCost, 4)}`,
+    ...(skippedFiles.length ? [`[translate] ${skippedNote(skippedFiles)}`] : []),
   ].join("\n");
 
   const rows = perLocale.map((r) => `| \`${r.locale}\` | ${r.keys} | ${r.inTok} | ${r.outTok} | ${formatCost(r.cost, 5)} |`).join("\n");
@@ -780,6 +942,7 @@ function renderSummary({ provider, endpoint, endpointInStdout, model, processed,
     `- **Locales:** ${processed} processed, ${skipped} skipped (up to date)`,
     `- **Tokens:** ${totalIn.toLocaleString()} in / ${totalOut.toLocaleString()} out`,
     `- **Cost:** ${formatCost(totalCost, 4)}`,
+    ...(skippedFiles.length ? [`- **Skipped:** ${skippedNote(skippedFiles)}`] : []),
     "",
     "| Locale | Keys | Input tokens | Output tokens | Cost |",
     "|---|---|---|---|---|",
