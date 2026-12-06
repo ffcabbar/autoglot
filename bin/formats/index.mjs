@@ -46,6 +46,25 @@ export function formatForFile(path) {
   return format;
 }
 
+// True when the text of a source file in `format` is a JSON catalog saved
+// under that format's extension: after a byte order mark and white space, the
+// whole text is one JSON object. Only .properties and YAML are asked: an ARB
+// file is JSON by definition. A .properties file is never one JSON object, and
+// YAML that autoglot reads never is either, except `{}`, an empty mapping in
+// both, which is left to the YAML reader.
+export function holdsJson(format, text) {
+  if (format.name !== "properties" && format.name !== "yaml") return false;
+  const body = text.replace(/^﻿/, "").trim();
+  if (!body.startsWith("{")) return false;
+  let value;
+  try {
+    value = JSON.parse(body);
+  } catch {
+    return false;
+  }
+  return format.name === "properties" || Object.keys(value).length > 0;
+}
+
 // Reads and parses one catalog file. JSON is read exactly as it always was.
 // Every other format must be valid UTF-8 and must pass checkKeys.
 export function readCatalog(format, path, ctx = {}) {

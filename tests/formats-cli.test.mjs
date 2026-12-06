@@ -1020,3 +1020,31 @@ test("under a flat source, a file whose only key is its own name is a neighbour;
   }
   assert.match(cliRun(r, "doctor").stdout, /11 target locales: /);
 });
+
+// --- a source named for one format that holds another ------------------------
+const lockFor = (source, values) => ["version: 1", `source: ${source}`, "hashes:", ...Object.entries(values).map(([key, value]) => `  ${key}: ${hash(value)}`), ""].join("\n");
+
+test("a .properties or YAML source that holds JSON stops the run, --check and --dry-run before anything is written", (t) => {
+  const text = '﻿{\n  "hello": "Hello",\n  "nav": { "home": "Home" }\n}\n';
+  for (const [source, label, content = text] of [["messages/en.properties", "Java properties"], ["messages/en.properties", "Java properties", "{}\n"], ["config/locales/en.yml", "YAML"]]) {
+    const dir = source.slice(0, source.lastIndexOf("/"));
+    const ext = source.slice(source.lastIndexOf("."));
+    const lock = lockFor(source, { hello: "Hello", "nav.home": "Home" });
+    const p = project(t, {
+      "translate.config.json": { source, messagesDir: dir },
+      [source]: content,
+      [`${dir}/de.json`]: '{"hello":"Hallo","nav":{"home":"Start"}}',
+      [`${dir}/fr${ext}`]: "",
+      "translate.lock": lock,
+    });
+    for (const args of [[], ["--check"], ["--dry-run"], ["--locales=fr"]]) {
+      const result = failed(p.run(args, { replies: [{ tag: "T" }] }));
+      assert.equal(result.stdout, "", args.join(" "));
+      assert.equal(result.stderr, `[translate] ${join(...source.split("/"))} contains JSON, but its ${ext} extension makes autoglot read it as ${label}. Rename it to en.json (or set "source" to a .json file). Nothing was written.\n`);
+      assert.equal(p.read("translate.lock"), lock);
+      assert.equal(p.read(`${dir}/fr${ext}`), "");
+      assert.equal(p.exists("translate-summary.md"), false);
+      assert.deepEqual(p.requests(), []);
+    }
+  }
+});

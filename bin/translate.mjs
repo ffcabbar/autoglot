@@ -35,7 +35,7 @@
 //   --import-languine[=<path>]  Import a languine.lock to seed our lock file.
 
 import { readFileSync, writeFileSync, existsSync, mkdirSync, statSync, lstatSync } from "node:fs";
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { tmpdir } from "node:os";
 import {
   parseArgs,
@@ -57,7 +57,7 @@ import {
 } from "./helpers.mjs";
 import { resolvePaths } from "./config.mjs";
 import { catalogLayout, isForeignTarget, isLocaleName, noTargetsMessage } from "./catalogs.mjs";
-import { CatalogError, SUPPORTED_EXTENSIONS, readCatalog } from "./formats/index.mjs";
+import { CatalogError, SUPPORTED_EXTENSIONS, holdsJson, readCatalog } from "./formats/index.mjs";
 import { GENERIC_KEY_ENV, ProviderError, providerHelpLines, requireApiKey, resolveProvider } from "./providers/index.mjs";
 import { parseRetryAfter } from "./providers/shared.mjs";
 
@@ -234,6 +234,12 @@ async function run() {
     process.exit(1);
   }
 
+  // Since 0.6.0 the extension chooses the format. A JSON source named
+  // en.properties would otherwise be read as lines of junk keys.
+  if (FORMAT.name !== "json" && holdsJson(FORMAT, readFileSync(SOURCE_FILE, "utf8"))) {
+    const ext = extname(SOURCE_FILE);
+    throw new Fatal(`${displayPath(SOURCE_FILE)} contains JSON, but its ${ext} extension makes autoglot read it as ${FORMAT.label}. Rename it to ${basename(SOURCE_FILE, ext)}.json (or set "source" to a .json file). Nothing was written.`);
+  }
   let source, sourceMeta;
   try {
     ({ messages: source, meta: sourceMeta } = readCatalogFile(SOURCE_FILE, CATALOGS.sourceLocale));

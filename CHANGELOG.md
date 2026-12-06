@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- A `.properties` or YAML source file whose whole text is a JSON object now stops the run, `--check` and `--dry-run` with exit status 1 and a one-line error that says to rename it to `.json` (or set `"source"`). Nothing is written. Before, JSON in a `*.properties` source was read as `.properties` lines (keys such as `{` and `"hello"`), the run exited with status 0 and rewrote `translate.lock` with an empty `hashes:` map, so after a rename to `.json` every key was translated again. JSON in a YAML source already stopped the run, with a YAML syntax error. A YAML source that is just `{}` is still an empty catalog.
+
 ## [0.6.1] - 2026-12-06
 
 ### Fixed
