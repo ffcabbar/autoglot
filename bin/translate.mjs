@@ -504,7 +504,7 @@ async function run() {
     });
     const tracked = new Set([...targets, ...notSelected]);
     adoptExisting({
-      plans, lock, sourceFlat, sourceHashes, sourceForLocale, notAdopted, skippedFiles, notSelected,
+      plans, lock, sourceFlat, sourceHashes, sourceForLocale, notAdopted, skippedFiles, notSelected, unreadable,
       unprocessed: new Set([...discovered, ...targets].filter((locale) => !foreign.has(locale) && tracked.has(locale))),
       dryRun: Boolean(args["dry-run"]),
     });
@@ -702,7 +702,7 @@ async function run() {
 // reads the catalogs and writes the lock file through saveLock(), the same
 // way a run does: a locale is saved as completed, except for the keys it has
 // to keep pending. No provider is called and no catalog file is written.
-function adoptExisting({ plans, lock, sourceFlat, sourceHashes, sourceForLocale, unprocessed, notSelected, notAdopted, skippedFiles, dryRun }) {
+function adoptExisting({ plans, lock, sourceFlat, sourceHashes, sourceForLocale, unprocessed, notSelected, notAdopted, skippedFiles, unreadable, dryRun }) {
   const say = (line) => console.log(`[translate] ${line}`);
   const lockName = displayPath(LOCK_FILE);
   const hasHistory = Object.keys(lock.hashes).length > 0 || Object.keys(lock.localeHashes ?? {}).length > 0;
@@ -783,10 +783,13 @@ function adoptExisting({ plans, lock, sourceFlat, sourceHashes, sourceForLocale,
   if (notSelected.length) say(`Not selected, not adopted: ${notSelected.join(", ")}.`);
 
   if (rows.length) {
-    const scope = args.locales === undefined ? "" : " for the selected locales";
+    // A dry run writes nothing: what it predicts follows an adoption. A
+    // catalog that could not be read is not counted, and is named below.
+    const scope = unreadable.length ? " for the locales above" : args.locales === undefined ? "" : " for the selected locales";
+    const next = dryRun ? `After adopting, the next run${scope} would send` : `The next run${scope} sends`;
     say(total("next")
-      ? `The next run${scope} sends ${count(total("next"), "key")}: ${perLocale(rows, "next")}.`
-      : `The next run${scope} sends nothing: every key is recorded as translated.`);
+      ? `${next} ${count(total("next"), "key")}: ${perLocale(rows, "next")}.`
+      : `${next} nothing${unreadable.length ? "" : `: every key ${dryRun ? "would be" : "is"} recorded as translated`}.`);
   }
   if (total("targetOnly")) {
     say(`The next run also removes ${count(total("targetOnly"), "target-only key")} (keys the source catalog does not have, or that are outside the locale's namespaces): ${perLocale(rows, "targetOnly")}. Add them to the source first if they should stay.`);

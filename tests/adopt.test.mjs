@@ -52,6 +52,8 @@ function adoptsWhatARunWrote(p, locales) {
   const written = p.read("translate.lock");
   rmSync(join(p.cwd, "translate.lock"));
   failed(p.run(["--check"]));
+  assert.match(passed(adopt(p, "--dry-run")).stdout, /After adopting, the next run would send nothing: every key would be recorded as translated\./);
+  assert.equal(p.exists("translate.lock"), false);
   const result = passed(adopt(p));
   assert.equal(p.read("translate.lock"), written);
   assert.match(result.stdout, /The next run sends nothing: every key is recorded as translated\./);
@@ -113,10 +115,12 @@ test("JSON: missing and empty keys stay pending, target-only keys are counted an
   assert.equal(p.exists("translate.lock"), false);
   assert.match(plan.stdout, /Adopting existing translations \(dry-run\)/);
   assert.match(plan.stdout, /Would adopt 6 translations in 2 locales \(dry-run: translate\.lock was not written\)\./);
+  assert.match(plan.stdout, /After adopting, the next run would send 6 keys: de 2, ja 4\./);
 
   const result = passed(adopt(p));
   assert.equal(result.stdout.replace("Adopting existing translations:", "Adopting existing translations (dry-run):")
-    .replace("Adopted 6 translations in 2 locales → translate.lock", "Would adopt 6 translations in 2 locales (dry-run: translate.lock was not written)."), plan.stdout);
+    .replace("Adopted 6 translations in 2 locales → translate.lock", "Would adopt 6 translations in 2 locales (dry-run: translate.lock was not written).")
+    .replace("The next run sends 6 keys", "After adopting, the next run would send 6 keys"), plan.stdout);
   // adopted, already current, missing, empty, source changed, target-only
   assert.deepEqual(row(result.stdout, "de"), [2, 0, 1, 1, 0, 2]);
   assert.deepEqual(row(result.stdout, "fr"), [4, 0, 0, 0, 0, 0]);
@@ -304,9 +308,19 @@ test("JSON: a target that cannot be read is reported and not adopted while the o
   assert.match(result.stderr, /\[translate\] 2 target catalogs could not be read and were left untouched: fr, it\. Fix the files named above and run again\.\n$/);
   assert.doesNotMatch(result.stderr, /\n\s+at /);
   assert.deepEqual(row(result.stdout, "de"), [1, 0, 3, 0, 0, 0]);
+  // The plan covers the locales that were read, and says so.
+  assert.match(result.stdout, /The next run for the locales above sends 3 keys: de 3\.\n/);
   // The unread locales stay pending, exactly as after a run that skipped them.
   assert.deepEqual(p.lock().hashes, {});
   assert.deepEqual(p.lock().localeHashes, { de: { bye: hash("Goodbye") } });
+
+  // With every readable locale complete, it claims no more than that.
+  p.write("messages/de.json", JSON.stringify({ home: { title: "Willkommen", cta: "Kaufen {count}" }, bye: "Tschüss", ok: "OK" }));
+  for (const flags of [["--dry-run"], []]) {
+    const complete = failed(adopt(p, ...flags));
+    assert.match(complete.stdout, flags.length ? /After adopting, the next run for the locales above would send nothing\.\n/ : /The next run for the locales above sends nothing\.\n/);
+    assert.doesNotMatch(complete.stdout, /every key/);
+  }
 });
 
 test("JSON: namespaces restrict what a locale adopts, and the lock matches a run's", (t) => {
@@ -588,7 +602,8 @@ for (const [name, files, sourcePath, edit, key, value, locale, other] of [
       assert.equal(row(safe.stdout, locale)[4], 1);
       assert.equal(row(safe.stdout, other), undefined);
       assert.match(safe.stdout, /Nothing to adopt\. translate\.lock was left as it is\./);
-      assert.match(safe.stdout, new RegExp(`The next run for the selected locales sends 1 key: ${locale} 1\\.`));
+      const next = flags.length ? "After adopting, the next run for the selected locales would send" : "The next run for the selected locales sends";
+      assert.match(safe.stdout, new RegExp(`${next} 1 key: ${locale} 1\\.`));
       assert.equal(p.read("translate.lock"), lock);
     }
     // The override, as a plan (nothing written) and for real.
