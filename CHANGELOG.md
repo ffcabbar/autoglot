@@ -5,13 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.6.1] - 2026-12-06
 
 ### Fixed
 
-- `--import-languine --dry-run` no longer writes `translate.lock`. Before, it ran the import, so a preview replaced the lock. It now prints the import's report as a dry run (the hashes it would import, what it would leave out and the destination) and writes nothing.
-- `--import-languine` no longer replaces an existing `translate.lock`. Before, it overwrote the lock and dropped its history: hashes for keys the Languine lock lacks, per-locale `localeHashes`, and the `quotedHashes` and `quotedLocaleHashes` sections, so the next run translated those keys again. It now stops with exit status 1 and leaves the file untouched; the dry run reports the same error after its preview. Move or delete the lock, then import again. An empty or whitespace-only lock file counts as missing.
-- `--import-languine` with `--check` or `--locales` stops with exit status 1 and writes nothing. Before, both flags were ignored and the import wrote hashes for every locale.
+- `--import-languine --dry-run` no longer writes `translate.lock`. Before, it ran the import, so a preview replaced the lock. It now prints the import's report as a dry run (how many hashes it would import, what it would leave out and the lock file it would write) and writes nothing. ([#42](https://github.com/ffcabbar/autoglot/pull/42))
+- `--import-languine` no longer replaces an existing `translate.lock`. Before, it overwrote the lock and dropped its history: hashes for keys the Languine lock lacks, per-locale `localeHashes`, and the `quotedHashes` and `quotedLocaleHashes` sections, so the next run translated those keys again. It now stops with exit status 1 and leaves the file untouched; the dry run reports the same error after its preview. Move or delete the lock, then import again. An empty or whitespace-only lock file counts as missing. A script that runs `--import-languine` a second time now exits with status 1 once the lock exists. ([#42](https://github.com/ffcabbar/autoglot/pull/42))
+- `--import-languine` with `--check` or `--locales` stops with exit status 1 and writes nothing. Before, both flags were ignored and the import wrote hashes for every locale. ([#42](https://github.com/ffcabbar/autoglot/pull/42))
 
 ## [0.6.0] - 2026-12-06
 
@@ -235,6 +235,7 @@ Bug-fix release driven by real-world testing on a monorepo (Expo app inside `app
 - Community files: `CONTRIBUTING.md`, `SECURITY.md`, `CODE_OF_CONDUCT.md`, issue templates, PR template, dependabot config.
 - Placeholder SVG assets (`hero.svg`, `logo.svg`, `how-it-works.svg`, `pr-comment.svg`) so the README renders before real images are produced.
 
+[0.6.1]: https://www.npmjs.com/package/autoglot/v/0.6.1
 [0.6.0]: https://www.npmjs.com/package/autoglot/v/0.6.0
 [0.5.0]: https://www.npmjs.com/package/autoglot/v/0.5.0
 [0.4.3]: https://www.npmjs.com/package/autoglot/v/0.4.3
