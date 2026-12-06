@@ -786,7 +786,9 @@ test("matches Languine paths against the lock's directory before the working dir
   assert.match(f.run(["--dry-run"]).stdout, /source: 0 new keys, 1 modified/);
 
   // With no match beside the lock, a path relative to the working directory still works.
+  // The import never replaces a lock, so the first import's lock is removed first.
   f.write("sub/languine.lock", ["version: 1", "files:", ...entry("messages/en.json", "Hello"), ""].join("\n"));
+  f.remove("translate.lock");
   passed(f.run(["--import-languine=sub/languine.lock"]));
   assert.deepEqual(f.lock().hashes, { a: hash("Hello") });
 
@@ -809,6 +811,130 @@ test("rejects a Languine import when the source catalog is not a JSON object", (
     f.write("messages/en.json", content);
     const result = f.run(["--import-languine"]);
     assert.equal(result.status, 1);
+    assert.match(result.stderr, error);
+    assert.equal(f.exists("translate.lock"), false);
+  }
+});
+
+const REFUSED_LOCK = /^\[translate\] .*translate\.lock already exists and the import would replace the translation history it records\. Move or delete it, then run the import again\.\n$/;
+
+test("previews a Languine import with --dry-run and leaves an existing lock untouched", (t) => {
+  const f = fixture(t, { a: "Hello", b: "World" }, { de: { a: "Hallo", b: "Welt" }, es: { a: "Hola", b: "Mundo" } });
+  f.write("translate.lock", dumpLockYaml({
+    version: 1, source: "messages/en.json", hashes: { a: hash("Hello"), b: hash("World") }, localeHashes: { de: { b: hash("Earth") } }
+  }));
+  f.write("languine.lock", ["version: 1", "files:", "  messages/en.json:", `    a: ${hash("Hello")}`, ""].join("\n"));
+  const before = f.read("translate.lock");
+  assert.match(before, /\n  b: [0-9a-f]{32}\nlocaleHashes:\n  de:\n    b: [0-9a-f]{32}\n$/);
+  const preview = f.run(["--import-languine", "--dry-run"]);
+  // The preview is printed, then the import's own refusal.
+  assert.equal(preview.status, 1);
+  assert.match(preview.stdout, /^\[translate\] Dry run, nothing written: would import 1 hashes from .*languine\.lock → .*translate\.lock\n$/);
+  assert.match(preview.stderr, REFUSED_LOCK);
+  assert.equal(f.read("translate.lock"), before);
+});
+
+test("a Languine import dry run writes nothing and reports what the import would leave out", (t) => {
+  const source = { title: "Hello", items: ["One"] };
+  const f = fixture(t, source, { es: source });
+  f.write("languine.lock", [
+    "version: 1",
+    "files:",
+    "  messages/en.json:",
+    `    title: ${hash("Hello")}`,
+    `    items[0]: ${hash("One")}`,
+    `    removed: ${hash("Gone")}`,
+    `    "unterminated: ${hash("Broken")}`,
+    ""
+  ].join("\n"));
+  const previews = [];
+  for (const args of [["--dry-run"], ["--dry-run", "--lock-file=state/current.lock"]]) {
+    const preview = f.run(["--import-languine", ...args]);
+    passed(preview);
+    assert.equal(preview.stderr, "");
+    assert.doesNotMatch(preview.stdout, /Imported|will be translated/);
+    previews.push(preview.stdout);
+  }
+  assert.match(previews[1], /→ .*current\.lock\n/);
+  assert.equal(f.exists("translate.lock"), false);
+  assert.equal(f.exists("state"), false);
+
+  // The import prints and writes exactly what it did before dry runs existed.
+  const imported = f.run(["--import-languine"]);
+  passed(imported);
+  assert.match(imported.stdout, new RegExp("^" + [
+    String.raw`\[translate\] Imported 1 hashes from .*languine\.lock → .*translate\.lock`,
+    String.raw`\[translate\] Not imported: 1 array entries \(autoglot hashes a whole array as one value; those arrays will be translated again on the next run\): "items\[0\]"`,
+    String.raw`\[translate\] Not imported: 1 lines in .*languine\.lock that could not be read \(their keys will be translated again on the next run\)\.`,
+    String.raw`\[translate\] Ignored: 1 entries that match no key in .*en\.json: "removed"`,
+  ].join("\n") + "\n$"));
+  assert.equal(f.read("translate.lock"), `version: 1\nsource: messages/en.json\nhashes:\n  title: ${hash("Hello")}\n`);
+  // The preview is the same report, worded as a dry run.
+  assert.equal(previews[0], imported.stdout
+    .replace("Imported", "Dry run, nothing written: would import")
+    .replaceAll("will be translated again on the next run", "would be translated again on the first run after the import"));
+});
+
+test("a Languine import refuses to replace a lock that records anything", (t) => {
+  const f = fixture(t, { a: "Hello" }, { es: { a: "Hola" } });
+  f.write("languine.lock", ["version: 1", "files:", "  messages/en.json:", `    a: ${hash("Hello")}`, ""].join("\n"));
+  const existing = [
+    dumpLockYaml({ version: 1, source: "messages/en.json", hashes: { a: hash("Old") }, localeHashes: { es: { a: hash("Hello") } } }),
+    "version: 1\n",
+  ];
+  for (const content of existing) {
+    f.write("translate.lock", content);
+    for (const args of [[], ["--dry-run"]]) {
+      const result = f.run(["--import-languine", ...args]);
+      assert.equal(result.status, 1);
+      assert.match(result.stderr, REFUSED_LOCK);
+      assert.equal(result.stdout === "", !args.length);
+      assert.equal(f.read("translate.lock"), content);
+    }
+  }
+  // The message names the lock that would be replaced.
+  f.write("state/current.lock", "version: 1\n");
+  const custom = f.run(["--import-languine", "--lock-file=state/current.lock"]);
+  assert.equal(custom.status, 1);
+  assert.match(custom.stderr, /^\[translate\] .*current\.lock already exists and the import would replace/);
+  assert.equal(f.read("state/current.lock"), "version: 1\n");
+  // Moving the lock aside, as the message says, lets the import run.
+  f.rename("translate.lock", "translate.lock.bak");
+  passed(f.run(["--import-languine"]));
+  assert.deepEqual(f.lock().hashes, { a: hash("Hello") });
+});
+
+test("a Languine import treats an empty lock file as missing", (t) => {
+  const f = fixture(t, { a: "Hello" }, { es: { a: "Hola" } });
+  f.write("languine.lock", ["version: 1", "files:", "  messages/en.json:", `    a: ${hash("Hello")}`, ""].join("\n"));
+  passed(f.run(["--import-languine"]));
+  const fresh = f.read("translate.lock");
+  for (const empty of ["", " \n\t\n"]) {
+    f.write("translate.lock", empty);
+    const preview = f.run(["--import-languine", "--dry-run"]);
+    passed(preview);
+    assert.equal(preview.stderr, "");
+    assert.match(preview.stdout, /^\[translate\] Dry run, nothing written: would import 1 hashes/);
+    assert.equal(f.read("translate.lock"), empty);
+    passed(f.run(["--import-languine"]));
+    assert.equal(f.read("translate.lock"), fresh);
+  }
+});
+
+test("--import-languine refuses --check and --locales and writes nothing", (t) => {
+  const f = fixture(t, { a: "Hello" }, { es: { a: "Hola" } });
+  f.write("languine.lock", ["version: 1", "files:", "  messages/en.json:", `    a: ${hash("Hello")}`, ""].join("\n"));
+  const check = /^\[translate\] --import-languine cannot be combined with --check\. Preview the import with --import-languine --dry-run, or run --check on its own\.\n$/;
+  const locales = /^\[translate\] --import-languine cannot be combined with --locales: the imported hashes apply to every locale\. Run the import without --locales\.\n$/;
+  for (const [args, error] of [
+    [["--check"], check],
+    [["--check", "--dry-run"], check],
+    [["--locales=es"], locales],
+    [["--locales=es", "--dry-run"], locales],
+  ]) {
+    const result = f.run(["--import-languine", ...args]);
+    assert.equal(result.status, 1);
+    assert.equal(result.stdout, "");
     assert.match(result.stderr, error);
     assert.equal(f.exists("translate.lock"), false);
   }
