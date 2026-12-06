@@ -15,7 +15,7 @@ There is no build step. The script runs straight from source.
 
 ## Where the code lives
 
-- **`bin/translate.mjs`** — the entry point and main loop. About 1,100 lines, top-to-bottom.
+- **`bin/translate.mjs`** — the entry point and main loop. About 1,160 lines, top-to-bottom.
 - **`bin/providers/`** — one module per wire format (`anthropic.mjs`, `openai-responses.mjs`, `openai.mjs` for Chat Completions, `gemini.mjs`), each with a pure `buildRequest` and `parseResponse`, plus the preset list in `index.mjs`. Prompting, retries, and validation stay in `translate.mjs`.
 - **`bin/formats/`** — one module per catalog file format (`json.mjs`, `arb.mjs`, `yaml.mjs`, `properties.mjs`), each with a pure `parse` and `serialize`, plus `index.mjs`, which picks the format from the source file's extension and documents the interface.
 - **`bin/catalogs.mjs`** — where a project's catalog files are and what they are called: `catalogLayout()` (the `messagesDir` or `files` pattern), target discovery, and the check that skips files that are not catalogs.
