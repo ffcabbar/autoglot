@@ -12,7 +12,9 @@
 import { readFileSync, writeFileSync, existsSync, mkdirSync, lstatSync, realpathSync } from "node:fs";
 import { basename, join, dirname, relative, sep, isAbsolute } from "node:path";
 import { createHash } from "node:crypto";
+import { catalogLayout, isLocaleName } from "./catalogs.mjs";
 import { findRepoRoot, resolvePaths } from "./config.mjs";
+import { readCatalog } from "./formats/index.mjs";
 import { spawnSync } from "node:child_process";
 import { ask, select, multiselect, confirm, info, ok, warn, err, step, c, closePrompts } from "./prompts.mjs";
 import { detect, LOCALE_CATALOG } from "./detect.mjs";
@@ -187,10 +189,12 @@ export async function run(argv = []) {
   const defaultSource = join(cwd, "messages/en.json");
   const defaultMessagesDir = join(cwd, "messages");
   let resolved;
+  let layout;
   const existingConfig = existsSync(configPath);
   let rawConfig = {};
   try {
     resolved = resolvePaths({ config: configPath }, cwd);
+    layout = catalogLayout(resolved);
     if (existingConfig) rawConfig = JSON.parse(readFileSync(configPath, "utf8"));
   } catch (error) {
     err(error.message);
@@ -199,8 +203,12 @@ export async function run(argv = []) {
     return;
   }
   const { source, messagesDir, lockFile } = resolved;
-  const sourceLocale = basename(source, ".json");
-  if (nonInteractive && opts.locales.some((locale) => !LOCALE_CODE.test(locale) || locale === sourceLocale)) {
+  const sourceLocale = layout.legacyJson ? basename(source, ".json") : layout.sourceLocale ?? basename(source);
+  // Other formats take pt_BR, pt-BR and zh-Hans too, and files get the
+  // spelling the format's tools expect (app_pt_BR.arb, pt-BR.yml), as in `add`.
+  const validLocale = (locale) => (layout.legacyJson ? LOCALE_CODE.test(locale) : isLocaleName(locale));
+  if (nonInteractive && !layout.legacyJson) opts.locales = [...new Set(opts.locales.map(layout.spell))];
+  if (nonInteractive && opts.locales.some((locale) => !validLocale(locale) || locale === sourceLocale)) {
     process.stderr.write(`autoglot init: expected target locale codes other than ${sourceLocale}, e.g. --locales=de,pt-BR.\n`);
     process.exitCode = 1;
     return;
@@ -254,7 +262,7 @@ export async function run(argv = []) {
 
     const customLocale = await ask("Add another locale not in the list? (ISO code, e.g. \"hi\")", "");
     if (customLocale) {
-      if (LOCALE_CODE.test(customLocale)) {
+      if (validLocale(customLocale)) {
         targetLocales.push(customLocale);
       } else {
         warn(`"${customLocale}" doesn't look like an ISO locale code. Skipping.`);
@@ -268,7 +276,7 @@ export async function run(argv = []) {
   const appConfig = checkoutPath(root, configPath);
   const catalogPaths = [sourcePath, targetDir];
   const localCatalogs = !catalogPaths.includes(null) &&
-    ![rawConfig.source, rawConfig.messagesDir].some((path) => path && isAbsolute(path));
+    ![rawConfig.source, rawConfig.messagesDir, rawConfig.files].some((path) => typeof path === "string" && path && isAbsolute(path));
   const symlinkedCatalogs = (customCatalogs || appDir) && localCatalogs &&
     catalogPaths.some((path) => path && symlinkInPath(root, path));
   const externalDefaultMessagesDir = appDir && !customCatalogs && existsSync(defaultMessagesDir) &&
@@ -317,7 +325,25 @@ export async function run(argv = []) {
   step("Plan");
   const filesToWrite = [];
 
-  if (scaffoldCatalogs) {
+  if (scaffoldCatalogs && !layout.legacyJson) {
+    // Other formats: init never invents a source catalog. It adds the empty
+    // target files, shaped after the source the project already has.
+    let sourceMeta;
+    try {
+      if (existsSync(source)) {
+        sourceMeta = readCatalog(layout.format, source, { file: relative(cwd, source) || source, locale: layout.sourceLocale }).meta;
+      } else warn(`${relative(cwd, source) || source} not found. Create your ${layout.format.label} source catalog, then run \`autoglot add <locale>\`.`);
+    } catch (error) {
+      warn(`${error.message} Fix the source catalog, then run \`autoglot add <locale>\`.`);
+    }
+    for (const loc of sourceMeta !== undefined ? targetLocales : []) {
+      filesToWrite.push({
+        baseDir: root,
+        path: checkoutPath(root, layout.pathFor(loc)),
+        content: layout.format.serialize({}, { meta: null, sourceMeta, locale: loc }),
+      });
+    }
+  } else if (scaffoldCatalogs) {
     filesToWrite.push({ baseDir: root, path: sourcePath, content: common.exampleEnJson() });
     for (const loc of targetLocales) {
       filesToWrite.push({
@@ -339,7 +365,7 @@ export async function run(argv = []) {
     ![...catalogPaths, appConfig].some((path) => path.includes("${{"));
   const missingPaths = appDir && existingConfig && workflowPathsSupported
     ? Object.entries({ source, messagesDir, lockFile })
-      .filter(([key]) => !rawConfig[key])
+      .filter(([key]) => !rawConfig[key] && !(key === "messagesDir" && rawConfig.files))
     : [];
   // A GitHub runner cannot reach a model server on this machine.
   const localEndpoint = provider.local || (opts.baseUrl ? isLoopback(opts.baseUrl) : false);
@@ -352,6 +378,7 @@ export async function run(argv = []) {
   } else if (workflowPathsSupported) {
     workflow = workflowFor(root, appDir, {
       sourcePath, targetDir, customCatalogs,
+      ...(layout.legacyJson ? {} : { catalogPrefix: layout.prefix, catalogSuffix: layout.suffix }),
       ...workflowKey(provider, opts.baseUrl),
     });
     filesToWrite.push(workflow);
@@ -480,11 +507,13 @@ export async function run(argv = []) {
       `Add ${c.bold}${secret}${c.reset} to your repo secrets:\n      ${c.dim}gh secret set ${secret}${c.reset}`,
     );
   }
-  if (scaffoldCatalogs) numbered.push(`Edit ${c.bold}${relative(cwd, source)}${c.reset} with real strings.`);
+  if (scaffoldCatalogs && layout.legacyJson) numbered.push(`Edit ${c.bold}${relative(cwd, source)}${c.reset} with real strings.`);
   if (workflow) {
     numbered.push(appDir
       ? `Review ${relative(cwd, join(root, workflow.path))}, then push to a branch.`
-      : "Push to a branch — autoglot will translate and commit `messages/<locale>.json` files.");
+      : layout.legacyJson
+        ? "Push to a branch — autoglot will translate and commit `messages/<locale>.json` files."
+        : `Push to a branch — autoglot will translate and commit the \`${relative(cwd, layout.pathFor("<locale>"))}\` files.`);
   }
   for (const note of followupNotes) numbered.push(note);
   numbered.forEach((note, i) => {

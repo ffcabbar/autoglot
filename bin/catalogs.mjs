@@ -1,0 +1,139 @@
+// Where a project's catalog files are and what they are called. Everything
+// that lists catalogs (translate, --check, --dry-run, --locales, add, doctor,
+// init and the Action's staging step) goes through catalogLayout().
+//
+// One file per locale, all in one directory:
+//   default        <messagesDir>/<locale><extension of the source file>
+//   with "files"   the pattern's directory, with [locale] in the file name,
+//                  for example lib/l10n/app_[locale].arb
+// The format comes from the extension (see ./formats/index.mjs).
+
+import { existsSync, readdirSync } from "node:fs";
+import { basename, dirname, extname, join } from "node:path";
+import { flatten } from "./helpers.mjs";
+import { FORMATS, formatForFile } from "./formats/index.mjs";
+
+export const LOCALE_PLACEHOLDER = "[locale]";
+// What a file name must hold where the locale goes, for a file to be found as
+// a catalog: a known language, optionally a known script and a known region,
+// joined by "-" or "_" (`de`, `pt-BR`, `pt_BR`, `zh-Hans`, `zh_Hant_TW`).
+// Stricter than "any BCP 47 tag" on purpose: every file found this way gets
+// rewritten, so models.yml, faq.yml, app_config.yml or devise.en.yml next to
+// en.yml must never be taken for a locale. Anything else can be named in
+// "locales" in the config.
+const KNOWN = Object.fromEntries(["language", "script", "region"].map((type) => [type, new Intl.DisplayNames(["en"], { type, fallback: "none" })]));
+
+export function isLocaleName(name) {
+  const [language, ...rest] = String(name).split(/[-_]/);
+  if (!/^[A-Za-z]{2,3}$/.test(language)) return false;
+  const script = /^[A-Za-z]{4}$/.test(rest[0] ?? "") ? rest.shift() : undefined;
+  const region = /^(?:[A-Za-z]{2}|[0-9]{3})$/.test(rest[0] ?? "") ? rest.shift() : undefined;
+  if (rest.length) return false;
+  try {
+    return KNOWN.language.of(language) !== undefined &&
+      (script === undefined || KNOWN.script.of(script) !== undefined) &&
+      (region === undefined || KNOWN.region.of(region.toUpperCase()) !== undefined);
+  } catch {
+    return false;
+  }
+}
+
+// Checks the optional "locales" list of the config. Returns it or null.
+export function parseLocaleList(locales) {
+  if (locales === undefined || locales === null) return null;
+  const valid = Array.isArray(locales) && locales.every((locale) => typeof locale === "string" && /^[^\\/\s]+$/.test(locale) && !locale.startsWith("."));
+  if (!valid) throw new Error('"locales" must be a list of target locale codes, for example ["de", "fr", "pt-BR"].');
+  return [...new Set(locales)];
+}
+
+// A file that looks like a catalog by name but is something else. A real
+// translation is a subset of the source: its keys are source keys, apart from
+// a few stale ones. So a file with messages, with no history in the lock, is
+// a catalog only if at least half of its own keys are keys of the source (or
+// keys the lock file knows from an earlier source). Anything else would have
+// its content replaced by translations of the source, and is skipped.
+export function isForeignTarget({ format, locale, messages, sourceFlat, lock }) {
+  const keys = Object.keys(flatten(messages));
+  if (!keys.length || Object.hasOwn(lock.localeHashes ?? {}, locale)) return false;
+  const known = (key) => Object.hasOwn(sourceFlat, key) || Object.hasOwn(lock.hashes, key);
+  // A copy of a rooted source file ("en:" inside es.yml) is a catalog with the
+  // wrong root, which the format reports on its own.
+  const unrooted = (key) => (format.checkTarget && key.includes(".") ? key.slice(key.indexOf(".") + 1) : key);
+  const shared = Math.max(keys.filter(known).length, keys.filter((key) => known(unrooted(key))).length);
+  return shared * 2 < keys.length;
+}
+
+// Validates a "files" pattern and returns its parts. Throws a one-line error.
+export function parsePattern(pattern) {
+  if (typeof pattern !== "string" || !pattern) throw new Error('"files" must be a path with one [locale] placeholder, for example "lib/l10n/app_[locale].arb".');
+  const name = basename(pattern);
+  const count = pattern.split(LOCALE_PLACEHOLDER).length - 1;
+  if (count === 0) throw new Error(`"files" (${pattern}) needs a ${LOCALE_PLACEHOLDER} placeholder in the file name, for example "lib/l10n/app_[locale].arb".`);
+  if (!name.includes(LOCALE_PLACEHOLDER)) {
+    throw new Error(`"files" (${pattern}) has ${LOCALE_PLACEHOLDER} in a directory name. One directory per locale is not supported yet: ${LOCALE_PLACEHOLDER} must be in the file name.`);
+  }
+  if (count > 1) throw new Error(`"files" (${pattern}) must contain ${LOCALE_PLACEHOLDER} exactly once, in the file name.`);
+  const at = name.indexOf(LOCALE_PLACEHOLDER);
+  const suffix = name.slice(at + LOCALE_PLACEHOLDER.length);
+  if (!suffix.startsWith(".") && !extname(suffix)) {
+    throw new Error(`"files" (${pattern}) must end with a file extension after ${LOCALE_PLACEHOLDER}.`);
+  }
+  formatForFile(pattern);
+  return { dir: dirname(pattern), prefix: name.slice(0, at), suffix };
+}
+
+/**
+ * @param {{ source: string, messagesDir: string, files?: string|null, locales?: string[]|null }} paths from resolvePaths()
+ */
+export function catalogLayout({ source, messagesDir, files = null, locales = null }) {
+  // Without a pattern, a source file with any other name is JSON, as it
+  // always was: locales/en, en.json5, messages.en.
+  let format = FORMATS[0];
+  let unknownExtension = false;
+  try {
+    format = formatForFile(files ?? source);
+  } catch (error) {
+    if (files) throw error;
+    unknownExtension = true;
+  }
+  // The layout autoglot has always had. Nothing about it may change.
+  const legacyJson = !files && format.name === "json";
+  const allow = locales ? new Set(locales) : null;
+  const { dir, prefix, suffix } = files
+    ? parsePattern(files)
+    : { dir: messagesDir, prefix: "", suffix: legacyJson ? ".json" : extname(source) };
+  const localeOf = (name) => {
+    if (name.length < prefix.length + suffix.length || !name.startsWith(prefix) || !name.endsWith(suffix)) return null;
+    const locale = name.slice(prefix.length, name.length - suffix.length);
+    if (allow) return allow.has(locale) ? locale : null;
+    return legacyJson || isLocaleName(locale) ? locale : null;
+  };
+  // In directory order, as the file system returns them. With a "locales"
+  // list, exactly the listed locales, whether their files exist yet or not.
+  const names = () => {
+    const found = existsSync(dir) ? readdirSync(dir).map(localeOf).filter((locale) => locale !== null) : [];
+    return allow ? [...new Set([...found, ...allow])] : found;
+  };
+  return {
+    format,
+    legacyJson,
+    // True when the source file's extension names no format and JSON is assumed.
+    unknownExtension,
+    // The "locales" list of the config, or null when catalogs are discovered.
+    allowlist: allow,
+    // The spelling this format's tools expect in a file name: Flutter and
+    // Java write pt_BR, Rails writes pt-BR. JSON names are left as given.
+    spell: (locale) => (format.name === "arb" || format.name === "properties" ? locale.replaceAll("-", "_")
+      : format.name === "yaml" ? locale.replaceAll("_", "-") : locale),
+    dir,
+    prefix,
+    suffix,
+    // For messages: "app_[locale].arb".
+    pattern: `${prefix}${LOCALE_PLACEHOLDER}${suffix}`,
+    sourceLocale: legacyJson ? basename(source, ".json") : localeOf(basename(source)),
+    pathFor: (locale) => join(dir, `${prefix}${locale}${suffix}`),
+    localeOf,
+    names,
+    list: () => names().sort(),
+  };
+}

@@ -1,13 +1,17 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, readdirSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { catalogLayout, isForeignTarget } from "../../bin/catalogs.mjs";
+import { readCatalog } from "../../bin/formats/index.mjs";
+import { flatten, parseLockYaml } from "../../bin/helpers.mjs";
 import { resolvePaths } from "../../bin/config.mjs";
 
 const overrides = {
   source: process.env.AUTOGLOT_SOURCE,
   "messages-dir": process.env.AUTOGLOT_MESSAGES_DIR,
   "lock-file": process.env.AUTOGLOT_LOCK_FILE,
+  files: process.env.AUTOGLOT_FILES,
   config: process.env.AUTOGLOT_CONFIG,
   // The action passes these inputs under private AUTOGLOT_INPUT_* names, so
   // an input that was left empty cannot blank out AUTOGLOT_MODEL,
@@ -40,13 +44,38 @@ function run(command, args) {
 }
 
 if (process.argv[2] === "stage") {
-  const { source, messagesDir, lockFile } = resolvePaths(overrides);
+  // Stage the lock file and every catalog the layout names (any format),
+  // except the source. Same resolver as the translation run itself.
+  let paths, layout;
+  try {
+    paths = resolvePaths(overrides);
+    layout = catalogLayout(paths);
+  } catch (error) {
+    console.error(error.message);
+    process.exit(1);
+  }
+  const { source, messagesDir, lockFile } = paths;
   const files = existsSync(messagesDir)
     ? readdirSync(messagesDir, { withFileTypes: true })
-      .filter((entry) => entry.isFile() && entry.name.endsWith(".json"))
+      .filter((entry) => entry.isFile() && layout.localeOf(entry.name) !== null)
       .map((entry) => join(messagesDir, entry.name))
       .filter((path) => path !== source)
+      .filter(isCatalog)
     : [];
+  // The run skips a file that only looks like a catalog by its name (see
+  // isForeignTarget). Such a file is not staged either.
+  function isCatalog(path) {
+    if (layout.legacyJson || layout.allowlist) return true;
+    try {
+      const locale = layout.localeOf(path.slice(messagesDir.length + 1));
+      const sourceFlat = flatten(readCatalog(layout.format, source, { locale: layout.sourceLocale }).messages);
+      const lock = existsSync(lockFile) ? parseLockYaml(readFileSync(lockFile, "utf8")) : { hashes: {} };
+      return !isForeignTarget({ format: layout.format, locale, messages: readCatalog(layout.format, path, { locale }).messages, sourceFlat, lock });
+    } catch {
+      // A file that cannot be read was not written by the run.
+      return false;
+    }
+  }
   run("git", ["--literal-pathspecs", "add", "--", lockFile, ...files]);
 }
 
