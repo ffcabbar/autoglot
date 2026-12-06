@@ -349,6 +349,32 @@ test("JSON: a value outside a locale's namespaces keeps the hash recorded for it
   passed(p.run(["--check"]));
 });
 
+test("JSON: a key two spellings of one catalog record differently counts as recorded for an older source text", (t) => {
+  const p = project(t, {
+    "messages/en.json": { k: "New", j: "Joy" },
+    "messages/pt-br.json": { k: "Antigo", j: "Alegria" },
+    // Written as pt-BR, for the file that is now pt-br.json.
+    "translate.lock": `version: 1\nsource: messages/en.json\nhashes:\n  k: ${hash("New")}\nlocaleHashes:\n  pt-BR:\n    k: ${hash("Old")}\n`,
+  });
+  if (!p.exists("messages/pt-BR.json")) return t.skip("case-sensitive filesystem");
+  assert.match(failed(p.run(["--check"])).stdout, /Locales needing updates: pt-br\n/);
+
+  const result = passed(adopt(p));
+  // adopted, already current, missing, empty, source changed, target-only
+  assert.deepEqual(row(result.stdout, "pt-br"), [1, 0, 0, 0, 1, 0]);
+  // The older hash is kept, under the catalog's own spelling.
+  assert.deepEqual(p.lock().hashes, { k: hash("New"), j: hash("Joy") });
+  assert.deepEqual(p.lock().localeHashes, { "pt-br": { k: hash("Old") } });
+  const lock = p.read("translate.lock");
+  assert.match(passed(adopt(p)).stdout, /Nothing to adopt\./);
+  assert.equal(p.read("translate.lock"), lock);
+  assert.match(failed(p.run(["--check"])).stdout, /Locales needing updates: pt-br\n/);
+
+  assert.deepEqual(row(passed(adopt(p, "--include-changed")).stdout, "pt-br"), [1, 1, 0, 0, 0, 0]);
+  assert.equal(p.lock().localeHashes, undefined);
+  passed(p.run(["--check"]));
+});
+
 test("--adopt needs no provider, rejects a value, and cannot be combined with --check or the importer", (t) => {
   const p = project(t, { "messages/en.json": SOURCE, "messages/de.json": { bye: "Tschüss" } });
   p.write("replies.json", "[]");

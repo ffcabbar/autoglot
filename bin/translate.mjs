@@ -388,8 +388,9 @@ async function run() {
     return locale;
   }
 
+  const aliasConflicts = [];
   if (lock.localeHashes) {
-    lock.localeHashes = normalizeLocaleHashes(lock, resolveCatalogLocale);
+    lock.localeHashes = normalizeLocaleHashes(lock, resolveCatalogLocale, aliasConflicts);
   }
   const namespaceConfig = {
     namespaces: Object.fromEntries(Object.entries(config.namespaces).map(([name, locales]) => [
@@ -400,6 +401,16 @@ async function run() {
     pickAllowedSource(source, allowedTopLevelNamespaces(source, locale, namespaceConfig));
 
   const sourceHashes = new Map(Object.entries(sourceFlat).map(([key, value]) => [key, hash(value)]));
+  // To --adopt, the null of two spellings that disagree is not "never
+  // recorded": when one of them recorded an older source text, the
+  // translation may be out of date. It is read, and written back, as that
+  // older hash, so it is adopted only with --include-changed.
+  if (ADOPT) {
+    for (const { locale, key, recorded } of aliasConflicts) {
+      const older = recorded.find((h) => h !== null && h !== sourceHashes.get(key));
+      if (older !== undefined) lock.localeHashes[locale][key] = older;
+    }
+  }
   const newDelta = [];
   const changedDelta = [];
   for (const [key, h] of sourceHashes) {
@@ -995,7 +1006,10 @@ function recordedHash(lock, locale, key) {
   return Object.hasOwn(lock.hashes, key) ? lock.hashes[key] : null;
 }
 
-function normalizeLocaleHashes(lock, resolveCatalogLocale) {
+// A key that two spellings of one catalog record differently gets null: no
+// single hash, so a run sends it. Each of those keys is also added to
+// `conflicts` with the hashes the spellings recorded.
+function normalizeLocaleHashes(lock, resolveCatalogLocale, conflicts = []) {
   const groups = new Map();
   for (const locale of Object.keys(lock.localeHashes)) {
     const catalog = resolveCatalogLocale(locale);
@@ -1010,6 +1024,7 @@ function normalizeLocaleHashes(lock, resolveCatalogLocale) {
     const hashes = Object.fromEntries([...keys].map((key) => {
       // Each saved spelling implicitly inherits shared hashes for its other keys.
       const candidates = new Set(aliases.map((locale) => recordedHash(lock, locale, key)));
+      if (candidates.size > 1) conflicts.push({ locale: catalog, key, recorded: [...candidates] });
       return [key, candidates.size === 1 ? candidates.values().next().value : null];
     }));
     return [catalog, hashes];
