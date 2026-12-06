@@ -505,7 +505,7 @@ npx autoglot --adopt             # write translate.lock
 npx autoglot --dry-run           # what the next run will send
 ```
 
-`--adopt` makes no provider request and needs no API key or provider setting. It only writes the lock file, never a catalog. It works with `--config`, `--source`, `--messages-dir`, `--files`, `--lock-file` and `--locales`, and with every catalog format. It is a one-time local step, so the GitHub Action has no input for it: run it once, then commit `translate.lock`.
+`--adopt` makes no provider request and needs no API key or provider setting. A provider, model or endpoint set by a flag or the environment is not checked, but a config file that a run refuses (an API key in it, an unknown provider, a setting of the wrong type) stops it with the same message. It only writes the lock file, never a catalog. It works with `--config`, `--source`, `--messages-dir`, `--files`, `--lock-file` and `--locales`, and with every catalog format. It is a one-time local step, so the GitHub Action has no input for it: run it once, then commit `translate.lock`.
 
 For each target locale it prints how many keys were:
 
@@ -513,22 +513,23 @@ For each target locale it prints how many keys were:
 |---|---|---|
 | adopted | The target has a translation, and the lock did not record it as current. It is now recorded as a translation of the current source text. | not sent |
 | already current | The lock already records the current source text. Left as it is. | not sent |
-| missing | The target does not have the key. | sent |
+| missing | The target does not have the key. It stays recorded as untranslated for this locale, so it is sent even if a value for it appears in the file before the next run. | sent |
 | empty | The target has an empty string for real source text, or a value that is not text. Adopted only when `allowEmptyTranslations` is set (empty strings). | sent |
 | source changed | The lock records an older source text for this key, so the translation may be out of date. Not adopted unless you pass `--include-changed`. | sent |
 | target-only | The target has a key the source does not have, or one outside the locale's `namespaces`. Not touched by `--adopt`. | removed |
 
-After the table it says how many keys the next run sends, per locale.
+After the table it says how many keys the next run sends, per locale. With `--dry-run` nothing is written, and it says what the next run would send after adopting.
 
 What to know before you run it:
 
 - **autoglot cannot tell whether a translation is up to date.** With no lock history there is nothing to compare against, so every translation found is accepted as a translation of the source text as it is now. If someone changed an English string after it was translated, that translation is now recorded as current and stays as it is until the English string changes again. If you know which strings changed, delete their keys from the target files before adopting and they will be translated.
 - **With lock history, the default is the careful one.** A key whose source text changed since the lock recorded it is left pending. `--adopt --include-changed` accepts those translations too; use it when you have updated them by hand.
 - **A target value that is a copy of the source text is adopted like any other.** The output counts the adopted values that are identical to the source, because they may be untranslated placeholders. Delete the ones that are, and the next run translates them.
+- **A key that some target lacks is recorded per locale until that target has it.** It stays out of the shared hashes in `translate.lock` and is recorded for each locale that has a translation, so the lacking locale still gets it even if a value appears in its file first (an extraction tool that writes empty strings, a merge, a copied English string). Until that locale is translated, `--check` lists such keys under `Delta keys` and exits with status `1`, every run counts them as new source keys, and the lock holds an entry per locale for each of them. The entries fold into the shared hashes on the run that translates the lacking locale. A target that is still empty, such as one just created with `autoglot add`, holds back every key this way.
 - **The next run removes target-only keys.** This is what every run does, with or without `--adopt`, and it can be a surprise in an existing project: a `de.yml` that holds 500 rails-i18n keys next to an `en.yml` with 20 keeps only those 20. The adopt output counts these keys per locale. Add the keys you need to the source catalog first, or keep that file out of the catalog directory. The first time a run writes a target file it also puts the keys in the source's order and, outside JSON, drops the file's comments. Commit your target files before the first run and review the diff.
 - **A file that is not treated as a target is not adopted.** Outside the JSON default layout, a file with no lock history whose keys are mostly not source keys is skipped (see [File names](#file-names)). If it is a translation, list it in `"locales"`, and read the previous point first.
-- A target that cannot be read is reported and not adopted. The other locales are adopted, and the command exits with status `1`.
-- An existing lock keeps everything it records. Without `--include-changed`, `--adopt` only adds to it. Running `--adopt` twice changes nothing the second time.
+- A target that cannot be read is reported and not adopted. The other locales are adopted, the plan after the table covers only them, and the command exits with status `1`.
+- An existing lock keeps everything it records. Without `--include-changed`, `--adopt` only adds to it. A value outside a locale's `namespaces` stays in its file, so it keeps the hash the lock recorded for it. Running `--adopt` twice changes nothing the second time.
 - `--adopt --locales=de` adopts German only. The other locales stay pending until they are adopted or translated.
 
 `autoglot doctor` and `autoglot init` point here when they find translated targets and a lock file with no history.
