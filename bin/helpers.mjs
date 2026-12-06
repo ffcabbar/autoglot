@@ -79,6 +79,52 @@ export function chunk(arr, size) {
   return out;
 }
 
+// --- translate.lock ---------------------------------------------------------
+// The lock is a small YAML subset. Since 0.1 an entry is a plain
+// "  <key>: <md5>" line, which cannot hold every key: an empty key, a key that
+// starts with "#" (read back as a comment), one with a line break, "__proto__"
+// and one with an unpaired surrogate (changed by the UTF-8 round trip) were
+// lost on the next read and translated again on every run. Those keys, and
+// only those, are written as JSON strings in sections of their own
+// (quotedHashes, quotedLocaleHashes). Every key the plain line already stored
+// keeps its plain line and the plain sections are read by the same rules, so
+// existing lock files read and write byte for byte as before, and a release
+// that predates the quoted sections skips them as unknown sections instead of
+// misreading their lines.
+
+const LINE_BREAK = /[\n\r\u2028\u2029]/;
+const PLAIN_LOCALE = /^[a-z0-9-]+$/i;
+const QUOTED_HEADER = /^ {2}(".*"):[ \t]*$/;
+const QUOTED_ENTRY = /^(".*"):[ \t]+(\S+)[ \t]*$/;
+
+function isPlainLockKey(key) {
+  return key !== "" && key !== "__proto__" && !LINE_BREAK.test(key) && !/^\s*#/.test(key) && key.isWellFormed();
+}
+
+// JSON string, plus escapes for the characters editors and Git tooling may
+// treat as line breaks or strip. Also a valid YAML double-quoted scalar.
+function quoteLockString(s) {
+  return JSON.stringify(s).replace(/[\u007f-\u009f\u2028\u2029\ufeff]/g,
+    (c) => "\\u" + c.charCodeAt(0).toString(16).padStart(4, "0"));
+}
+
+// Reads back only what quoteLockString writes; anything else is dropped so a
+// hash is never attached to a key it was not written for.
+function unquoteLockString(text) {
+  try {
+    const s = JSON.parse(text);
+    return typeof s === "string" && quoteLockString(s) === text ? s : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+// Plain assignment would drop "__proto__" or replace the prototype.
+function setOwn(obj, key, value) {
+  Object.defineProperty(obj, key, { value, writable: true, enumerable: true, configurable: true });
+  return value;
+}
+
 export function parseLockYaml(raw, defaultSource = "") {
   const lock = { version: 1, source: defaultSource, hashes: {} };
   let section;
@@ -93,7 +139,7 @@ export function parseLockYaml(raw, defaultSource = "") {
       if (m) { lock.version = Number(m[1]); continue; }
       m = line.match(/^source:\s*(.+?)\s*$/);
       if (m) { lock.source = m[1]; continue; }
-      section = line.match(/^(hashes|localeHashes):\s*$/)?.[1];
+      section = line.match(/^(hashes|localeHashes|quotedHashes|quotedLocaleHashes):\s*$/)?.[1];
     } else if (section === "hashes") {
       const m = line.match(/^\s{2}(.+):\s*(\S+)\s*$/);
       if (m) lock.hashes[m[1]] = m[2];
@@ -106,23 +152,66 @@ export function parseLockYaml(raw, defaultSource = "") {
       }
       const entry = line.match(/^ {4}(.+):\s*(\S+)\s*$/);
       if (locale && entry) locale[entry[1]] = entry[2] === "null" ? null : entry[2];
+    } else if (section === "quotedHashes") {
+      const m = line.startsWith('  "') && line.slice(2).match(QUOTED_ENTRY);
+      const key = m ? unquoteLockString(m[1]) : undefined;
+      if (key !== undefined) setOwn(lock.hashes, key, m[2]);
+    } else if (section === "quotedLocaleHashes") {
+      if (/^ {2}\S/.test(line)) {
+        const name = unquoteLockString(line.match(QUOTED_HEADER)?.[1] ?? "");
+        locale = undefined;
+        if (name === undefined) continue;
+        lock.localeHashes ??= {};
+        locale = Object.hasOwn(lock.localeHashes, name) ? lock.localeHashes[name] : setOwn(lock.localeHashes, name, {});
+        continue;
+      }
+      const m = line.startsWith('    "') && line.slice(4).match(QUOTED_ENTRY);
+      const key = m ? unquoteLockString(m[1]) : undefined;
+      if (locale && key !== undefined) setOwn(locale, key, m[2] === "null" ? null : m[2]);
     }
   }
   return lock;
 }
 
 export function dumpLockYaml(lock) {
-  let out = `version: ${lock.version}\nsource: ${lock.source}\nhashes:\n`;
+  const source = String(lock.source);
+  let out = "version: " + lock.version + "\n";
+  // The reader falls back to the configured path when the line is absent; a
+  // path with a line break would otherwise add lines of its own to the file.
+  if (!source.includes("\n")) out += "source: " + source + "\n";
+  out += "hashes:\n";
+  let quoted = "";
   for (const key of Object.keys(lock.hashes)) {
-    out += `  ${key}: ${lock.hashes[key]}\n`;
+    if (isPlainLockKey(key)) out += "  " + key + ": " + lock.hashes[key] + "\n";
+    else quoted += "  " + quoteLockString(key) + ": " + lock.hashes[key] + "\n";
   }
-  if (Object.keys(lock.localeHashes ?? {}).length) {
-    out += "localeHashes:\n";
-    for (const [locale, hashes] of Object.entries(lock.localeHashes)) {
-      out += `  ${locale}:\n`;
-      for (const [key, value] of Object.entries(hashes)) out += `    ${key}: ${value}\n`;
+  if (quoted) out += "quotedHashes:\n" + quoted;
+  // A locale the plain header can name always keeps that header, so earlier
+  // releases still see the locale. Its quoted entries come before the locales
+  // that are quoted whole, the order they are read back in, so writing a lock
+  // that was just read changes nothing.
+  let plainLocales = "";
+  let quotedLocales = "";
+  let quotedOnlyLocales = "";
+  for (const [locale, hashes] of Object.entries(lock.localeHashes ?? {})) {
+    // A locale name the plain header cannot hold moves with all its entries.
+    const plainName = PLAIN_LOCALE.test(locale);
+    const entries = Object.entries(hashes);
+    let plain = "";
+    quoted = "";
+    for (const [key, value] of entries) {
+      if (plainName && isPlainLockKey(key)) plain += "    " + key + ": " + value + "\n";
+      else quoted += "    " + quoteLockString(key) + ": " + value + "\n";
     }
+    if (plainName) plainLocales += "  " + locale + ":\n" + plain;
+    if (plainName && !quoted) continue;
+    quoted = "  " + quoteLockString(locale) + ":\n" + quoted;
+    if (plainName) quotedLocales += quoted;
+    else quotedOnlyLocales += quoted;
   }
+  quotedLocales += quotedOnlyLocales;
+  if (plainLocales) out += "localeHashes:\n" + plainLocales;
+  if (quotedLocales) out += "quotedLocaleHashes:\n" + quotedLocales;
   return out;
 }
 
@@ -223,14 +312,13 @@ export function parseLanguineLock(raw) {
 // a key segment and flattens arrays to `key[0]`, `key[1].title`, …; autoglot
 // hashes a whole array as one value, so array entries cannot be carried over.
 // Only keys present in the source are returned, so nothing stale reaches the
-// lock file. Returns { hashes, arrays, unstorable, stale } where everything
-// but `hashes` lists the Languine keys that were left out.
+// lock file. Returns { hashes, arrays, stale } where `arrays` and `stale` list
+// the Languine keys that were left out.
 export function mapLanguineHashes(source, entries) {
   const flat = flatten(source);
   const hashes = {};
   const used = new Set();
   const arrayPrefixes = [];
-  const unstorable = [];
   (function walk(obj, languinePrefix, prefix) {
     for (const [k, v] of Object.entries(obj)) {
       const escaped = k.replaceAll(".", "\\.");
@@ -240,12 +328,7 @@ export function mapLanguineHashes(source, entries) {
       else if (v && typeof v === "object") walk(v, languineKey, key);
       else if (typeof v === "string" && entries.has(languineKey) && !used.has(languineKey) && flat[key] === v) {
         used.add(languineKey);
-        const h = entries.get(languineKey);
-        // Skip keys translate.lock cannot represent (for example a key with a
-        // line break) rather than writing lines that read back as other keys.
-        const stored = parseLockYaml(dumpLockYaml({ version: 1, source: "-", hashes: { [key]: h } })).hashes;
-        if (Object.keys(stored).length === 1 && Object.hasOwn(stored, key) && stored[key] === h) hashes[key] = h;
-        else unstorable.push(languineKey);
+        hashes[key] = entries.get(languineKey);
       }
     }
   })(source, "", "");
@@ -256,7 +339,7 @@ export function mapLanguineHashes(source, entries) {
     if (arrayPrefixes.some((p) => languineKey.startsWith(p))) arrays.push(languineKey);
     else stale.push(languineKey);
   }
-  return { hashes, arrays, unstorable, stale };
+  return { hashes, arrays, stale };
 }
 
 export function allowedTopLevelNamespaces(source, locale, cfg) {
