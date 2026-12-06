@@ -8,10 +8,10 @@
 //                  for example lib/l10n/app_[locale].arb
 // The format comes from the extension (see ./formats/index.mjs).
 
-import { existsSync, readdirSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { basename, dirname, extname, join } from "node:path";
-import { flatten } from "./helpers.mjs";
-import { FORMATS, formatForFile } from "./formats/index.mjs";
+import { flatten, parseLockYaml } from "./helpers.mjs";
+import { FORMATS, formatForFile, readCatalog } from "./formats/index.mjs";
 import { sameLocale } from "./formats/shared.mjs";
 
 export const LOCALE_PLACEHOLDER = "[locale]";
@@ -86,6 +86,39 @@ export function isForeignTarget({ format, locale, target, source, lock }) {
   const unrooted = (key) => (format.checkTarget && key.includes(".") ? key.slice(key.indexOf(".") + 1) : key);
   const shared = Math.max(keys.filter(known).length, keys.filter((key) => known(unrooted(key))).length);
   return shared * 2 < keys.length;
+}
+
+// The target catalogs that already hold a translation of at least one source
+// message while the lock file records nothing. A first run would translate
+// all of it again and overwrite it; `--adopt` records it as current instead.
+// For `init` and `doctor`. Never throws: a file that cannot be read is the
+// run's to report. `source` is what readCatalog returns for the source file.
+export function unadoptedTargets({ layout, lockFile, source, sourcePath }) {
+  try {
+    if (existsSync(lockFile)) {
+      const lock = parseLockYaml(readFileSync(lockFile, "utf8"));
+      if (Object.keys(lock.hashes).length || Object.keys(lock.localeHashes ?? {}).length) return [];
+    }
+    const sourceKeys = Object.entries(flatten(source.messages)).filter(([, value]) => typeof value === "string" && value.trim() !== "").map(([key]) => key);
+    return layout.list().filter((locale) => {
+      if (basename(layout.pathFor(locale)) === basename(sourcePath)) return false;
+      try {
+        const target = readCatalog(layout.format, layout.pathFor(locale), { locale });
+        if (!layout.legacyJson && !layout.allowlist && isForeignTarget({ format: layout.format, locale, target, source, lock: { hashes: {} } })) return false;
+        const flat = flatten(target.messages);
+        return sourceKeys.some((key) => Object.hasOwn(flat, key) && typeof flat[key] === "string" && flat[key].trim() !== "");
+      } catch {
+        return false;
+      }
+    });
+  } catch {
+    return [];
+  }
+}
+
+// What `init` and `doctor` say about them.
+export function adoptHint(locales) {
+  return `${locales.length} target ${locales.length === 1 ? "catalog already holds" : "catalogs already hold"} translations (${locales.join(", ")}) and the lock file records none of them, so the first run would translate every key again and overwrite them. Run \`npx autoglot --adopt\` first to record them as current.`;
 }
 
 // Validates a "files" pattern and returns its parts. Throws a one-line error.

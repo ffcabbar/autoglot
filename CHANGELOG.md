@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- `--adopt`: records the translations a project already has as current in `translate.lock`, so the first run sends only the keys that are missing instead of translating everything again and overwriting reviewed translations. It makes no provider request, needs no API key, and writes only the lock file; a config file that a run refuses (an API key in it, for example) stops it with the same message. Works with every catalog format and with `--locales` and `--dry-run`. Keys that are missing or empty in a target stay pending for that locale, even if a value appears in its file before the next run (unless the lock already recorded them as translated there): a key that some target lacks is recorded only for the locales that have it, and `--check` lists it as a delta key until the lacking locale is translated. With an existing lock, a key whose source text changed since it was recorded is not adopted unless `--include-changed` is passed, and nothing already recorded is changed or removed. The output lists per locale what was adopted, what the next run will send and how many target-only keys the next run will remove. `autoglot init` and `autoglot doctor` point at it when targets hold translations and the lock has no history. See "Adopting existing translations" in the README.
+
 ## [0.6.2] - 2026-12-07
 
 ### Fixed

@@ -7,7 +7,7 @@ import { readFileSync, existsSync, readdirSync, statSync } from "node:fs";
 import { join, relative, basename } from "node:path";
 import { ok, warn, err, info, step } from "./prompts.mjs";
 import { resolvePaths, parseSharedFlags, findRepoRoot } from "./config.mjs";
-import { catalogLayout, isForeignTarget, noTargetsMessage } from "./catalogs.mjs";
+import { adoptHint, catalogLayout, isForeignTarget, noTargetsMessage, unadoptedTargets } from "./catalogs.mjs";
 import { readCatalog } from "./formats/index.mjs";
 import { parseLockYaml } from "./helpers.mjs";
 import { GENERIC_KEY_ENV, keyNames, resolveApiKey, resolveProvider } from "./providers/index.mjs";
@@ -123,6 +123,9 @@ export async function run(argv = []) {
     } else {
       ok(`${targets.length} target locale${targets.length === 1 ? "" : "s"}: ${targets.join(", ")}`);
     }
+    // 3b. Translations that exist but that no lock file knows about.
+    const unadopted = sourceCatalog ? unadoptedTargets({ layout, lockFile: paths.lockFile, source: sourceCatalog, sourcePath: paths.source }) : [];
+    if (unadopted.length) w(adoptHint(unadopted));
   }
 
   // 4. Workflow — walk up to repo root, scan all .github/workflows/*.{yml,yaml}

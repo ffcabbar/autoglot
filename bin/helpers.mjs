@@ -365,6 +365,63 @@ export function pickAllowedSource(source, allowedNs) {
   return out;
 }
 
+// --- Adopting existing translations (--adopt) -------------------------------
+// Sorts the keys one locale may hold into what --adopt does with each of
+// them. Nothing here reads a file or the lock: the caller passes the flat
+// source and target catalogs, the source hashes and `recorded(key)`, the hash
+// the lock holds for this locale (null when it holds none).
+//
+//   current  the lock already records the current source text: left alone.
+//   adopt    present in the target with a usable value and not current: the
+//            translation is accepted as a translation of the current source.
+//   changed  present and usable, but the lock records an older source text,
+//            so the translation may be stale. Skipped unless includeChanged.
+//   empty    present, but not a usable translation: an empty string for real
+//            source text (unless allowEmpty), or a value that is not text.
+//   missing  not in the target.
+//
+// `held` lists the keys whose recorded hash must stay as it is, so that the
+// next run still sends them: every `changed` and `empty` key, and a missing
+// key with an older recorded hash. `free` lists the missing keys that have
+// no history; --adopt keeps them unrecorded too. `staleAdopted` counts adopted
+// keys that had an older recorded hash, `identical` the adopted values equal
+// to the source text.
+export function classifyAdoption({ keys, source, target, sourceHashes, recorded, includeChanged = false, allowEmpty = false }) {
+  const out = { current: [], adopt: [], changed: [], empty: [], missing: [], held: [], free: [], staleAdopted: 0, identical: 0 };
+  for (const key of keys) {
+    const h = sourceHashes.get(key);
+    const was = recorded(key);
+    if (!Object.hasOwn(target, key)) {
+      out.missing.push(key);
+      if (was === null) out.free.push(key);
+      else if (was !== h) out.held.push(key);
+    } else if (was === h) {
+      out.current.push(key);
+    } else if (!isUsableTranslation(source[key], target[key], allowEmpty)) {
+      out.empty.push(key);
+      out.held.push(key);
+    } else if (was !== null && !includeChanged) {
+      out.changed.push(key);
+      out.held.push(key);
+    } else {
+      out.adopt.push(key);
+      if (was !== null) out.staleAdopted++;
+      if (typeof source[key] === "string" && source[key].trim() !== "" && target[key] === source[key]) out.identical++;
+    }
+  }
+  return out;
+}
+
+// The same rule the run applies to a model's reply: text is translated by
+// text, and real text is never translated by an empty string. A source value
+// that is not text (a number or a list in a JSON catalog) is matched by any
+// value except null.
+function isUsableTranslation(sourceValue, targetValue, allowEmpty) {
+  if (typeof sourceValue !== "string") return targetValue !== null && targetValue !== undefined;
+  if (typeof targetValue !== "string") return false;
+  return allowEmpty || sourceValue.trim() === "" || targetValue.trim() !== "";
+}
+
 // pLimit — minimal zero-dep concurrency limiter.
 // Returns a function that, when invoked with a thunk `() => Promise<T>`,
 // queues it and resolves with the eventual value. At most `n` thunks

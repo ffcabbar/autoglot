@@ -71,6 +71,8 @@ For a dry run with existing catalogs, see the [basic example](https://github.com
 
 Run `npx autoglot init` in your app directory and choose your target locales. To set them without prompts, use `npx --yes autoglot@0.6.2 init --locales=de,pt-BR`. Setup creates missing files and skips existing paths. Add `--install` to install the suggested runtime libraries. If that install fails, unattended setup exits with an error after printing the retry command.
 
+If the app already has translated catalogs, run `npx autoglot --adopt` before the first translation run. Without it, the first run translates every key again and overwrites them. See [Adopting existing translations](#adopting-existing-translations).
+
 For GitHub automation, add `ANTHROPIC_API_KEY` to your repository secrets before pushing changes to the source catalog. To scaffold for another provider, pass `--provider=<name>`; setup then writes that provider to the config, uses its secret name in the workflow, and prints which secret to add. For a provider that runs on your machine, such as `ollama`, setup skips the GitHub workflow, because a GitHub runner cannot reach it.
 
 ### Supported frameworks
@@ -363,7 +365,7 @@ Rules that hold for every format:
 - A source file that cannot be read stops the run before anything is sent or written.
 - A target file that cannot be read is reported with its file and line, left untouched and kept pending. The other locales are still translated, and the run exits with status `1`.
 - Every ARB, YAML and `.properties` file is checked before it is written: it must read back as exactly the translations it was made from, whatever characters a translation contains. JSON files are written as before, without this check.
-- **First run on a project that already has translations.** `translate.lock` is what tells autoglot that a translation is current. Without a lock file, the first run translates every key again and overwrites the translations already in the target files, and it removes keys that only a target has. This is how JSON projects have always behaved. Commit your target files before the first run and review the diff.
+- **First run on a project that already has translations.** `translate.lock` is what tells autoglot that a translation is current. Without a lock file, the first run translates every key again and overwrites the translations already in the target files. Run `npx autoglot --adopt` first to record them as current: see [Adopting existing translations](#adopting-existing-translations). Every run, adopted or not, removes keys that only a target has. Commit your target files before the first run and review the diff.
 - A key that exists only in a target file is removed on the next write (with one exception for Rails plural forms, below), and comments in target files are not kept.
 - Target files are written with LF line endings. Source files may use LF or CRLF.
 - Files other than JSON must be valid UTF-8.
@@ -454,6 +456,8 @@ Files are read the way `java.util.Properties` reads them: `key=value`, `key:valu
 --lock-file=<path>       Override config.lockFile.
 --config=<path>          Custom config file path.
 --import-languine[=path] Seed the lock file from languine.lock.
+--adopt                  Record the translations already in the target files as current. No AI call.
+--include-changed        With --adopt: also accept translations of keys whose source text changed.
 --summary-path=<path>   Write the Markdown translation summary here.
 -v, --version            Print version and exit.
 -h, --help               Print help and exit.
@@ -491,6 +495,45 @@ Any model id is accepted, for every provider. autoglot has built-in prices for t
 
 `pricing` is in USD per 1M tokens. It also overrides the built-in price of a listed model. The estimate uses the input and output token counts the provider reports and does not account for cache or batch discounts.
 
+## Adopting existing translations
+
+A project that already has translated catalogs but no `translate.lock` looks untranslated to autoglot: the lock file is what records that a translation is current. Without it, the first run sends every key again and replaces the translations you have. `--adopt` records what is already there, so the first run sends only what is missing.
+
+```bash
+npx autoglot --adopt --dry-run   # print the plan, write nothing
+npx autoglot --adopt             # write translate.lock
+npx autoglot --dry-run           # what the next run will send
+```
+
+`--adopt` makes no provider request and needs no API key or provider setting. A provider, model or endpoint set by a flag or the environment is not checked, but a config file that a run refuses (an API key in it, an unknown provider, a setting of the wrong type) stops it with the same message. It only writes the lock file, never a catalog. It works with `--config`, `--source`, `--messages-dir`, `--files`, `--lock-file` and `--locales`, and with every catalog format. It is a one-time local step, so the GitHub Action has no input for it: run it once, then commit `translate.lock`.
+
+For each target locale it prints how many keys were:
+
+| Column | Meaning | Next run |
+|---|---|---|
+| adopted | The target has a translation, and the lock did not record it as current. It is now recorded as a translation of the current source text. | not sent |
+| already current | The lock already records the current source text. Left as it is. | not sent |
+| missing | The target does not have the key. Unless the lock already records it as translated for this locale, it stays recorded as untranslated there, so it is sent even if a value for it appears in the file before the next run. | sent |
+| empty | The target has an empty string for real source text, or a value that is not text. Adopted only when `allowEmptyTranslations` is set (empty strings). | sent |
+| source changed | The lock records an older source text for this key, so the translation may be out of date. Not adopted unless you pass `--include-changed`. | sent |
+| target-only | The target has a key the source does not have, or one outside the locale's `namespaces`. Not touched by `--adopt`. | removed |
+
+After the table it says how many keys the next run sends, per locale. With `--dry-run` nothing is written, and it says what the next run would send after adopting.
+
+What to know before you run it:
+
+- **autoglot cannot tell whether a translation is up to date.** With no lock history there is nothing to compare against, so every translation found is accepted as a translation of the source text as it is now. If someone changed an English string after it was translated, that translation is now recorded as current and stays as it is until the English string changes again. If you know which strings changed, delete their keys from the target files before adopting and they will be translated.
+- **With lock history, the default is the careful one.** A key whose source text changed since the lock recorded it is left pending. `--adopt --include-changed` accepts those translations too; use it when you have updated them by hand.
+- **A target value that is a copy of the source text is adopted like any other.** The output counts the adopted values that are identical to the source, because they may be untranslated placeholders. Delete the ones that are, and the next run translates them.
+- **A key that some target lacks is recorded per locale until that target has it.** It stays out of the shared hashes in `translate.lock` and is recorded for each locale that has a translation, so the lacking locale still gets it even if a value appears in its file first (an extraction tool that writes empty strings, a merge, a copied English string). Until that locale is translated, `--check` lists such keys under `Delta keys` and exits with status `1`, every run counts them as new source keys, and the lock holds an entry per locale for each of them. The entries fold into the shared hashes on the run that translates the lacking locale. A target that is still empty, such as one just created with `autoglot add`, holds back every key this way. A key the lock already records as translated for a locale, such as one deleted from its file by hand after a run, is pending there only because it is missing, as it is without `--adopt`.
+- **The next run removes target-only keys.** This is what every run does, with or without `--adopt`, and it can be a surprise in an existing project: a `de.yml` that holds 500 rails-i18n keys next to an `en.yml` with 20 keeps only those 20. The adopt output counts these keys per locale. Add the keys you need to the source catalog first, or keep that file out of the catalog directory. The first time a run writes a target file it also puts the keys in the source's order and, outside JSON, drops the file's comments. Commit your target files before the first run and review the diff.
+- **A file that is not treated as a target is not adopted.** Outside the JSON default layout, a file with no lock history whose keys are mostly not source keys is skipped (see [File names](#file-names)). If it is a translation, list it in `"locales"`, and read the previous point first.
+- A target that cannot be read is reported and not adopted. The other locales are adopted, the plan after the table covers only them, and the command exits with status `1`.
+- An existing lock keeps everything it records. Without `--include-changed`, `--adopt` only adds to it. A value outside a locale's `namespaces` stays in its file, so it keeps the hash the lock recorded for it. Running `--adopt` twice changes nothing the second time.
+- `--adopt --locales=de` adopts German only. The other locales stay pending until they are adopted or translated.
+
+`autoglot doctor` and `autoglot init` point here when they find translated targets and a lock file with no history.
+
 ## Migrating from Languine
 
 ```bash
@@ -503,6 +546,8 @@ npx autoglot --dry-run
 To preview the import first, add `--dry-run`: `npx autoglot --import-languine=languine.lock --dry-run` prints the same report (how many hashes it would import, what it would leave out and the lock file it would write) and writes nothing. The import only creates a lock file. If the lock file (`translate.lock` by default) already exists and is not empty, the import and its preview stop with an error and leave it untouched, because replacing it would drop the history it records and the next run would translate those keys again. Move or delete it, then run the import again. They also stop with an error when the lock file cannot be written: its path is a directory, a symbolic link to a file that does not exist, under a regular file, or not writable. `--import-languine` cannot be combined with `--check` or `--locales`.
 
 After the import, keep your existing locale files and run `npx autoglot --dry-run`, the second command above, before replacing the Languine workflow. It previews the first translation run, writes nothing, and prints how many keys each locale would get. To see key names, run `npx autoglot --check`, which lists the new or changed source keys and the locales that need updates, and exits with status `1` while anything is pending.
+
+To keep your translations of the keys the import leaves out instead, run `npx autoglot --adopt` after the import (the import only creates a lock file, so it comes first). If you come from another tool, or have no `languine.lock`, `--adopt` alone is enough: see [Adopting existing translations](#adopting-existing-translations).
 
 ## How it works
 
