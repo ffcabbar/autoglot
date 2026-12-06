@@ -36,8 +36,8 @@ With Node.js 20 or newer, create an empty directory and preview German translati
 ```bash
 mkdir autoglot-demo
 cd autoglot-demo
-npx --yes autoglot@0.6.1 init --locales=de
-npx --yes autoglot@0.6.1 --dry-run
+npx --yes autoglot@0.6.2 init --locales=de
+npx --yes autoglot@0.6.2 --dry-run
 ```
 
 `init` creates the English and German JSON catalogs and `translate.config.json`. It also generates a GitHub workflow file that you can ignore for local use. The dry run exits with status `0` and includes these lines for the fresh starter catalog.
@@ -50,7 +50,7 @@ npx --yes autoglot@0.6.1 --dry-run
 To check whether translations are up to date, run this separately.
 
 ```bash
-npx --yes autoglot@0.6.1 --check
+npx --yes autoglot@0.6.2 --check
 ```
 
 On this fresh catalog, the check prints `Locales needing updates: de` and exits with status `1` because the German translations are pending. Both commands leave the catalogs and lock file untouched.
@@ -60,7 +60,7 @@ On this fresh catalog, the check prints `Locales needing updates: de` and exits 
 When you're ready to translate, edit `messages/en.json`, set `ANTHROPIC_API_KEY` in your environment, and run the CLI without a preview flag. This sends requests to Anthropic and can incur API charges.
 
 ```bash
-npx --yes autoglot@0.6.1
+npx --yes autoglot@0.6.2
 ```
 
 To translate with a different provider, see [Providers](#providers).
@@ -69,7 +69,7 @@ For a dry run with existing catalogs, see the [basic example](https://github.com
 
 ### Set up an existing app
 
-Run `npx autoglot init` in your app directory and choose your target locales. To set them without prompts, use `npx --yes autoglot@0.6.1 init --locales=de,pt-BR`. Setup creates missing files and skips existing paths. Add `--install` to install the suggested runtime libraries. If that install fails, unattended setup exits with an error after printing the retry command.
+Run `npx autoglot init` in your app directory and choose your target locales. To set them without prompts, use `npx --yes autoglot@0.6.2 init --locales=de,pt-BR`. Setup creates missing files and skips existing paths. Add `--install` to install the suggested runtime libraries. If that install fails, unattended setup exits with an error after printing the retry command.
 
 For GitHub automation, add `ANTHROPIC_API_KEY` to your repository secrets before pushing changes to the source catalog. To scaffold for another provider, pass `--provider=<name>`; setup then writes that provider to the config, uses its secret name in the workflow, and prints which secret to add. For a provider that runs on your machine, such as `ollama`, setup skips the GitHub workflow, because a GitHub runner cannot reach it.
 
@@ -587,7 +587,7 @@ See the [roadmap](ROADMAP.md) for upcoming work and the [open issues](https://gi
 
 Issues, PRs, and bug reports welcome. The codebase is intentionally tiny:
 
-- `bin/translate.mjs` (≈ 960 lines) — the translation engine
+- `bin/translate.mjs` (≈ 1,160 lines) — the translation engine
 - `bin/formats/` — one module per catalog format (JSON, ARB, YAML, `.properties`)
 - `bin/providers/` — one small module per wire format (Anthropic, OpenAI Responses, OpenAI-compatible Chat Completions, Gemini) plus the preset list
 - `bin/helpers.mjs` — pure helpers
