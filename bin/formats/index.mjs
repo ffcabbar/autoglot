@@ -54,7 +54,7 @@ export function formatForFile(path) {
 // both, which is left to the YAML reader.
 export function holdsJson(format, text) {
   if (format.name !== "properties" && format.name !== "yaml") return false;
-  const body = text.replace(/^﻿/, "").trim();
+  const body = text.replace(/^\ufeff/, "").trim();
   if (!body.startsWith("{")) return false;
   let value;
   try {

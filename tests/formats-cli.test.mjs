@@ -1025,7 +1025,7 @@ test("under a flat source, a file whose only key is its own name is a neighbour;
 const lockFor = (source, values) => ["version: 1", `source: ${source}`, "hashes:", ...Object.entries(values).map(([key, value]) => `  ${key}: ${hash(value)}`), ""].join("\n");
 
 test("a .properties or YAML source that holds JSON stops the run, --check and --dry-run before anything is written", (t) => {
-  const text = '﻿{\n  "hello": "Hello",\n  "nav": { "home": "Home" }\n}\n';
+  const text = '\ufeff{\n  "hello": "Hello",\n  "nav": { "home": "Home" }\n}\n';
   for (const [source, label, content = text] of [["messages/en.properties", "Java properties"], ["messages/en.properties", "Java properties", "{}\n"], ["config/locales/en.yml", "YAML"]]) {
     const dir = source.slice(0, source.lastIndexOf("/"));
     const ext = source.slice(source.lastIndexOf("."));
