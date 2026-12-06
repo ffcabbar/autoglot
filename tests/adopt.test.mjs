@@ -693,6 +693,48 @@ test("YAML: a neighbour left out by --locales gets no lock entry, so it is still
   }
 });
 
+test("YAML: a file left out by --locales that cannot be read gets no lock entry, so unrelated content later is still skipped", (t) => {
+  const p = project(t, {
+    "translate.config.json": { source: "locales/en.yml", messagesDir: "locales", namespaces: { admin: ["fr"] } },
+    "locales/en.yml": "title: Hello\nadmin:\n  panel: Panel\n",
+    "locales/fr.yml": "title: Bonjour\nadmin:\n  panel: Tableau\n",
+    "locales/id.yml": "x: *alias\n",
+  });
+  for (const flags of [["--dry-run"], []]) {
+    assert.match(passed(adopt(p, "--locales=fr", ...flags)).stdout, /Not selected, not adopted: id\./);
+  }
+  assert.equal(Object.hasOwn(p.lock().localeHashes ?? {}, "id"), false);
+  const other = "x: 1\ny: two\nz: three\n";
+  p.write("locales/id.yml", other);
+  const next = passed(p.run(["--dry-run"]));
+  assert.match(next.stderr, /Skipping locales.id\.yml: /);
+  assert.doesNotMatch(next.stdout, /id\s+→/);
+});
+
+test("--adopt keeps the lock as it is when no target can be read, and stops on a source in the wrong format", (t) => {
+  const lock = `version: 1\nsource: locales/en.yml\nhashes:\n  title: ${hash("Hello")}\n  gone: ${hash("Gone")}\nlocaleHashes:\n  de:\n    title: ${hash("Hi")}\n`;
+  const p = project(t, {
+    "translate.config.json": { source: "locales/en.yml", messagesDir: "locales" },
+    "locales/en.yml": "title: Hello\n",
+    "locales/de.yml": "title: *alias\n",
+    "translate.lock": lock,
+  });
+  for (const flags of [[], ["--include-changed"], ["--dry-run"]]) {
+    assert.match(failed(adopt(p, ...flags)).stderr, /1 target catalog could not be read and was left untouched: de\./);
+    assert.equal(p.read("translate.lock"), lock);
+  }
+  // A .properties source that holds JSON stops adoption as it stops a run.
+  const java = project(t, {
+    "translate.config.json": { files: "src/messages_[locale].properties" },
+    "src/messages_en.properties": JSON.stringify({ title: "Hello" }),
+    "src/messages_de.properties": "title=Hallo\n",
+  });
+  const run = failed(java.run(["--dry-run"]));
+  assert.match(run.stderr, /contains JSON, but its \.properties extension/);
+  assert.equal(failed(adopt(java)).stderr, run.stderr);
+  assert.equal(java.exists("translate.lock"), false);
+});
+
 test("YAML: an empty target gets no lock entry for a key outside its namespaces, so unrelated content later is still skipped", (t) => {
   const p = project(t, {
     "translate.config.json": { source: "locales/en.yml", messagesDir: "locales", namespaces: { admin: ["fr"] } },

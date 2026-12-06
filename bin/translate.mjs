@@ -516,22 +516,13 @@ async function run() {
   if (strandedNote) console.log(`[translate] ${strandedNote}`);
 
   if (ADOPT) {
-    // A file left out by --locales was not looked at above. One that is not a
-    // catalog must get no entry in the lock: history would make it a target.
-    const notSelected = discovered.filter((locale) => !selected.has(locale)).filter((locale) => {
-      if (CATALOGS.legacyJson || CATALOGS.allowlist) return true;
-      try {
-        const target = readCatalogFile(catalogPath(locale), locale);
-        return !isForeignTarget({ format: FORMAT, locale, target, source: { messages: source, meta: sourceMeta }, lock });
-      } catch {
-        // Missing or unreadable: pending, as in a run.
-        return true;
-      }
-    });
-    const tracked = new Set([...targets, ...notSelected]);
+    // The files --locales leaves out are sorted out as for a run, also for a
+    // dry run, whose plan must be the one an adoption carries out.
+    const unread = sortOutUnselected(true);
     adoptExisting({
-      plans, lock, sourceFlat, sourceHashes, sourceForLocale, notAdopted, skippedFiles, notSelected, unreadable,
-      unprocessed: new Set([...discovered, ...targets].filter((locale) => !foreign.has(locale) && tracked.has(locale))),
+      plans, lock, sourceFlat, sourceHashes, sourceForLocale, notAdopted, skippedFiles, unreadable, unread,
+      notSelected: discovered.filter((locale) => !selected.has(locale) && !foreign.has(locale)),
+      unprocessed: new Set([...discovered, ...targets].filter((locale) => !foreign.has(locale))),
       dryRun: Boolean(args["dry-run"]),
     });
     if (unreadable.length) throw new Fatal(unreadableNote);
@@ -561,25 +552,31 @@ async function run() {
   }
 
   const dryRun = Boolean(args["dry-run"]);
+  const unread = sortOutUnselected(!dryRun);
+
   // Outside the JSON default layout, a target whose file could not be read
   // may not be a catalog at all: it gets no lock history it did not have.
-  const unread = new Set(CATALOGS.legacyJson ? [] : unreadable);
   // A --locales run does not translate the other discovered files. One that
   // is a neighbour, not a catalog, must get no lock history either: with
-  // history, every later run would take it for a target and rewrite it. They
-  // are sorted out here, before anything is paid for, and a file that cannot
-  // be judged for any reason counts as unread.
-  if (!dryRun && !CATALOGS.legacyJson && !CATALOGS.allowlist) {
-    for (const locale of discovered) {
-      if (selected.has(locale)) continue;
-      try {
-        const target = readCatalogFile(catalogPath(locale), locale);
-        if (isForeignTarget({ format: FORMAT, locale, target, source: { messages: source, meta: sourceMeta }, lock })) foreign.add(locale);
-        else FORMAT.checkTarget?.({ meta: target.meta, sourceMeta, locale }, { file: displayPath(catalogPath(locale)) });
-      } catch {
-        unread.add(locale);
+  // history, every later run would take it for a target and rewrite it. When
+  // `classify` is set they are sorted out, before anything is paid for or
+  // recorded: a neighbour joins `foreign`, and a file that cannot be judged
+  // for any reason counts as unread. Returns the unread locales.
+  function sortOutUnselected(classify) {
+    const unread = new Set(CATALOGS.legacyJson ? [] : unreadable);
+    if (classify && !CATALOGS.legacyJson && !CATALOGS.allowlist) {
+      for (const locale of discovered) {
+        if (selected.has(locale)) continue;
+        try {
+          const target = readCatalogFile(catalogPath(locale), locale);
+          if (isForeignTarget({ format: FORMAT, locale, target, source: { messages: source, meta: sourceMeta }, lock })) foreign.add(locale);
+          else FORMAT.checkTarget?.({ meta: target.meta, sourceMeta, locale }, { file: displayPath(catalogPath(locale)) });
+        } catch {
+          unread.add(locale);
+        }
       }
     }
+    return unread;
   }
   // The endpoint is printed once on stdout: before the first request when
   // there is one, otherwise with the summary. The markdown always has it.
@@ -728,7 +725,7 @@ async function run() {
 // reads the catalogs and writes the lock file through saveLock(), the same
 // way a run does: a locale is saved as completed, except for the keys it has
 // to keep pending. No provider is called and no catalog file is written.
-function adoptExisting({ plans, lock, sourceFlat, sourceHashes, sourceForLocale, unprocessed, notSelected, notAdopted, skippedFiles, unreadable, dryRun }) {
+function adoptExisting({ plans, lock, sourceFlat, sourceHashes, sourceForLocale, unprocessed, notSelected, notAdopted, skippedFiles, unreadable, unread, dryRun }) {
   const say = (line) => console.log(`[translate] ${line}`);
   const lockName = displayPath(LOCK_FILE);
   const hasHistory = Object.keys(lock.hashes).length > 0 || Object.keys(lock.localeHashes ?? {}).length > 0;
@@ -790,7 +787,7 @@ function adoptExisting({ plans, lock, sourceFlat, sourceHashes, sourceForLocale,
     say(`Would adopt ${count(adopted, "translation")} in ${count(rows.filter((row) => row.adopted).length, "locale")} (dry-run: ${lockName} was not written).`);
   } else {
     const completed = new Map(rows.map(({ locale, keys }) => [locale, keys]));
-    saveLock(lock, sourceForLocale, sourceHashes, [], completed, new Set([...unprocessed].filter((locale) => !completed.has(locale))), { held });
+    saveLock(lock, sourceForLocale, sourceHashes, [], completed, new Set([...unprocessed].filter((locale) => !completed.has(locale))), { held, unread });
     say(`Adopted ${count(adopted, "translation")} in ${count(rows.filter((row) => row.adopted).length, "locale")} → ${lockName}`);
   }
 
