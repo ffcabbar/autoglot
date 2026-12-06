@@ -1,5 +1,5 @@
 name: 'autoglot'
-description: 'AI-powered i18n translation bot. Diff your en.json on every push, translate only what changed, commit the JSON files back. Open-source alternative to Languine, Lokalise, and Crowdin.'
+description: 'Translate changed i18n strings with AI on every push and commit them back. JSON, ARB, YAML, .properties. Open source.'
 branding:
   icon: 'globe'
   color: 'purple'

@@ -25,7 +25,7 @@ Plain-English comparison so people choosing between tools can pick fast. Pasteab
 | Migration path | `npx autoglot --import-languine` | n/a |
 | Best for | apps with JSON, ARB, YAML or `.properties` catalogs that want no server to run | teams that need many file formats or a dashboard, and are fine running a Vercel deployment |
 
-**Pick autoglot if:** you ship JSON locale files and want nothing to deploy: no server, no database, no login. One `npx` command and your own provider key.
+**Pick autoglot if:** you ship JSON, ARB, YAML or `.properties` locale files and want nothing to deploy: no server, no database, no login. One `npx` command and your own provider key.
 
 **Pick Languine if:** you have iOS/Android native apps, `.strings`, Android XML, PO, or Markdown content to translate, you want a dashboard, or you already run your stack on Vercel.
 
@@ -105,7 +105,7 @@ autoglot vs Languine — open-source i18n translation bot comparison
 
 **Meta description:**
 ```
-autoglot is a zero-dependency alternative to Languine with nothing to deploy. JSON, GitHub Action, your own model provider key. 5-minute setup.
+autoglot is a zero-dependency alternative to Languine with nothing to deploy. JSON, ARB, YAML and .properties catalogs, a GitHub Action, your own provider key.
 ```
 
 Repeat this pattern for each comparison page (`vs-lokalise`, `vs-crowdin`, etc.) at Stage 3. These pages rank for buying-intent queries.
