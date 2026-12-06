@@ -552,7 +552,11 @@ async function run() {
     if (!failure || completed.size) {
       const unprocessed = new Set([...discovered, ...targets].filter((locale) => !completed.has(locale) && !foreign.has(locale)));
       try {
-        saveLock(lock, sourceForLocale, sourceHashes, removed, completed, unprocessed);
+        // A run that updated no catalog has no reason to forget a hash: its
+        // source may be the wrong file, or read in the wrong format.
+        if (!saveLock(lock, sourceForLocale, sourceHashes, removed, completed, unprocessed, { keepHistory: !plans.length })) {
+          console.log(`[translate] ${displayPath(LOCK_FILE)} left unchanged: no target catalog was updated, and saving it would drop the hashes it records for keys the source does not have.`);
+        }
       } catch (error) {
         if (!failure) throw error;
         console.error(`[translate] Could not save translation progress: ${error.message}`);
@@ -817,7 +821,9 @@ function normalizeLocaleHashes(lock, resolveCatalogLocale) {
   }));
 }
 
-function saveLock(lock, sourceForLocale, sourceHashes, removed, completed, unprocessed) {
+// Returns false, writing nothing, when `keepHistory` is set and the new lock
+// would no longer record a hash the current one records.
+function saveLock(lock, sourceForLocale, sourceHashes, removed, completed, unprocessed, { keepHistory = false } = {}) {
   // Keep the v1 shared hash until every applicable locale has caught up.
   const pending = new Set();
   for (const locale of unprocessed) {
@@ -861,8 +867,19 @@ function saveLock(lock, sourceForLocale, sourceHashes, removed, completed, unpro
     return h !== (Object.hasOwn(hashes, key) ? hashes[key] : null);
   }
 
+  const next = { ...lock, source: LOCK_SOURCE, hashes, localeHashes };
+  if (keepHistory && forgetsHistory(lock, next)) return false;
   mkdirSync(dirname(LOCK_FILE), { recursive: true });
-  writeFileSync(LOCK_FILE, dumpLockYaml({ ...lock, source: LOCK_SOURCE, hashes, localeHashes }));
+  writeFileSync(LOCK_FILE, dumpLockYaml(next));
+  return true;
+}
+
+// True when `next` no longer records a hash that `lock` records: a shared
+// hash, or a locale's own hash that the shared ones would not give it.
+function forgetsHistory(lock, next) {
+  return Object.keys(lock.hashes).some((key) => !Object.hasOwn(next.hashes, key)) ||
+    Object.entries(lock.localeHashes ?? {}).some(([locale, hashes]) =>
+      Object.entries(hashes).some(([key, h]) => recordedHash(next, locale, key) !== h));
 }
 
 // loadConfig moved to ./config.mjs (shared with add/doctor; resolves

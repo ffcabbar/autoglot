@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - A `.properties` or YAML source file whose whole text is a JSON object now stops the run, `--check` and `--dry-run` with exit status 1 and a one-line error that says to rename it to `.json` (or set `"source"`). Nothing is written. Before, JSON in a `*.properties` source was read as `.properties` lines (keys such as `{` and `"hello"`), the run exited with status 0 and rewrote `translate.lock` with an empty `hashes:` map, so after a rename to `.json` every key was translated again. JSON in a YAML source already stopped the run, with a YAML syntax error. A YAML source that is just `{}` is still an empty catalog.
+- A run that updates no target catalog no longer rewrites `translate.lock` when the new lock would drop hashes the old one records. Before, a source read in the wrong format (JSON with comments in a `*.properties` file, for example) emptied the lock's `hashes:` map, and a run with no targets after a key was deleted from the source dropped that key's hash. The lock is now left byte-identical and the run prints `translate.lock left unchanged: …`. The first run that updates a target removes the hashes of deleted keys as before; until then `--check` lists them as removed source keys. A new project with no targets still gets its lock file.
 
 ## [0.6.1] - 2026-12-06
 

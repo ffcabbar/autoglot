@@ -626,6 +626,35 @@ test("check catches deleted keys, missing translations and orphans; pruning uses
   passed(f.run(["--check"]));
 });
 
+test("a run with no target catalog keeps the lock's hashes for deleted keys; the first run with a target drops them", (t) => {
+  const f = fixture(t, { a: "Hello" }, {}, { a: "Hello", gone: "Bye" });
+  const before = f.read("translate.lock");
+  const result = f.run();
+  passed(result);
+  assert.equal(f.read("translate.lock"), before);
+  assert.match(result.stdout, /^\[translate\] translate\.lock left unchanged: no target catalog was updated, and saving it would drop the hashes it records for keys the source does not have\.$/m);
+  const check = f.run(["--check"]);
+  assert.equal(check.status, 1);
+  assert.match(check.stdout, /Removed source keys: gone\n/);
+
+  // With a target, the deleted key leaves the lock and the catalog, with no request.
+  f.json("messages/de.json", { a: "Hallo", gone: "Tschüss" });
+  const pruned = f.run();
+  passed(pruned);
+  assert.doesNotMatch(pruned.stdout, /left unchanged/);
+  assert.deepEqual(f.requests(), []);
+  assert.deepEqual(f.locale("de"), { a: "Hallo" });
+  assert.equal(f.read("translate.lock"), `version: 1\nsource: messages/en.json\nhashes:\n  a: ${hash("Hello")}\n`);
+  passed(f.run(["--check"]));
+
+  // A new project with no target yet still gets its lock, as before.
+  const fresh = fixture(t, { a: "Hello" });
+  const first = fresh.run();
+  passed(first);
+  assert.doesNotMatch(first.stdout, /left unchanged/);
+  assert.equal(fresh.read("translate.lock"), "version: 1\nsource: messages/en.json\nhashes:\n");
+});
+
 test("dry-run makes no network requests or catalog writes, and CI keeps verbose logs", (t) => {
   const f = fixture(t, { key: "Hello" }, { es: {} });
   const result = f.run(["--dry-run", "--quiet", "--summary-path=plan.md"], { ci: true });

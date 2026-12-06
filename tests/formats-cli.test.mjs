@@ -1048,3 +1048,21 @@ test("a .properties or YAML source that holds JSON stops the run, --check and --
     }
   }
 });
+
+test("a source read in the wrong format, with no target catalog, leaves the lock byte-identical", (t) => {
+  // JSON with a comment and a trailing comma is not JSON, so it is read as .properties lines.
+  const lock = lockFor("messages/en.properties", { hello: "Hello", bye: "Bye" });
+  const p = project(t, {
+    "translate.config.json": { source: "messages/en.properties", messagesDir: "messages" },
+    "messages/en.properties": '{\n  // greeting\n  "hello": "Hello",\n  "bye": "Bye",\n}\n',
+    "translate.lock": lock,
+  });
+  const result = passed(p.run([]));
+  assert.equal(p.read("translate.lock"), lock);
+  assert.match(result.stdout, /^\[translate\] translate\.lock left unchanged: no target catalog was updated, and saving it would drop the hashes it records for keys the source does not have\.$/m);
+  // Written as .properties, the same keys are up to date.
+  p.write("messages/en.properties", "hello=Hello\nbye=Bye\n");
+  passed(p.run(["--check"]));
+  assert.doesNotMatch(passed(p.run([])).stdout, /left unchanged/);
+  assert.equal(p.read("translate.lock"), lock);
+});
