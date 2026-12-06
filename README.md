@@ -346,6 +346,8 @@ See [`examples/providers`](https://github.com/ffcabbar/autoglot/tree/main/exampl
 
 The format is chosen from the extension of the source file. Target files use the same extension. A source file with any other extension, or none, is read as JSON, as in earlier versions; a `files` pattern with an unsupported extension is an error.
 
+A JSON catalog keeps working only under a `.json` name. A `.properties` or YAML source whose whole text is a JSON object stops the run with an error that says to rename it. When a source in another format finds no target catalog but the catalog directory holds JSON catalogs named like targets (`de.json` next to `en.arb`), or the lock file records translations for locales that have no file, the run prints a line that names them and `--check` exits with status `1`. A run that updates no target catalog never removes hashes from the lock file.
+
 | Format | Extensions | What is translated | What a target file keeps | Limits |
 |---|---|---|---|---|
 | JSON | `.json` | Every value of a nested object | Source key order | Unchanged from earlier versions. |
