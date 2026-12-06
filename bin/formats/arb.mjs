@@ -149,6 +149,13 @@ function readArguments(text, quotes) {
   return message(0) && i === s.length ? out : null;
 }
 
+// The ICU readings of a value that has a plural or select in it, for formats
+// whose messages are only sometimes ICU. Empty for any other text.
+export function icuBranchingSets(value) {
+  return [icuArguments(value, { quotes: false }), icuArguments(value, { quotes: true })]
+    .filter((set) => set && [...set].some((name) => /,(?:plural|select|selectordinal)$/.test(name)));
+}
+
 // Every way the arguments of a value can be read. A translation is accepted
 // when one of its readings equals one of the source's.
 function placeholderSets(value) {

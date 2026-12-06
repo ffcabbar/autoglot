@@ -7,7 +7,7 @@ import { readFileSync, existsSync, readdirSync, statSync } from "node:fs";
 import { join, relative, basename } from "node:path";
 import { ok, warn, err, info, step } from "./prompts.mjs";
 import { resolvePaths, parseSharedFlags, findRepoRoot } from "./config.mjs";
-import { catalogLayout, isForeignTarget } from "./catalogs.mjs";
+import { catalogLayout, isForeignTarget, noTargetsMessage } from "./catalogs.mjs";
 import { readCatalog } from "./formats/index.mjs";
 import { parseLockYaml } from "./helpers.mjs";
 import { GENERIC_KEY_ENV, keyNames, resolveApiKey, resolveProvider } from "./providers/index.mjs";
@@ -116,7 +116,9 @@ export async function run(argv = []) {
       const file = relative(cwd, layout.pathFor(locale)) || layout.pathFor(locale);
       info(`${file} is not treated as a target: fewer than half of its keys are keys of the source catalog. autoglot will not write it. If it is a translation, list your target locales as "locales": [..., "${locale}"] in translate.config.json.`);
     }
-    if (targets.length === 0) {
+    if (targets.length === 0 && layout.allowlist) {
+      e(noTargetsMessage(paths.configPath));
+    } else if (targets.length === 0) {
       w(`No target locale files in ${relative(cwd, paths.messagesDir) || paths.messagesDir}/. Add some with \`autoglot add <locale>\`.`);
     } else {
       ok(`${targets.length} target locale${targets.length === 1 ? "" : "s"}: ${targets.join(", ")}`);

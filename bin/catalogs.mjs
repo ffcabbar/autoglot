@@ -47,6 +47,11 @@ export function parseLocaleList(locales) {
   return [...new Set(locales)];
 }
 
+// What the run and doctor say about a "locales" list with no target in it.
+export function noTargetsMessage(configPath) {
+  return `"locales" in ${configPath} lists no target locale. List the locales to translate into, for example ["de", "fr"], or remove "locales" to find target files by name.`;
+}
+
 // A file that looks like a catalog by name but is something else. A real
 // translation is a subset of the source: its keys are source keys, apart from
 // a few stale ones. So a file with messages, with no history in the lock, is
@@ -61,7 +66,13 @@ export function isForeignTarget({ format, locale, target, source, lock }) {
   const keys = every(target);
   if (!keys.length || Object.hasOwn(lock.localeHashes ?? {}, locale)) return false;
   const sourceKeys = new Set(every(source));
-  const known = (key) => sourceKeys.has(key) || Object.hasOwn(lock.hashes, key);
+  // A section the target has left empty (`home:` with nothing under it) is
+  // one value in the target and a group of keys in the source.
+  const sections = new Set();
+  for (const key of sourceKeys) {
+    for (let dot = key.indexOf("."); dot !== -1; dot = key.indexOf(".", dot + 1)) sections.add(key.slice(0, dot));
+  }
+  const known = (key) => sourceKeys.has(key) || sections.has(key) || Object.hasOwn(lock.hashes, key);
   // A copy of a rooted source file ("en:" inside es.yml) is a catalog with the
   // wrong root, which the format reports on its own.
   const unrooted = (key) => (format.checkTarget && key.includes(".") ? key.slice(key.indexOf(".") + 1) : key);
@@ -108,8 +119,14 @@ export function catalogLayout({ source, messagesDir, files = null, locales = nul
   // the legacy JSON layout, where names are compared as they always were.
   const same = (a, b) => (legacyJson ? a === b : sameLocale(a, b));
   const listed = locales ? (locale) => locales.some((entry) => same(entry, locale)) : null;
-  const spell = (locale) => (format.name === "arb" || format.name === "properties" ? locale.replaceAll("-", "_")
-    : format.name === "yaml" ? locale.replaceAll("_", "-") : locale);
+  // A new file also gets the usual letter case: fr-ca becomes fr_CA or fr-CA,
+  // zh-hans-cn becomes zh_Hans_CN. Existing files keep their own spelling.
+  const cased = (locale) => locale.split(/([-_])/).map((part, index) => (index === 0 ? part.toLowerCase()
+    : /^[A-Za-z]{4}$/.test(part) ? part[0].toUpperCase() + part.slice(1).toLowerCase()
+      : /^[A-Za-z]{2}$/.test(part) ? part.toUpperCase() : part)).join("");
+  const spell = (locale) => (legacyJson ? locale
+    : format.name === "arb" || format.name === "properties" ? cased(locale).replaceAll("-", "_")
+      : format.name === "yaml" ? cased(locale).replaceAll("_", "-") : cased(locale));
   const { dir, prefix, suffix } = files
     ? parsePattern(files)
     : { dir: messagesDir, prefix: "", suffix: legacyJson ? ".json" : extname(source) };
@@ -140,7 +157,9 @@ export function catalogLayout({ source, messagesDir, files = null, locales = nul
   const names = () => {
     const found = onDisk();
     if (!listed) return found;
-    const missing = locales.filter((entry) => !found.some((locale) => same(locale, entry))).map((entry) => (legacyJson ? entry : spell(entry)));
+    // ["de", "DE"] or ["pt-BR", "pt_BR"] is one locale, not two.
+    const missing = locales.filter((entry, index) => !found.some((locale) => same(locale, entry)) &&
+      !locales.slice(0, index).some((earlier) => same(earlier, entry))).map((entry) => (legacyJson ? entry : spell(entry)));
     return [...new Set([...found, ...missing])];
   };
   // The catalog name a locale given by a person stands for: the spelling of

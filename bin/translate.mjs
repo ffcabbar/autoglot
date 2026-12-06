@@ -56,7 +56,7 @@ import {
   setOwn,
 } from "./helpers.mjs";
 import { resolvePaths } from "./config.mjs";
-import { catalogLayout, isForeignTarget, isLocaleName } from "./catalogs.mjs";
+import { catalogLayout, isForeignTarget, isLocaleName, noTargetsMessage } from "./catalogs.mjs";
 import { CatalogError, SUPPORTED_EXTENSIONS, readCatalog } from "./formats/index.mjs";
 import { GENERIC_KEY_ENV, ProviderError, providerHelpLines, requireApiKey, resolveProvider } from "./providers/index.mjs";
 import { parseRetryAfter } from "./providers/shared.mjs";
@@ -257,7 +257,7 @@ async function run() {
       console.warn(`[translate] "locales" in ${CONFIG_PATH} lists the source locale; it is ignored.`);
     }
     if (!targetsListed.length) {
-      throw new Fatal(`"locales" in ${CONFIG_PATH} lists no target locale. List the locales to translate into, for example ["de", "fr"], or remove "locales" to find target files by name.`);
+      throw new Fatal(noTargetsMessage(CONFIG_PATH));
     }
   }
   const discovered = catalogs.filter((locale) => {

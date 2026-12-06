@@ -15,6 +15,7 @@
 // written as \uXXXX. Comments are not copied into target files.
 
 import { hasOwnKey, setOwn } from "../helpers.mjs";
+import { icuBranchingSets } from "./arb.mjs";
 import { fail, splitLines } from "./shared.mjs";
 
 const CONTROL = { "\t": "\\t", "\n": "\\n", "\r": "\\r", "\f": "\\f" };
@@ -110,7 +111,9 @@ function serialize(messages, { meta, sourceMeta } = {}) {
 function placeholderSets(value) {
   const out = new Set();
   for (const match of String(value).matchAll(/\{\s*([0-9]+|[A-Za-z_][A-Za-z0-9_]*)\s*(?:,\s*([A-Za-z]+))?\s*[,}]/g)) out.add(match[2] ? `${match[1]},${match[2]}` : match[1]);
-  return [out];
+  // An ICU plural or select is also read as one, so that the words inside
+  // its branches are not taken for placeholders.
+  return [out, ...icuBranchingSets(value)];
 }
 
 export const properties = {

@@ -42,6 +42,7 @@
 //   double-quoted with escapes. Comments are not copied.
 
 import { hasOwnKey, setOwn } from "../helpers.mjs";
+import { icuBranchingSets } from "./arb.mjs";
 import { fail, sameLocale, splitLines } from "./shared.mjs";
 
 const ESCAPES = {
@@ -475,9 +476,12 @@ function parseDocument(text, ctx) {
 
   // Rails: the only top-level key is the file's own locale.
   let root = null;
-  if (ctx.locale && tree.entries.length === 1 && tree.entries[0].value.t === "map" && sameLocale(tree.entries[0].key, ctx.locale)) {
-    root = tree.entries[0].key;
-    tree = tree.entries[0].value;
+  // A stub (`de:` with nothing, `~` or `null` after it) is an empty rooted file.
+  const only = tree.entries.length === 1 ? tree.entries[0] : null;
+  const stub = only?.value.t === "raw" && /^(?:~|null|Null|NULL)?$/.test(only.value.raw);
+  if (ctx.locale && only && (only.value.t === "map" || stub) && sameLocale(only.key, ctx.locale)) {
+    root = only.key;
+    tree = stub ? { t: "map", entries: [] } : only.value;
   }
   return { messages: toMessages(tree), meta: { tree, root, docStart } };
 }
@@ -621,7 +625,9 @@ function placeholderSets(value) {
   const out = new Set();
   const pattern = /%\{[A-Za-z_][A-Za-z0-9_]*\}|\{[A-Za-z_][A-Za-z0-9_]*\}|%<([A-Za-z_][A-Za-z0-9_]*)>[-+ 0#]*[0-9]*(?:\.[0-9]+)?([A-Za-z])?/g;
   for (const match of String(value).matchAll(pattern)) out.add(match[1] ? `%<${match[1]}>${match[2] ?? ""}` : match[0]);
-  return [out];
+  // An ICU plural or select (i18next, MessageFormat) is also read as one, so
+  // that the words inside its branches are not taken for placeholders.
+  return [out, ...icuBranchingSets(value)];
 }
 
 // Every key of a file, text or not, joined with dots like message keys.

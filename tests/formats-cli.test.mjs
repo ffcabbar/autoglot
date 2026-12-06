@@ -866,3 +866,77 @@ test("placeholders are compared as written: %{name} is not {name}, %<n>d is not 
   assert.match(failed(p.run([], { replies: [bad, bad] })).stderr, /placeholder mismatch on 'a'/);
   passed(p.run([], { replies: [{ input: { a: "%<sum>d von %{name}" } }] }));
 });
+
+// --- final review round ---------------------------------------------------------
+test("Rails stub targets are catalogs; a neighbour of only empty or non-text values is still skipped", (t) => {
+  const neighbours = {
+    "config/locales/nav.yml": "main:\nabout: ~\n",
+    "config/locales/zap.yml": "attempts: 3\nenabled: true\n",
+  };
+  const p = project(t, {
+    "translate.config.json": { source: "config/locales/en.yml", messagesDir: "config/locales" },
+    "config/locales/en.yml": "en:\n  hello: Hello\n  home:\n    title: Home\n",
+    "config/locales/de.yml": "de:\n  home:\n",
+    "config/locales/fr.yml": "fr:\n",
+    "config/locales/es.yml": "es: ~\n",
+    "config/locales/it.yml": "---\nit: null\n",
+    ...neighbours,
+  });
+  assert.match(failed(p.run(["--check"])).stdout, /Locales needing updates: de, es, fr, it\n/);
+  const run = passed(p.run([], { replies: [{ tag: "T" }, { tag: "T" }, { tag: "T" }, { tag: "T" }] }));
+  assert.match(run.stdout, /Not catalogs, left untouched: config.locales.nav\.yml, config.locales.zap\.yml \(2 files/);
+  for (const locale of ["de", "fr", "es"]) assert.equal(p.read(`config/locales/${locale}.yml`), `${locale}:\n  hello: "[T] Hello"\n  home:\n    title: "[T] Home"\n`);
+  assert.match(p.read("config/locales/it.yml"), /^it:\n  hello: "\[T\] Hello"\n/);
+  for (const [path, content] of Object.entries(neighbours)) assert.equal(p.read(path), content, path);
+  passed(p.run(["--check"]));
+  assert.match(cliRun(p, "doctor").stdout, /4 target locales: de, es, fr, it\n/);
+});
+
+test("a locales list names each locale once, new files get the usual letter case, and doctor reports an empty list", (t) => {
+  const p = project(t, {
+    "translate.config.json": { files: "l/app_[locale].arb", locales: ["de", "DE", "pt-BR", "pt_BR", "zh-hans-cn"] },
+    "l/app_en.arb": '{ "a": "A" }',
+  });
+  const plan = passed(p.run(["--dry-run"]));
+  assert.deepEqual(plan.stdout.match(/^\[translate\] \S+\s+→ 1 keys/gm).map((line) => line.split(/\s+/)[1]), ["de", "pt_BR", "zh_Hans_CN"]);
+  passed(p.run(["--locales=ZH-HANS-CN,de"], { replies: [{ tag: "T" }, { tag: "T" }] }));
+  assert.equal(p.exists("l/app_zh_Hans_CN.arb"), true);
+  assert.equal(p.exists("l/app_de.arb"), true);
+  passed(cliRun(p, "add", "pt-br"));
+  assert.equal(p.exists("l/app_pt_BR.arb"), true);
+  // An existing file keeps its own spelling.
+  p.write("translate.config.json", JSON.stringify({ files: "l/app_[locale].arb" }));
+  p.write("l/app_fr_ca.arb", "{}");
+  assert.match(passed(cliRun(p, "add", "fr-CA")).stdout, /app_fr_ca\.arb already exists/);
+  passed(cliRun(p, "add", "es-mx"));
+  assert.equal(p.exists("l/app_es_MX.arb"), true);
+
+  for (const locales of [[], ["en"]]) {
+    p.write("translate.config.json", JSON.stringify({ files: "l/app_[locale].arb", locales }));
+    const doctor = cliRun(p, "doctor");
+    assert.equal(doctor.status, 1);
+    assert.match(doctor.stdout + doctor.stderr, /"locales" in .*translate\.config\.json lists no target locale\. List the locales to translate into/);
+  }
+});
+
+test("YAML and properties: an ICU plural with one-word branches is not a placeholder failure", (t) => {
+  const y = project(t, {
+    "translate.config.json": { source: "l/en.yml", messagesDir: "l" },
+    "l/en.yml": 'files: "{n, plural, one {file} other {files}} for %{name}"\npick: "{kind, select, a {apple} other {fruit}}"\n',
+    "l/de.yml": "",
+  });
+  passed(y.run([], { replies: [{ input: { files: "{n, plural, one {Datei} other {Dateien}} für %{name}", pick: "{kind, select, a {Apfel} other {Obst}}" } }] }));
+  assert.equal(yaml.parse(y.read("l/de.yml"), {}).messages.files, "{n, plural, one {Datei} other {Dateien}} für %{name}");
+  // The plural's own argument and the other placeholders are still required.
+  y.write("l/de.yml", "");
+  const bad = { input: { files: "{n, plural, one {Datei} other {Dateien}}", pick: "{kind, select, a {Apfel} other {Obst}}" } };
+  assert.match(failed(y.run([], { replies: [bad, bad] })).stderr, /placeholder mismatch on 'files'/);
+
+  const j = project(t, {
+    "translate.config.json": { files: "m/messages_[locale].properties" },
+    "m/messages_en.properties": "files={0} has {n, plural, one {file} other {files}}\n",
+    "m/messages_de.properties": "",
+  });
+  passed(j.run([], { replies: [{ input: { files: "{0} hat {n, plural, one {Datei} other {Dateien}}" } }] }));
+  assert.equal(j.read("m/messages_de.properties"), "files={0} hat {n, plural, one {Datei} other {Dateien}}\n");
+});
