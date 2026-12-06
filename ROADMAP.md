@@ -2,13 +2,19 @@
 
 Public plan for what's shipped, what's queued, and what we deliberately won't build. Issues and discussions welcome — [open one](https://github.com/ffcabbar/autoglot/issues).
 
-## Now — v0.3.x ✅
+## Now — v0.5.0 ✅
 
 - `autoglot` translation engine
-  - Anthropic Claude with forced tool use (structured output)
+  - Anthropic Claude with forced tool use (structured output), the default provider
   - 429 retry-after, placeholder validation + retry, parallel locales
   - Languine lock-file importer
+- Other providers through `--provider` (additive — Anthropic stays default)
+  - OpenAI and xAI (Responses API with a forced function call)
+  - OpenAI-compatible endpoints (Chat Completions with a forced function call): DeepSeek, OpenRouter, Groq, Mistral, Together AI, Ollama, and any other endpoint through `--base-url`
+  - Gemini (forced function calling)
+  - These are verified against simulated responses only. None has been run against its live API yet.
 - `autoglot init` — interactive scaffold for 6 frameworks (Next.js App + Pages Router, Expo, React Native, Vite + React, Vue / Nuxt)
+- `autoglot init --locales=de,pt-BR` — unattended setup (CI / Codespaces / Replit scaffolding)
 - `autoglot init --install` — optional auto-install with package-manager auto-detect (npm / yarn / pnpm / bun)
 - `autoglot add <locale>` — append target locale files
 - `autoglot doctor` — read-only health check of config + workflow + secrets
@@ -16,23 +22,19 @@ Public plan for what's shipped, what's queued, and what we deliberately won't bu
 - `autoglot extract --write` — merge candidates into `messages/en.json` (existing keys protected)
 - GitHub Action with auto-commit + PR comment
 
-## Next — v0.4
+## Next
 
-- [ ] `--languages` flag for non-interactive `init` (CI / Codespaces / Replit scaffolding)
+- [ ] Run each non-Anthropic provider against its live API
+- [ ] ARB, YAML and Java `.properties`: in development
+- [ ] Built-in prices for non-Anthropic models (today: set `pricing` in the config)
+- [ ] Provider-fallback chain
+
+## Later
+
 - [ ] Glossary auto-suggestion: scan extracted strings, propose frequent brand terms as glossary entries
 - [ ] Richer PR comment — per-locale diff preview with copy-paste-friendly fences
 - [ ] `autoglot lint` — detect unused keys in source code (inverse of `extract`)
 - [ ] Multi-source workflows: translate `en+es` → `fr,de` in parallel (not just `en` → everything else)
-
-## Soon — v0.5
-
-- [x] Provider abstraction (additive — Anthropic stays default)
-  - OpenAI and xAI (Responses API with a forced function call)
-  - OpenAI-compatible endpoints (Chat Completions with a forced function call): DeepSeek, OpenRouter, Groq, Mistral, Together AI, Ollama, and any other endpoint through `--base-url`
-  - Gemini (forced function calling)
-- [ ] Run each non-Anthropic provider against its live API. They are verified against simulated responses only.
-- [ ] Provider-fallback chain
-- [ ] Built-in prices for non-Anthropic models (today: set `pricing` in the config)
 - [ ] `autoglot bench --providers=anthropic,openai,gemini` — quality + cost comparison on a small sample
 - [ ] Pluggable post-processors (profanity filter, brand voice, length cap for UI buttons)
 
