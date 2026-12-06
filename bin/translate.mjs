@@ -553,11 +553,31 @@ async function run() {
   if (!dryRun) {
     const completed = new Map(results.filter(Boolean));
     if (!failure || completed.size) {
+      // Outside the JSON default layout, a target whose file could not be read
+      // may not be a catalog at all: it gets no lock history it did not have.
+      const unread = new Set(CATALOGS.legacyJson ? [] : unreadable);
+      // A --locales run did not read the other discovered files. One that is
+      // a neighbour, not a catalog, must get no lock history either: with
+      // history, every later run would take it for a target and rewrite it.
+      if (!CATALOGS.legacyJson && !CATALOGS.allowlist) {
+        for (const locale of discovered) {
+          if (selected.has(locale)) continue;
+          try {
+            const target = readCatalogFile(catalogPath(locale), locale);
+            if (isForeignTarget({ format: FORMAT, locale, target, source: { messages: source, meta: sourceMeta }, lock })) foreign.add(locale);
+            else FORMAT.checkTarget?.({ meta: target.meta, sourceMeta, locale }, { file: displayPath(catalogPath(locale)) });
+          } catch (error) {
+            // A JSON catalog that does not parse throws a SyntaxError.
+            if (!(error instanceof CatalogError || error instanceof SyntaxError) && !error.code) throw error;
+            unread.add(locale);
+          }
+        }
+      }
       const unprocessed = new Set([...discovered, ...targets].filter((locale) => !completed.has(locale) && !foreign.has(locale)));
       try {
         // A run that updated no catalog has no reason to forget a hash: its
         // source may be the wrong file, or read in the wrong format.
-        if (!saveLock(lock, sourceForLocale, sourceHashes, removed, completed, unprocessed, { keepHistory: !plans.length })) {
+        if (!saveLock(lock, sourceForLocale, sourceHashes, removed, completed, unprocessed, { keepHistory: !plans.length, unread })) {
           console.log(`[translate] ${displayPath(LOCK_FILE)} left unchanged: no target catalog was updated, and saving it would drop the hashes it records for keys the source does not have.`);
         }
       } catch (error) {
@@ -826,8 +846,9 @@ function normalizeLocaleHashes(lock, resolveCatalogLocale) {
 }
 
 // Returns false, writing nothing, when `keepHistory` is set and the new lock
-// would no longer record a hash the current one records.
-function saveLock(lock, sourceForLocale, sourceHashes, removed, completed, unprocessed, { keepHistory = false } = {}) {
+// would no longer record a hash the current one records. Locales in `unread`
+// keep the per-locale history they have and get none if they have none.
+function saveLock(lock, sourceForLocale, sourceHashes, removed, completed, unprocessed, { keepHistory = false, unread = new Set() } = {}) {
   // Keep the v1 shared hash until every applicable locale has caught up.
   const pending = new Set();
   for (const locale of unprocessed) {
@@ -854,6 +875,7 @@ function saveLock(lock, sourceForLocale, sourceHashes, removed, completed, unpro
   }
   for (const locale of new Set([...unprocessed, ...Object.keys(lock.localeHashes ?? {})])) {
     if (completed.has(locale)) continue;
+    if (unread.has(locale) && !Object.hasOwn(lock.localeHashes ?? {}, locale)) continue;
     // A removed key or an out-of-scope namespace can leave an untouched
     // translation on disk, so retain its history when the shared hash moves.
     const previous = lock.localeHashes?.[locale] ?? {};

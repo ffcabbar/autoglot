@@ -1113,3 +1113,93 @@ test("JSON catalogs next to a source in another format, or lock history with no 
     assert.match(clean.stdout, /All selected locales up to date/);
   }
 });
+
+// --- neighbours and unreadable files in a --locales run ----------------------
+const NEIGHBOUR = "x: 1\ny: two\nz: three\n";
+function withNeighbour(t, files, config = {}) {
+  return project(t, {
+    "translate.config.json": { source: "config/locales/en.yml", messagesDir: "config/locales", ...config },
+    // An unrelated file whose name is a language code (Indonesian).
+    "config/locales/id.yml": NEIGHBOUR,
+    ...files,
+  });
+}
+function neighbourUntouched(p) {
+  assert.equal(p.read("config/locales/id.yml"), NEIGHBOUR);
+  assert.equal(Object.hasOwn(p.lock().localeHashes ?? {}, "id"), false);
+}
+
+test("a neighbour file gets no lock history when a --locales run follows a removed source key", (t) => {
+  const p = withNeighbour(t, { "config/locales/en.yml": "a: Apple\nb: Banana\nc: Cherry\n", "config/locales/fr.yml": "" });
+  passed(p.run([], { replies: [{ tag: "T" }] }));
+  p.write("config/locales/en.yml", "a: Apple\nb: Banana\n");
+  passed(p.run(["--locales=fr"], { replies: [] }));
+  neighbourUntouched(p);
+  assert.match(passed(p.run([], { replies: [{ tag: "X" }] })).stderr, /Skipping config.locales.id\.yml/);
+  neighbourUntouched(p);
+  assert.deepEqual(p.requests(), []);
+});
+
+test("a neighbour file gets no lock history from a --locales run over a namespace only one locale has", (t) => {
+  const p = withNeighbour(t, { "config/locales/en.yml": "title: Hello\nadmin:\n  panel: Panel\n", "config/locales/fr.yml": "" }, { namespaces: { admin: ["fr"] } });
+  passed(p.run(["--locales=fr"], { replies: [{ tag: "T" }] }));
+  neighbourUntouched(p);
+  passed(p.run([], { replies: [{ tag: "X" }] }));
+  neighbourUntouched(p);
+  assert.deepEqual(p.requests(), []);
+});
+
+test("under a rooted source, a neighbour file gets no lock history from a --locales run, so later runs still pass", (t) => {
+  // With history, the neighbour would be a target with the wrong root, and every run would exit 1.
+  const p = withNeighbour(t, { "config/locales/en.yml": "en:\n  a: Apple\n  b: Banana\n  c: Cherry\n", "config/locales/fr.yml": "fr: {}\n" });
+  passed(p.run([], { replies: [{ tag: "T" }] }));
+  p.write("config/locales/en.yml", "en:\n  a: Apple\n  b: Banana\n");
+  passed(p.run(["--locales=fr"], { replies: [] }));
+  neighbourUntouched(p);
+  passed(p.run([], { replies: [] }));
+  passed(p.run(["--check"]));
+  neighbourUntouched(p);
+});
+
+test("a target that cannot be read gets no new lock history, keeps the history it has, and stays pending", (t) => {
+  const broken = "a: &x Apfel\nb: *x\n";
+  const p = project(t, {
+    "translate.config.json": { source: "config/locales/en.yml", messagesDir: "config/locales" },
+    "config/locales/en.yml": "a: Apple\nb: Banana\nc: Cherry\n",
+    "config/locales/fr.yml": "",
+  });
+  passed(p.run([], { replies: [{ tag: "T" }] }));
+  p.write("config/locales/de.yml", broken);
+  // Unselected and unread in a --locales run.
+  p.write("config/locales/en.yml", "a: Apple\nb: Banana\n");
+  passed(p.run(["--locales=fr"], { replies: [] }));
+  assert.equal(p.lock().localeHashes, undefined);
+  // Selected and unreadable in a full run.
+  p.write("config/locales/en.yml", "a: Apple\n");
+  assert.match(failed(p.run([], { replies: [] })).stderr, /1 target catalog could not be read and was left untouched: de\./);
+  assert.equal(p.lock().localeHashes, undefined);
+  assert.equal(p.read("config/locales/de.yml"), broken);
+  failed(p.run(["--check", "--locales=de"]));
+
+  // History it already has is kept.
+  const lock = ["version: 1", "source: config/locales/en.yml", "hashes:", `  a: ${hash("Apple")}`, "localeHashes:", "  de:", `    a: ${hash("Apfel")}`, ""].join("\n");
+  p.write("translate.lock", lock);
+  p.write("config/locales/en.yml", "a: Apple\nb: Banana\n");
+  passed(p.run(["--locales=fr"], { replies: [{ tag: "T" }] }));
+  // de holds the shared hash of b back, so fr records its own.
+  assert.deepEqual(p.lock().localeHashes, { fr: { b: hash("Banana") }, de: { a: hash("Apfel") } });
+  // Fixed, de is translated: its recorded hash is not the source's.
+  p.write("config/locales/de.yml", "a: Apfel\n");
+  passed(p.run([], { replies: [{ tag: "T" }] }));
+  assert.deepEqual(p.requests().map(({ payload }) => payload), [{ a: "Apple", b: "Banana" }]);
+  passed(p.run(["--check"]));
+
+  // A JSON catalog under a "files" pattern that does not parse is unread the same way.
+  const j = project(t, { "translate.config.json": { files: "i18n/[locale].json" }, "i18n/en.json": { a: "Apple", b: "Banana" }, "i18n/fr.json": {} });
+  passed(j.run([], { replies: [{ tag: "T" }] }));
+  j.write("i18n/de.json", "{ not json");
+  j.write("i18n/en.json", JSON.stringify({ a: "Apple" }));
+  passed(j.run(["--locales=fr"], { replies: [] }));
+  assert.equal(j.lock().localeHashes, undefined);
+  assert.equal(j.read("i18n/de.json"), "{ not json");
+});
