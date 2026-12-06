@@ -980,3 +980,43 @@ test("a neighbour whose keys are section names of the source is skipped; stubs a
     assert.equal(r.read(`l/${name}`), body);
   }
 });
+
+test("under a flat source, a file whose only key is its own name is a neighbour; under a rooted source it is a wrong root", (t) => {
+  const neighbours = { "l/nav.yml": "nav: /navigation\n", "l/de.yml": "de: 3\n", "l/no.yml": "no: Nei\n" };
+  const stubs = { "l/fr.yml": "fr:\n", "l/es.yml": "es: ~\n", "l/it.yml": "it: null\n", "l/pt.yml": "pt: {}\n", "l/nl.yml": "", "l/sv.yml": "home:\nabout:\n" };
+  const p = project(t, {
+    "translate.config.json": { source: "l/en.yml", messagesDir: "l" },
+    "l/en.yml": "hello: Hello\nhome:\n  title: Home\n",
+    ...neighbours,
+    ...stubs,
+  });
+  assert.match(passed(cliRun(p, "doctor")).stdout, /6 target locales: es, fr, it, nl, pt, sv\n/);
+  const run = passed(p.run([], { replies: Object.keys(stubs).map(() => ({ tag: "T" })) }));
+  assert.match(run.stdout, /Not catalogs, left untouched: [^\n]* \(3 files/);
+  for (const name of ["nav", "de", "no"]) assert.match(run.stderr, new RegExp(`Skipping l.${name}\\.yml: fewer than half of its keys`), name);
+  for (const [path, content] of Object.entries(neighbours)) assert.equal(p.read(path), content, path);
+  for (const path of Object.keys(stubs)) assert.equal(p.read(path), 'hello: "[T] Hello"\nhome:\n  title: "[T] Home"\n', path);
+  passed(p.run(["--check"]));
+  assert.match(cliRun(p, "doctor").stdout, /6 target locales: es, fr, it, nl, pt, sv\n/);
+
+  // Rooted: the same shapes are a target with the wrong root, reported and left alone.
+  const wrong = { "de.yml": 'de: ""\n', "es.yml": "es: 3\n", "it.yml": "it: Italiano\n", "pt.yml": "en:\n", "nl.yml": "en: x\n" };
+  const rooted = { "fr.yml": "fr:\n", "sv.yml": "sv: ~\n", "da.yml": "da: null\n", "fi.yml": "fi:\n  home:\n", "pl.yml": "pl: {}\n", "cs.yml": "" };
+  const r = project(t, {
+    "translate.config.json": { source: "l/en.yml", messagesDir: "l" },
+    "l/en.yml": "en:\n  hello: Hello\n  home:\n    title: Home\n",
+    ...Object.fromEntries(Object.entries({ ...wrong, ...rooted }).map(([name, body]) => [`l/${name}`, body])),
+  });
+  const mixed = failed(r.run([], { replies: Object.keys(rooted).map(() => ({ tag: "T" })) }));
+  assert.doesNotMatch(mixed.stdout + mixed.stderr, /Skipping|Not catalogs/);
+  for (const [name, body] of Object.entries(wrong)) {
+    const locale = name.slice(0, 2);
+    assert.match(mixed.stderr, new RegExp(`${locale}\\.yml: expected one top-level key "${locale}:" holding every message`), name);
+    assert.equal(r.read(`l/${name}`), body, name);
+  }
+  for (const name of Object.keys(rooted)) {
+    const locale = name.slice(0, 2);
+    assert.equal(r.read(`l/${name}`), `${locale}:\n  hello: "[T] Hello"\n  home:\n    title: "[T] Home"\n`, name);
+  }
+  assert.match(cliRun(r, "doctor").stdout, /11 target locales: /);
+});

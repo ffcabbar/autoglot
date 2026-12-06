@@ -65,10 +65,12 @@ export function isForeignTarget({ format, locale, target, source, lock }) {
   const every = ({ messages, meta }) => format.allKeys?.(meta) ?? Object.keys(flatten(messages));
   const keys = every(target);
   if (!keys.length || Object.hasOwn(lock.localeHashes ?? {}, locale)) return false;
-  // One top-level key that is this file's locale or the source's locale root
-  // (`de: 3`, `de: ""`, a bare `en:` inside de.yml) is a catalog gone wrong,
-  // not a neighbour: the format reports it.
-  if (format.checkTarget && keys.length === 1 && [locale, source.meta?.root].some((name) => name && sameLocale(keys[0], name))) return false;
+  // Under a rooted source (Rails, `en:` at the top), one top-level key that
+  // is this file's locale or the source's locale root (`de: 3`, `de: ""`, a
+  // bare `en:` inside de.yml) is a catalog gone wrong, not a neighbour: the
+  // format reports it. Under a flat source the format has nothing to report,
+  // so `nav: /navigation` in nav.yml is judged by its keys like any file.
+  if (format.checkTarget && source.meta?.root != null && keys.length === 1 && [locale, source.meta?.root].some((name) => name && sameLocale(keys[0], name))) return false;
   const sourceKeys = new Set(every(source));
   // A section the target has left empty (`home:` with nothing under it) is
   // one value in the target and a group of keys in the source. Only an empty
