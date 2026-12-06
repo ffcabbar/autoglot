@@ -2,7 +2,7 @@
 
 Public plan for what's shipped, what's queued, and what we deliberately won't build. Issues and discussions welcome — [open one](https://github.com/ffcabbar/autoglot/issues).
 
-## Now — v0.5.0 ✅
+## Now — v0.6.0 ✅
 
 - `autoglot` translation engine
   - Anthropic Claude with forced tool use (structured output), the default provider
@@ -13,6 +13,7 @@ Public plan for what's shipped, what's queued, and what we deliberately won't bu
   - OpenAI-compatible endpoints (Chat Completions with a forced function call): DeepSeek, OpenRouter, Groq, Mistral, Together AI, Ollama, and any other endpoint through `--base-url`
   - Gemini (forced function calling)
   - These are verified against simulated responses only. None has been run against its live API yet.
+- File formats: JSON, Flutter ARB, YAML and Java `.properties`, one file per locale, with a `[locale]` file name pattern (`files`) and a `locales` list
 - `autoglot init` — interactive scaffold for 6 frameworks (Next.js App + Pages Router, Expo, React Native, Vite + React, Vue / Nuxt)
 - `autoglot init --locales=de,pt-BR` — unattended setup (CI / Codespaces / Replit scaffolding)
 - `autoglot init --install` — optional auto-install with package-manager auto-detect (npm / yarn / pnpm / bun)
@@ -25,8 +26,9 @@ Public plan for what's shipped, what's queued, and what we deliberately won't bu
 ## Next
 
 - [ ] Run each non-Anthropic provider against its live API
-- [x] ARB, YAML and Java `.properties` catalogs next to JSON, with a `[locale]` file name pattern
-- [ ] More formats and layouts: PO, `.strings` / `.xcstrings`, Android XML, one directory per locale
+- [ ] Adopt existing translations into the lock without translating them again (in development)
+- [ ] One directory per locale (`locales/de/messages.json`)
+- [ ] More formats: PO, `.strings` / `.xcstrings`, Android XML
 - [ ] Built-in prices for non-Anthropic models (today: set `pricing` in the config)
 - [ ] Provider-fallback chain
 

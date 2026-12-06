@@ -15,7 +15,7 @@ There is no build step. The script runs straight from source.
 
 ## Where the code lives
 
-- **`bin/translate.mjs`** — the entry point and main loop. About 750 lines, top-to-bottom.
+- **`bin/translate.mjs`** — the entry point and main loop. About 960 lines, top-to-bottom.
 - **`bin/providers/`** — one module per wire format (`anthropic.mjs`, `openai-responses.mjs`, `openai.mjs` for Chat Completions, `gemini.mjs`), each with a pure `buildRequest` and `parseResponse`, plus the preset list in `index.mjs`. Prompting, retries, and validation stay in `translate.mjs`.
 - **`bin/helpers.mjs`** — pure helpers (`flatten`, `mergeOrdered`, `extractPlaceholders`, `parseLockYaml`, `dumpLockYaml`, `pLimit`, etc.). No I/O. Easy to test.
 - **`tests/helpers.test.mjs`** — `node:test` suite for the helpers. Runs offline.
