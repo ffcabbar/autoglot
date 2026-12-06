@@ -34,7 +34,7 @@
 //   --lock-file=<path>          Override config.lockFile.
 //   --import-languine[=<path>]  Import a languine.lock to seed our lock file.
 
-import { readFileSync, writeFileSync, existsSync, mkdirSync, statSync, lstatSync } from "node:fs";
+import { readFileSync, writeFileSync, existsSync, mkdirSync, statSync, lstatSync, readdirSync } from "node:fs";
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { tmpdir } from "node:os";
 import {
@@ -58,6 +58,7 @@ import {
 import { resolvePaths } from "./config.mjs";
 import { catalogLayout, isForeignTarget, isLocaleName, noTargetsMessage } from "./catalogs.mjs";
 import { CatalogError, SUPPORTED_EXTENSIONS, holdsJson, readCatalog } from "./formats/index.mjs";
+import { sameLocale } from "./formats/shared.mjs";
 import { GENERIC_KEY_ENV, ProviderError, providerHelpLines, requireApiKey, resolveProvider } from "./providers/index.mjs";
 import { parseRetryAfter } from "./providers/shared.mjs";
 
@@ -424,6 +425,8 @@ async function run() {
       ? "[translate] No target locales found — drop a <locale>.json into messagesDir."
       : `[translate] No target locales found — add one with \`autoglot add <locale>\` (files are named ${CATALOGS.pattern} in ${displayPath(CATALOGS.dir)}).`);
   }
+  const strandedNote = targets.length ? "" : strandedCatalogsNote(lock);
+  if (strandedNote) console.log(`[translate] ${strandedNote}`);
 
   if (args.check) {
     const delta = [...newDelta, ...changedDelta];
@@ -442,7 +445,7 @@ async function run() {
       console.log("[translate] No target catalogs to check.");
       return;
     }
-    if (unreadable.length || pending.length || (checkSharedLock && (delta.length || removed.length))) process.exit(1);
+    if (strandedNote || unreadable.length || pending.length || (checkSharedLock && (delta.length || removed.length))) process.exit(1);
     console.log("[translate] All selected locales up to date.");
     return;
   }
@@ -580,6 +583,7 @@ async function run() {
     newKeys: newDelta.length,
     modifiedKeys: changedDelta.length,
     skippedFiles,
+    warning: strandedNote,
   });
   console.log("[translate] ──────────────────────────────────────");
   console.log(summary.stdout);
@@ -979,12 +983,38 @@ function lockHoldsHistory() {
   }
 }
 
+// Since 0.6.0 the source file's extension chooses the format, and targets
+// have the same extension. When a source in another format finds no target,
+// say so if translation looks to have stopped rather than not started: JSON
+// catalogs named like the targets (what 0.5.0 translated, reading every
+// source as JSON), or lock history for locales that now have no file. A new
+// project has neither. The source locale's own JSON file is not a target.
+// Returns one line, or "".
+function strandedCatalogsNote(lock) {
+  if (FORMAT.name === "json") return "";
+  const { dir, prefix, pattern, sourceLocale } = CATALOGS;
+  const isTarget = (locale) => isLocaleName(locale) && !(sourceLocale && sameLocale(locale, sourceLocale));
+  const json = (existsSync(dir) ? readdirSync(dir) : [])
+    .filter((name) => name.startsWith(prefix) && name.endsWith(".json") && isTarget(name.slice(prefix.length, -".json".length)))
+    .sort()
+    .map((name) => displayPath(join(dir, name)));
+  const history = Object.keys(lock.localeHashes ?? {}).filter((locale) => !existsSync(CATALOGS.pathFor(locale))).sort();
+  if (!json.length && !history.length) return "";
+  const and = (items) => (items.length > 1 ? `${items.slice(0, -1).join(", ")} and ${items.at(-1)}` : items[0]);
+  const found = [
+    ...(json.length ? [`${and(json)} ${json.length === 1 ? "is a JSON catalog" : "are JSON catalogs"}`] : []),
+    ...(history.length ? [`${displayPath(LOCK_FILE)} records translations for ${and(history)}, which ${history.length === 1 ? "has" : "have"} no ${pattern} file`] : []),
+  ];
+  const ext = extname(SOURCE_FILE);
+  return `No ${pattern} target found, but ${found.join(", and ")}. autoglot reads the catalog format from the source file's extension (${ext}) and translates only ${pattern} files. If ${displayPath(SOURCE_FILE)} holds JSON, rename it to ${basename(SOURCE_FILE, ext)}.json; otherwise convert the targets to ${ext}.`;
+}
+
 // One line about files that look like catalogs by name and were left alone.
 function skippedNote(files) {
   return `Not catalogs, left untouched: ${files.join(", ")} (${files.length} ${files.length === 1 ? "file" : "files"}; list your target locales in "locales" to include one).`;
 }
 
-function renderSummary({ provider, endpoint, endpointInStdout, model, processed, skipped, totalIn, totalOut, totalCost, perLocale, dryRun, newKeys, modifiedKeys, skippedFiles = [] }) {
+function renderSummary({ provider, endpoint, endpointInStdout, model, processed, skipped, totalIn, totalOut, totalCost, perLocale, dryRun, newKeys, modifiedKeys, skippedFiles = [], warning = "" }) {
   const stdout = [
     ...(provider ? [`[translate] Provider: ${provider}`] : []),
     ...(endpoint && endpointInStdout ? [`[translate] Endpoint: ${endpoint}`] : []),
@@ -1008,6 +1038,7 @@ function renderSummary({ provider, endpoint, endpointInStdout, model, processed,
     `- **Tokens:** ${totalIn.toLocaleString()} in / ${totalOut.toLocaleString()} out`,
     `- **Cost:** ${formatCost(totalCost, 4)}`,
     ...(skippedFiles.length ? [`- **Skipped:** ${skippedNote(skippedFiles)}`] : []),
+    ...(warning ? [`- **Warning:** ${warning}`] : []),
     "",
     "| Locale | Keys | Input tokens | Output tokens | Cost |",
     "|---|---|---|---|---|",
