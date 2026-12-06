@@ -174,10 +174,20 @@ const SUMMARY_FILE = args["summary-path"]
 const STEP_SUMMARY = process.env.GITHUB_STEP_SUMMARY;
 // The importer needs no provider, so a provider setting can never block it.
 if ("import-languine" in args) {
+  // The import writes hashes shared by every locale and checks nothing, so a
+  // flag that narrows or checks a translation run cannot apply to it.
+  if (args.check) {
+    console.error("[translate] --import-languine cannot be combined with --check. Preview the import with --import-languine --dry-run, or run --check on its own.");
+    process.exit(1);
+  }
+  if (args.locales !== undefined) {
+    console.error("[translate] --import-languine cannot be combined with --locales: the imported hashes apply to every locale. Run the import without --locales.");
+    process.exit(1);
+  }
   const src = typeof args["import-languine"] === "string"
     ? resolvePath(args["import-languine"])
     : resolvePath("languine.lock");
-  importLanguineLock(src);
+  importLanguineLock(src, { dryRun: Boolean(args["dry-run"]) });
   process.exit(0);
 }
 
@@ -852,7 +862,7 @@ function saveLock(lock, sourceForLocale, sourceHashes, removed, completed, unpro
 // loadConfig moved to ./config.mjs (shared with add/doctor; resolves
 // config-relative paths so monorepo invocations work from any subdir).
 
-function importLanguineLock(srcPath) {
+function importLanguineLock(srcPath, { dryRun }) {
   if (FORMAT.name !== "json") {
     console.error(`[translate] --import-languine reads JSON catalogs only; ${SOURCE_FILE} is ${FORMAT.label}.`);
     process.exit(1);
@@ -893,16 +903,32 @@ function importLanguineLock(srcPath) {
   }
   const [{ entries, unreadable }] = files;
   const { hashes, arrays, stale } = mapLanguineHashes(source, entries);
-  const lock = { version: 1, source: LOCK_SOURCE, hashes };
-  mkdirSync(dirname(LOCK_FILE), { recursive: true });
-  writeFileSync(LOCK_FILE, dumpLockYaml(lock));
-  console.log(`[translate] Imported ${Object.keys(hashes).length} hashes from ${srcPath} → ${LOCK_FILE}`);
+  // The import writes a whole new lock. Replacing one that records history
+  // (shared hashes for keys Languine lacks, per-locale overrides) would send
+  // those keys to the provider again, so only a missing or empty lock is written.
+  const refusal = lockHoldsHistory()
+    ? `${LOCK_FILE} already exists and the import would replace the translation history it records. Move or delete it, then run the import again.`
+    : null;
+  if (!dryRun) {
+    if (refusal) {
+      console.error(`[translate] ${refusal}`);
+      process.exit(1);
+    }
+    const lock = { version: 1, source: LOCK_SOURCE, hashes };
+    mkdirSync(dirname(LOCK_FILE), { recursive: true });
+    writeFileSync(LOCK_FILE, dumpLockYaml(lock));
+  }
+  console.log(dryRun
+    ? `[translate] Dry run, nothing written: would import ${Object.keys(hashes).length} hashes from ${srcPath} → ${LOCK_FILE}`
+    : `[translate] Imported ${Object.keys(hashes).length} hashes from ${srcPath} → ${LOCK_FILE}`);
   // Say what was left out so the next run's cost is not a surprise.
   const examples = (keys) => {
     const shown = keys.slice(0, 3).map((key) => JSON.stringify(key)).join(", ");
     return keys.length > 3 ? `${shown} (+${keys.length - 3} more)` : shown;
   };
-  const again = "will be translated again on the next run";
+  const again = dryRun
+    ? "would be translated again on the first run after the import"
+    : "will be translated again on the next run";
   if (arrays.length) {
     console.log(`[translate] Not imported: ${arrays.length} array entries (autoglot hashes a whole array as one value; those arrays ${again}): ${examples(arrays)}`);
   }
@@ -911,6 +937,22 @@ function importLanguineLock(srcPath) {
   }
   if (stale.length) {
     console.log(`[translate] Ignored: ${stale.length} entries that match no key in ${SOURCE_FILE}: ${examples(stale)}`);
+  }
+  // A preview fails the way the import would.
+  if (refusal) {
+    console.error(`[translate] ${refusal}`);
+    process.exit(1);
+  }
+}
+
+// An empty or whitespace-only lock records nothing, so the import may replace it.
+function lockHoldsHistory() {
+  try {
+    return readFileSync(LOCK_FILE, "utf8").trim() !== "";
+  } catch (error) {
+    // A missing file has nothing to lose. A directory or an unreadable file
+    // is left alone.
+    return error.code !== "ENOENT" && error.code !== "ENOTDIR";
   }
 }
 

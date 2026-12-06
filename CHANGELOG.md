@@ -5,6 +5,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- `--import-languine --dry-run` no longer writes `translate.lock`. Before, it ran the import, so a preview replaced the lock. It now prints the import's report as a dry run (the hashes it would import, what it would leave out and the destination) and writes nothing.
+- `--import-languine` no longer replaces an existing `translate.lock`. Before, it overwrote the lock and dropped its history: hashes for keys the Languine lock lacks, per-locale `localeHashes`, and the `quotedHashes` and `quotedLocaleHashes` sections, so the next run translated those keys again. It now stops with exit status 1 and leaves the file untouched; the dry run reports the same error after its preview. Move or delete the lock, then import again. An empty or whitespace-only lock file counts as missing.
+- `--import-languine` with `--check` or `--locales` stops with exit status 1 and writes nothing. Before, both flags were ignored and the import wrote hashes for every locale.
+
 ## [0.6.0] - 2026-12-06
 
 ### Added
