@@ -225,11 +225,11 @@ if ("import-languine" in args) {
 let PROVIDER, PRICE, CHUNK_SIZE;
 // Resolved from the environment right before the first request. Never printed.
 let API_KEY = "";
-// Adoption makes no request, so like the importer it needs no provider.
+const configKeyError = ["apiKey", "api_key", "apikey"].some((field) => Object.hasOwn(config, field))
+  ? `Remove the API key from ${CONFIG_PATH}. Keys are read from the environment only (${GENERIC_KEY_ENV} or the provider's own variable).`
+  : "";
 if (!ADOPT) try {
-  if (["apiKey", "api_key", "apikey"].some((field) => Object.hasOwn(config, field))) {
-    throw new Error(`Remove the API key from ${CONFIG_PATH}. Keys are read from the environment only (${GENERIC_KEY_ENV} or the provider's own variable).`);
-  }
+  if (configKeyError) throw new Error(configKeyError);
   PROVIDER = resolveProvider({ args, config, env: process.env });
   for (const warning of PROVIDER.warnings) console.warn(`[translate] ${warning}`);
   PRICE = resolvePrice(PROVIDER, config.pricing);
@@ -237,6 +237,32 @@ if (!ADOPT) try {
 } catch (err) {
   console.error(`[translate] ${err.message}`);
   process.exit(1);
+} else {
+  // Adoption makes no request, so like the importer it needs no provider: a
+  // provider, model or endpoint from a flag or the environment that a run
+  // would refuse does not stop it. The config file is checked as a run checks
+  // it, and what a run refuses there stops adoption with the same message.
+  const settings = (file) => {
+    const provider = resolveProvider({ args, config: file, env: process.env });
+    resolvePrice(provider, file.pricing);
+    resolveChunkSize(args["chunk-size"], file.chunkSize);
+  };
+  let refused = configKeyError;
+  if (!refused) {
+    try {
+      settings(config);
+    } catch (err) {
+      // Refused only because of the config file when it passes without it.
+      try {
+        settings({});
+        refused = err.message;
+      } catch { /* a flag or the environment */ }
+    }
+  }
+  if (refused) {
+    console.error(`[translate] ${refused}`);
+    process.exit(1);
+  }
 }
 const MODEL = PROVIDER?.model;
 const ALLOW_EMPTY = config.allowEmptyTranslations === true;

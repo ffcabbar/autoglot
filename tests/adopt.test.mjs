@@ -423,6 +423,31 @@ test("--adopt needs no provider, rejects a value, and cannot be combined with --
   assert.equal(none.exists("translate.lock"), false);
 });
 
+test("--adopt refuses a config file that a run refuses, with the same message", (t) => {
+  for (const [config, message] of [
+    [{ apiKey: "sk-test" }, /^\[translate\] Remove the API key from \S*translate\.config\.json\. Keys are read from the environment only /],
+    [{ provider: "nope" }, /^\[translate\] Unknown provider 'nope'\. /],
+    [{ allowEmptyTranslations: "yes" }, /^\[translate\] "allowEmptyTranslations" must be true or false\.\n$/],
+    [{ pricing: { input: "1" } }, /^\[translate\] "pricing" must look like /],
+    [{ chunkSize: 0 }, /^\[translate\] "chunkSize" must be a positive integer\.\n$/],
+  ]) {
+    const p = project(t, { "translate.config.json": config, "messages/en.json": SOURCE, "messages/de.json": { bye: "Tschüss" } });
+    const run = failed(p.run(["--dry-run"]));
+    const adopted = failed(adopt(p));
+    assert.match(adopted.stderr, message);
+    assert.equal(adopted.stderr, run.stderr);
+    assert.equal(adopted.stdout, "");
+    assert.equal(p.exists("translate.lock"), false);
+  }
+  // A key in the config is refused even when the environment would stop a run first.
+  const p = project(t, { "translate.config.json": { apiKey: "sk-test" }, "messages/en.json": SOURCE, "messages/de.json": { bye: "Tschüss" } });
+  p.write("replies.json", "[]");
+  const env = p.env({ AUTOGLOT_PROVIDER: "openai", AUTOGLOT_BASE_URL: "not a url" });
+  const result = spawnSync(process.execPath, ["--import", "./provider.mjs", CLI, "--adopt"], { cwd: p.cwd, env, encoding: "utf8", timeout: 15000 });
+  assert.match(failed(result).stderr, /^\[translate\] Remove the API key from /);
+  assert.equal(p.exists("translate.lock"), false);
+});
+
 // --- YAML with a Rails locale root -------------------------------------------
 const RAILS = { source: "config/locales/en.yml", messagesDir: "config/locales" };
 const RAILS_SOURCE = "en:\n  title: Hello\n  greeting: Hi %{name}\n  blank: Text\n  none: More\n  limit: 3\n  days:\n    - Monday\n    - Tuesday\n";
