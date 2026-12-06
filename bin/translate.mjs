@@ -34,7 +34,7 @@
 //   --lock-file=<path>          Override config.lockFile.
 //   --import-languine[=<path>]  Import a languine.lock to seed our lock file.
 
-import { readFileSync, writeFileSync, existsSync, mkdirSync, statSync, lstatSync, readdirSync } from "node:fs";
+import { readFileSync, writeFileSync, existsSync, mkdirSync, statSync, lstatSync, readdirSync, readlinkSync, accessSync, constants as fsConstants } from "node:fs";
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { tmpdir } from "node:os";
 import {
@@ -183,6 +183,10 @@ if ("import-languine" in args) {
   }
   if (args.locales !== undefined) {
     console.error("[translate] --import-languine cannot be combined with --locales: the imported hashes apply to every locale. Run the import without --locales.");
+    process.exit(1);
+  }
+  if (args["import-languine"] === "") {
+    console.error("[translate] --import-languine= has no path. Pass --import-languine=<path to languine.lock>, or --import-languine alone to read ./languine.lock.");
     process.exit(1);
   }
   const src = typeof args["import-languine"] === "string"
@@ -923,7 +927,14 @@ function importLanguineLock(srcPath, { dryRun }) {
   // Languine writes paths relative to the lock's own directory. Fall back to
   // the working directory only when nothing matches there, and never merge
   // entries: a path meant for another catalog must not supply a hash.
-  const all = parseLanguineLock(readFileSync(srcPath, "utf8"));
+  let languine;
+  try {
+    languine = readFileSync(srcPath, "utf8");
+  } catch (error) {
+    console.error(error.code === "EISDIR" ? `[translate] ${srcPath} is a directory, not a languine.lock file.` : `[translate] Could not read ${srcPath}: ${error.message}`);
+    process.exit(1);
+  }
+  const all = parseLanguineLock(languine);
   const matching = (base) => all.filter(({ path }) => resolve(base, path) === SOURCE_FILE);
   let files = matching(dirname(srcPath));
   if (!files.length) files = matching(CWD);
@@ -952,20 +963,21 @@ function importLanguineLock(srcPath, { dryRun }) {
   }
   const [{ entries, unreadable }] = files;
   const { hashes, arrays, stale } = mapLanguineHashes(source, entries);
-  // The import writes a whole new lock. Replacing one that records history
-  // (shared hashes for keys Languine lacks, per-locale overrides) would send
-  // those keys to the provider again, so only a missing or empty lock is written.
-  const refusal = lockHoldsHistory()
-    ? `${LOCK_FILE} already exists and the import would replace the translation history it records. Move or delete it, then run the import again.`
-    : null;
+  const refusal = lockRefusal();
   if (!dryRun) {
     if (refusal) {
       console.error(`[translate] ${refusal}`);
       process.exit(1);
     }
     const lock = { version: 1, source: LOCK_SOURCE, hashes };
-    mkdirSync(dirname(LOCK_FILE), { recursive: true });
-    writeFileSync(LOCK_FILE, dumpLockYaml(lock));
+    try {
+      mkdirSync(dirname(LOCK_FILE), { recursive: true });
+      writeFileSync(LOCK_FILE, dumpLockYaml(lock));
+    } catch (error) {
+      if (!error.code) throw error;
+      console.error(`[translate] Could not write ${LOCK_FILE}: ${error.message}`);
+      process.exit(1);
+    }
   }
   console.log(dryRun
     ? `[translate] Dry run, nothing written: would import ${Object.keys(hashes).length} hashes from ${srcPath} → ${LOCK_FILE}`
@@ -994,14 +1006,56 @@ function importLanguineLock(srcPath, { dryRun }) {
   }
 }
 
-// An empty or whitespace-only lock records nothing, so the import may replace it.
-function lockHoldsHistory() {
+// Why the import cannot write its lock file, as one line, or null. The import
+// and its dry run both ask, so a preview fails the way the import would.
+//
+// The import writes a whole new lock. Replacing one that records history
+// (shared hashes for keys Languine lacks, per-locale overrides) would send
+// those keys to the provider again, so only a missing or empty lock is written.
+function lockRefusal() {
+  const again = "then run the import again.";
+  let entry;
   try {
-    return readFileSync(LOCK_FILE, "utf8").trim() !== "";
+    entry = lstatSync(LOCK_FILE);
   } catch (error) {
-    // A missing file has nothing to lose. A directory or an unreadable file
-    // is left alone.
-    return error.code !== "ENOENT" && error.code !== "ENOTDIR";
+    if (error.code !== "ENOENT" && error.code !== "ENOTDIR") return `${LOCK_FILE} could not be checked (${error.code}). Fix its permissions or pass another --lock-file, ${again}`;
+  }
+  if (entry) {
+    let text;
+    try {
+      text = readFileSync(LOCK_FILE, "utf8");
+    } catch (error) {
+      if (error.code === "EISDIR") return `${LOCK_FILE} is a directory, not a lock file. Move it, or pass --lock-file=<path to a file>, ${again}`;
+      if (error.code === "ENOENT" && entry.isSymbolicLink()) return `${LOCK_FILE} is a symbolic link to ${readlinkSync(LOCK_FILE)}, which does not exist. Remove the link or create the file it points to, ${again}`;
+      return `${LOCK_FILE} exists but could not be read (${error.code}), so the import cannot tell whether it records translation history. Fix its permissions or move it, ${again}`;
+    }
+    // An empty or whitespace-only lock records nothing, so the import may replace it.
+    if (text.trim() !== "") return `${LOCK_FILE} already exists and the import would replace the translation history it records. Move or delete it, ${again}`;
+    return writable(LOCK_FILE) ? null : `${LOCK_FILE} is not writable. Fix its permissions or move it, ${again}`;
+  }
+  // A new file: the nearest directory on its path that exists must be one
+  // autoglot can create the rest in.
+  for (let dir = dirname(LOCK_FILE); ; dir = dirname(dir)) {
+    let found;
+    try {
+      found = statSync(dir);
+    } catch (error) {
+      if (error.code !== "ENOENT" && error.code !== "ENOTDIR") return `${LOCK_FILE} cannot be created: ${dir} could not be checked (${error.code}). Fix its permissions or pass another --lock-file, ${again}`;
+      if (error.code === "ENOENT" && lstatSync(dir, { throwIfNoEntry: false })) return `${LOCK_FILE} cannot be created: ${dir} is a symbolic link to ${readlinkSync(dir)}, which does not exist. Remove the link or create the directory it points to, ${again}`;
+      if (dirname(dir) === dir) return null;
+      continue;
+    }
+    if (!found.isDirectory()) return `${LOCK_FILE} cannot be created: ${dir} is a file, not a directory. Pass --lock-file=<path> in a directory, ${again}`;
+    return writable(dir) ? null : `${LOCK_FILE} cannot be created: ${dir} is not writable. Fix its permissions or pass another --lock-file, ${again}`;
+  }
+}
+
+function writable(path) {
+  try {
+    accessSync(path, fsConstants.W_OK);
+    return true;
+  } catch {
+    return false;
   }
 }
 
