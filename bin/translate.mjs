@@ -579,10 +579,10 @@ async function run() {
     if (!failure || completed.size) {
       const unprocessed = new Set([...discovered, ...targets].filter((locale) => !completed.has(locale) && !foreign.has(locale)));
       try {
-        // A run that updated no catalog has no reason to forget a hash: its
-        // source may be the wrong file, or read in the wrong format.
+        // A run that found no target it could read has no reason to forget a
+        // hash: its source may be the wrong file, or read in the wrong format.
         if (!saveLock(lock, sourceForLocale, sourceHashes, removed, completed, unprocessed, { keepHistory: !plans.length, unread })) {
-          console.log(`[translate] ${displayPath(LOCK_FILE)} left unchanged: no target catalog was updated, and saving it would drop the hashes it records for keys the source does not have.`);
+          console.log(`[translate] ${displayPath(LOCK_FILE)} left unchanged: this run found no target catalog it could read, and saving the lock would drop the hashes it records for keys the source does not have.`);
         }
       } catch (error) {
         if (!failure) throw error;

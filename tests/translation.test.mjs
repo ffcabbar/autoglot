@@ -632,7 +632,7 @@ test("a run with no target catalog keeps the lock's hashes for deleted keys; the
   const result = f.run();
   passed(result);
   assert.equal(f.read("translate.lock"), before);
-  assert.match(result.stdout, /^\[translate\] translate\.lock left unchanged: no target catalog was updated, and saving it would drop the hashes it records for keys the source does not have\.$/m);
+  assert.match(result.stdout, /^\[translate\] translate\.lock left unchanged: this run found no target catalog it could read, and saving the lock would drop the hashes it records for keys the source does not have\.$/m);
   const check = f.run(["--check"]);
   assert.equal(check.status, 1);
   assert.match(check.stdout, /Removed source keys: gone\n/);
@@ -646,6 +646,14 @@ test("a run with no target catalog keeps the lock's hashes for deleted keys; the
   assert.deepEqual(f.locale("de"), { a: "Hallo" });
   assert.equal(f.read("translate.lock"), `version: 1\nsource: messages/en.json\nhashes:\n  a: ${hash("Hello")}\n`);
   passed(f.run(["--check"]));
+
+  // A target that is read counts even when it needs nothing: the deleted key leaves the lock.
+  const current = fixture(t, { a: "Hello" }, { de: { a: "Hallo" } }, { a: "Hello", r: "Remove me" });
+  const skippedRun = current.run();
+  passed(skippedRun);
+  assert.match(skippedRun.stdout, /Locales:  0 processed, 1 skipped/);
+  assert.doesNotMatch(skippedRun.stdout, /left unchanged/);
+  assert.deepEqual(current.lock().hashes, { a: hash("Hello") });
 
   // A new project with no target yet still gets its lock, as before.
   const fresh = fixture(t, { a: "Hello" });

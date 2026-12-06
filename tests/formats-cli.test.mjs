@@ -1059,7 +1059,7 @@ test("a source read in the wrong format, with no target catalog, leaves the lock
   });
   const result = passed(p.run([]));
   assert.equal(p.read("translate.lock"), lock);
-  assert.match(result.stdout, /^\[translate\] translate\.lock left unchanged: no target catalog was updated, and saving it would drop the hashes it records for keys the source does not have\.$/m);
+  assert.match(result.stdout, /^\[translate\] translate\.lock left unchanged: this run found no target catalog it could read, and saving the lock would drop the hashes it records for keys the source does not have\.$/m);
   // Written as .properties, the same keys are up to date.
   p.write("messages/en.properties", "hello=Hello\nbye=Bye\n");
   passed(p.run(["--check"]));
