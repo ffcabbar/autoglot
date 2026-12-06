@@ -12,7 +12,7 @@
 import { readFileSync, writeFileSync, existsSync, mkdirSync, lstatSync, realpathSync } from "node:fs";
 import { basename, join, dirname, relative, sep, isAbsolute } from "node:path";
 import { createHash } from "node:crypto";
-import { catalogLayout, isLocaleName } from "./catalogs.mjs";
+import { adoptHint, catalogLayout, isLocaleName, unadoptedTargets } from "./catalogs.mjs";
 import { findRepoRoot, resolvePaths } from "./config.mjs";
 import { readCatalog } from "./formats/index.mjs";
 import { spawnSync } from "node:child_process";
@@ -516,6 +516,17 @@ export async function run(argv = []) {
     );
   }
   if (scaffoldCatalogs && layout.legacyJson) numbered.push(`Edit ${c.bold}${relative(cwd, source)}${c.reset} with real strings.`);
+  // Translations that were here before autoglot: record them before the first run.
+  let unadopted = [];
+  try {
+    if (existsSync(source)) {
+      unadopted = unadoptedTargets({
+        layout, lockFile, sourcePath: source,
+        source: readCatalog(layout.format, source, { file: relative(cwd, source) || source, locale: layout.sourceLocale }),
+      });
+    }
+  } catch { /* reported by the translation run */ }
+  if (unadopted.length) numbered.push(adoptHint(unadopted));
   if (workflow) {
     numbered.push(appDir
       ? `Review ${relative(cwd, join(root, workflow.path))}, then push to a branch.`

@@ -447,3 +447,24 @@ test("properties: a fully translated project gets the lock a run would have writ
   const p = project(t, { "translate.config.json": JAVA, "src/messages_en.properties": JAVA_SOURCE, "src/messages_de.properties": "", "src/messages_pt_BR.properties": "" });
   adoptsWhatARunWrote(p, ["de", "pt_BR"]);
 });
+
+// --- init and doctor ---------------------------------------------------------
+test("doctor and init point at --adopt when targets hold translations and the lock records nothing", (t) => {
+  const p = project(t, {
+    "translate.config.json": { source: "messages/en.json", messagesDir: "messages", lockFile: "translate.lock" },
+    "messages/en.json": SOURCE, "messages/de.json": { bye: "Tschüss" }, "messages/fr.json": {}, "messages/it.json": { bye: "" },
+  });
+  const cli = (...args) => spawnSync(process.execPath, [CLI, ...args], { cwd: p.cwd, env: p.env(), encoding: "utf8", timeout: 15000 });
+  const hint = /1 target catalog already holds translations \(de\) and the lock file records none of them, so the first run would translate every key again and overwrite them\. Run `npx autoglot --adopt` first to record them as current\./;
+  assert.match(cli("doctor").stdout, hint);
+  passed(spawnSync("git", ["init", "-q"], { cwd: p.cwd, encoding: "utf8" }));
+  const init = passed(cli("init", "--locales=de,fr"));
+  assert.match(init.stdout, /Next steps[^]*\d+\.[^\n]* 1 target catalog already holds translations \(de\)[^\n]*`npx autoglot --adopt`/);
+
+  passed(adopt(p));
+  assert.doesNotMatch(cli("doctor").stdout, /--adopt/);
+  assert.doesNotMatch(passed(cli("init", "--locales=de,fr")).stdout, /--adopt/);
+  // Nothing to say about a project whose targets are still empty.
+  const fresh = project(t, { "messages/en.json": SOURCE, "messages/de.json": {} });
+  assert.doesNotMatch(spawnSync(process.execPath, [CLI, "doctor"], { cwd: fresh.cwd, env: fresh.env(), encoding: "utf8" }).stdout, /--adopt/);
+});
