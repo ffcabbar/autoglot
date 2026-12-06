@@ -702,7 +702,7 @@ test("doctor and init point at --adopt when targets hold translations and the lo
   const cli = (...args) => spawnSync(process.execPath, [CLI, ...args], { cwd: p.cwd, env: p.env(), encoding: "utf8", timeout: 15000 });
   const hint = /1 target catalog already holds translations \(de\) and the lock file records none of them, so the first run would translate every key again and overwrite them\. Run `npx autoglot --adopt` first to record them as current\./;
   assert.match(cli("doctor").stdout, hint);
-  passed(spawnSync("git", ["init", "-q"], { cwd: p.cwd, encoding: "utf8" }));
+  passed(spawnSync("git", ["init", "-q"], { cwd: p.cwd, encoding: "utf8", timeout: 15000 }));
   const init = passed(cli("init", "--locales=de,fr"));
   assert.match(init.stdout, /Next steps[^]*\d+\.[^\n]* 1 target catalog already holds translations \(de\)[^\n]*`npx autoglot --adopt`/);
 
@@ -711,5 +711,5 @@ test("doctor and init point at --adopt when targets hold translations and the lo
   assert.doesNotMatch(passed(cli("init", "--locales=de,fr")).stdout, /--adopt/);
   // Nothing to say about a project whose targets are still empty.
   const fresh = project(t, { "messages/en.json": SOURCE, "messages/de.json": {} });
-  assert.doesNotMatch(spawnSync(process.execPath, [CLI, "doctor"], { cwd: fresh.cwd, env: fresh.env(), encoding: "utf8" }).stdout, /--adopt/);
+  assert.doesNotMatch(passed(spawnSync(process.execPath, [CLI, "doctor"], { cwd: fresh.cwd, env: fresh.env(), encoding: "utf8", timeout: 15000 })).stdout, /--adopt/);
 });
