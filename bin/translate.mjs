@@ -244,7 +244,11 @@ async function run() {
   // en.properties would otherwise be read as lines of junk keys.
   if (FORMAT.name !== "json" && holdsJson(FORMAT, readFileSync(SOURCE_FILE, "utf8"))) {
     const ext = extname(SOURCE_FILE);
-    throw new Fatal(`${displayPath(SOURCE_FILE)} contains JSON, but its ${ext} extension makes autoglot read it as ${FORMAT.label}. Rename it to ${basename(SOURCE_FILE, ext)}.json (or set "source" to a .json file). Nothing was written.`);
+    const rename = __paths.files
+      ? `Rename it to ${basename(SOURCE_FILE, ext)}.json and change the extension in "files" to .json`
+      : `Rename it to ${basename(SOURCE_FILE, ext)}.json (or set "source" to a .json file)`;
+    const rewrite = FORMAT.name === "yaml" ? ", or rewrite it as block-style YAML" : "";
+    throw new Fatal(`${displayPath(SOURCE_FILE)} contains JSON, but its ${ext} extension makes autoglot read it as ${FORMAT.label}. ${rename}${rewrite}. Nothing was written.`);
   }
   let source, sourceMeta;
   try {

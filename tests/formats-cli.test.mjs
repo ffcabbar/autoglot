@@ -1026,6 +1026,10 @@ const lockFor = (source, values) => ["version: 1", `source: ${source}`, "hashes:
 
 test("a .properties or YAML source that holds JSON stops the run, --check and --dry-run before anything is written", (t) => {
   const text = '\ufeff{\n  "hello": "Hello",\n  "nav": { "home": "Home" }\n}\n';
+  const advice = {
+    "Java properties": 'Rename it to en.json (or set "source" to a .json file).',
+    YAML: 'Rename it to en.json (or set "source" to a .json file), or rewrite it as block-style YAML.',
+  };
   for (const [source, label, content = text] of [["messages/en.properties", "Java properties"], ["messages/en.properties", "Java properties", "{}\n"], ["config/locales/en.yml", "YAML"]]) {
     const dir = source.slice(0, source.lastIndexOf("/"));
     const ext = source.slice(source.lastIndexOf("."));
@@ -1040,13 +1044,16 @@ test("a .properties or YAML source that holds JSON stops the run, --check and --
     for (const args of [[], ["--check"], ["--dry-run"], ["--locales=fr"]]) {
       const result = failed(p.run(args, { replies: [{ tag: "T" }] }));
       assert.equal(result.stdout, "", args.join(" "));
-      assert.equal(result.stderr, `[translate] ${join(...source.split("/"))} contains JSON, but its ${ext} extension makes autoglot read it as ${label}. Rename it to en.json (or set "source" to a .json file). Nothing was written.\n`);
+      assert.equal(result.stderr, `[translate] ${join(...source.split("/"))} contains JSON, but its ${ext} extension makes autoglot read it as ${label}. ${advice[label]} Nothing was written.\n`);
       assert.equal(p.read("translate.lock"), lock);
       assert.equal(p.read(`${dir}/fr${ext}`), "");
       assert.equal(p.exists("translate-summary.md"), false);
       assert.deepEqual(p.requests(), []);
     }
   }
+  // Under a "files" pattern, the pattern's extension has to change too.
+  const java = project(t, { "translate.config.json": { files: "src/messages_[locale].properties" }, "src/messages_en.properties": text });
+  assert.equal(failed(java.run([])).stderr, `[translate] ${join("src", "messages_en.properties")} contains JSON, but its .properties extension makes autoglot read it as Java properties. Rename it to messages_en.json and change the extension in "files" to .json. Nothing was written.\n`);
 });
 
 test("a source read in the wrong format, with no target catalog, leaves the lock byte-identical", (t) => {
