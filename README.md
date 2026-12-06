@@ -21,7 +21,7 @@
   <a href="#cli-flags">CLI reference</a>
 </p>
 
-autoglot translates JSON message catalogs with Claude by default, or with OpenAI, Gemini, a local model, or [another provider](#providers). Edit your source locale, then run the CLI or let the GitHub Action commit the updated translations to your branch. Your runtime library, such as [next-intl](https://next-intl.dev/), [react-i18next](https://react.i18next.com/), or [Vue I18n](https://vue-i18n.intlify.dev/), reads the resulting files.
+autoglot translates message catalogs (JSON, Flutter ARB, YAML, Java `.properties`; see [File formats](#file-formats)) with Claude by default, or with OpenAI, Gemini, a local model, or [another provider](#providers). Edit your source locale, then run the CLI or let the GitHub Action commit the updated translations to your branch. Your runtime library, such as [next-intl](https://next-intl.dev/), [react-i18next](https://react.i18next.com/), or [Vue I18n](https://vue-i18n.intlify.dev/), reads the resulting files.
 
 - **Incremental.** A committed lock file tracks source strings. autoglot translates new, changed, and missing keys and removes orphaned entries.
 - **Runs where you work.** Use Node.js 20+ locally or in CI. The CLI has zero runtime dependencies and sends translation requests to the AI provider you choose, with your own API key.
@@ -104,7 +104,7 @@ gh secret set ANTHROPIC_API_KEY
 npx autoglot                     # run translation (the default; same as before)
 npx autoglot init                # interactive scaffold (above)
 npx autoglot init --install      # …and auto-install runtime libs (--pm=pnpm to override)
-npx autoglot add tr ja zh        # add new target locales (creates empty JSON files)
+npx autoglot add tr ja zh        # add new target locales (creates empty catalog files)
 npx autoglot doctor              # health check the setup
 npx autoglot extract             # scan source for hardcoded strings and suggest keys
 npx autoglot extract --write     # …and merge them into messages/en.json (existing keys protected)
@@ -232,7 +232,7 @@ If the selected provider needs a key and none is passed, the run stops with an e
 | Cost | Model usage at provider rates | Model usage via Vercel AI Gateway, plus hosting | $5–$50 per ~1k-key PR | Model usage at provider rates |
 | Dependencies | **0** | 30 (CLI) | n/a (SaaS) | several |
 | Multi-provider | **Yes** (Anthropic run live; others simulated-only) | One model, any Vercel AI Gateway provider | n/a | Yes |
-| Formats | JSON | 15+ | 15+ | JSON |
+| Formats | JSON, ARB, YAML, `.properties` | 15+ | 15+ | JSON |
 | Self-hosted | **Yes** | Yes | No | Yes |
 
 [Languine](https://github.com/languine-ai/languine) v4 is MIT-licensed and self-hosted: you deploy its web app to your own Vercel account with a Postgres database, then point its CLI and Action at that deployment. It reads many more file formats than autoglot. autoglot has no deployment, database, or login: one `npx` command and your own provider key.
@@ -324,8 +324,10 @@ See [`examples/providers`](https://github.com/ffcabbar/autoglot/tree/main/exampl
 
 | Field | Default | What it does |
 |---|---|---|
-| `source` | `messages/en.json` | Path to your source-of-truth locale file. |
+| `source` | `messages/en.json` | Path to your source-of-truth locale file. Its extension picks the [file format](#file-formats). |
 | `messagesDir` | `messages` | Where the other `<locale>.json` files live. |
+| `files` | none | Catalog path pattern with one `[locale]` in the file name, such as `lib/l10n/app_[locale].arb`. Replaces `messagesDir`. See [File formats](#file-formats). |
+| `locales` | none | The exact list of target locales, such as `["de", "fr", "pt-BR"]`. Without it, target files are found by name. See [File names](#file-names). |
 | `lockFile` | `translate.lock` | Where to store md5 fingerprints. Commit it. |
 | `provider` | `anthropic` | Which [provider](#providers) translates. |
 | `model` | `claude-haiku-4-5` | Model id. The default applies to Anthropic only; other providers need one. |
@@ -339,6 +341,93 @@ See [`examples/providers`](https://github.com/ffcabbar/autoglot/tree/main/exampl
 | `glossary` | `[]` | Product/brand names the model must keep verbatim. |
 | `namespaceContext` | `{}` | Hint the model about each top-level namespace. Improves quality. |
 | `namespaces` | `{}` | Map namespaces to their target locale lists. Other namespaces go to all target locales. |
+
+## File formats
+
+The format is chosen from the extension of the source file. Target files use the same extension. A source file with any other extension, or none, is read as JSON, as in earlier versions; a `files` pattern with an unsupported extension is an error.
+
+| Format | Extensions | What is translated | What a target file keeps | Limits |
+|---|---|---|---|---|
+| JSON | `.json` | Every value of a nested object | Source key order | Unchanged from earlier versions. |
+| ARB (Flutter) | `.arb` | Every key that does not start with `@` | `@@locale` set to the target's own locale; the target's own other `@@` entries, and its `@key` entries for messages that still exist | Message values must be strings. The source's `@key` entries (descriptions, placeholders) are not copied: Flutter reads them from the template file. A key that is a whole number (`"404"`) is written before the other keys. |
+| YAML (Rails, i18next) | `.yaml`, `.yml` | String values of nested mappings; lists of strings, item by item | Source structure, key order and key spelling; the Rails locale root, rewritten to the target locale; values that are not text | A documented subset, see below. Comments are not copied. |
+| Java properties | `.properties` | Every value | Source key order | Read and written as UTF-8. Comments are not copied. |
+
+Not supported: gettext PO, Apple `.strings` / `.stringsdict` / `.xcstrings`, Android XML, XLIFF, Markdown. One directory per locale (`locales/de/common.json`, `values-de/strings.xml`) is not supported yet either: catalogs are one file per locale in one directory.
+
+Rules that hold for every format:
+
+- `translate.lock` is the same for all of them: one md5 per dotted key. A JSON project's lock file does not change.
+- A source file that cannot be read stops the run before anything is sent or written.
+- A target file that cannot be read is reported with its file and line, left untouched and kept pending. The other locales are still translated, and the run exits with status `1`.
+- Every ARB, YAML and `.properties` file is checked before it is written: it must read back as exactly the translations it was made from, whatever characters a translation contains. JSON files are written as before, without this check.
+- **First run on a project that already has translations.** `translate.lock` is what tells autoglot that a translation is current. Without a lock file, the first run translates every key again and overwrites the translations already in the target files, and it removes keys that only a target has. This is how JSON projects have always behaved. Commit your target files before the first run and review the diff.
+- A key that exists only in a target file is removed on the next write (with one exception for Rails plural forms, below), and comments in target files are not kept.
+- Target files are written with LF line endings. Source files may use LF or CRLF.
+- Files other than JSON must be valid UTF-8.
+
+### File names
+
+By default a catalog is `<messagesDir>/<locale>` plus the source file's extension, so a Rails project needs no extra setting:
+
+```json
+{ "source": "config/locales/en.yml", "messagesDir": "config/locales" }
+```
+
+When the file name holds more than the locale, give the pattern in `files` (or `--files=`, or the Action's `files` input) instead of `messagesDir`:
+
+```json
+{ "files": "lib/l10n/app_[locale].arb" }
+```
+
+```json
+{ "source": "src/main/resources/messages.properties", "files": "src/main/resources/messages_[locale].properties" }
+```
+
+- `[locale]` must appear exactly once, in the file name. A pattern with `[locale]` in a directory name is refused.
+- Without `source`, the source file is the pattern with `en` as the locale. Set `source` when it is another file, for example Java's `messages.properties`.
+- `files` together with a `messagesDir` that names another directory, or a `source` with another extension, is an error. autoglot never picks one of two contradicting settings.
+
+Which files are targets:
+
+- **JSON projects without `files`:** every `*.json` in `messagesDir` except the source, as before.
+- **Every other project** (ARB, YAML, `.properties`, or any project that sets `files`): a file is a target only if the locale part of its name is a known language code, optionally followed by a known script and a known region: `de`, `pt-BR`, `pt_BR`, `zh-Hans`, `zh_Hant_TW`. `models.yml`, `faq.yml`, `app_config.yml`, `devise.en.yml` or `messages_dev.properties` next to your catalogs are not targets and are never written.
+- Some ordinary words are also language codes (`nav`, `bak`, `new`). So a file found by name that already has content and no history in `translate.lock` is a target only if at least half of its own keys are keys of the source catalog (a real translation is a subset of the source, apart from a few stale keys). Otherwise it is skipped with a warning and never written or staged, and `autoglot doctor` says so. An empty file is always a target.
+- **`"locales"` in the config** replaces all of this with an exact list: `"locales": ["de", "fr", "pt-BR"]`. Only the listed locales are targets, in every format including JSON; a listed locale without a file gets one on the next run; no other file is read or written. Use it to include a file the rules above skip, or to keep autoglot away from everything else in the directory. `--locales=` selects from the list and refuses a locale that is not on it.
+
+`autoglot add <locale>` creates an empty target with the right name and shape (`de: {}` for Rails, `"@@locale": "de"` for ARB). `add` and `init` accept both `pt-BR` and `pt_BR` for these formats and write the spelling each ecosystem uses: `app_pt_BR.arb` and `messages_pt_BR.properties` with an underscore, `pt-BR.yml` with a hyphen. `autoglot doctor` prints the detected format and pattern. `autoglot init` scaffolds starter catalogs for JSON only; for another format, write `translate.config.json` by hand, then run `autoglot add <locale>`. Running `init` on such a project adds the empty targets and a workflow that triggers on your catalog files. `--import-languine` and `autoglot extract --write` work with JSON catalogs only.
+
+Runnable examples: [`examples/flutter-arb`](https://github.com/ffcabbar/autoglot/tree/main/examples/flutter-arb) and [`examples/rails-yaml`](https://github.com/ffcabbar/autoglot/tree/main/examples/rails-yaml).
+
+### ARB
+
+Keys that start with `@` are never sent to the model. A target's `@@` entries always stay; its `@key` entry stays as long as the message `key` exists and is removed together with a message that was deleted from the source. A target gets `@@locale` when the source file or the target already has one. ICU messages are checked by argument: a translation of `{count, plural, one{item} other{{count} items}}` must still contain `count` as a plural and `{count}` as a plain argument. Plural and select branch keywords (`one`, `few`, `=0`, `male`) and the text inside branches are not checked, because languages need different plural categories. Text that is not well-formed ICU falls back to the plain `{name}` check. An apostrophe is read both ways, as text (Flutter's default, so `l'{item}` keeps its placeholder) and as ICU quoting (`use-escaping: true`); a translation passes if either reading has the source's arguments.
+
+### YAML
+
+autoglot reads YAML with its own parser for a strict subset, and stops with the file, line and construct for anything outside it.
+
+- Supported: one document (optionally opened with `---`); nested block mappings; plain, single-quoted and double-quoted keys and values, on one line or folded over several, with all double-quote escapes; literal `|` and folded `>` block scalars with `+` / `-` chomping and an indentation digit; lists of scalars written as `- item` lines or as a one-line `[a, b]`; comments; empty values; `{}` and `[]`.
+- Refused: anchors `&`, aliases `*`, tags `!`, merge keys `<<`, complex keys `?`, flow mappings `{a: b}`, lists that contain mappings or lists, `[ ]` lists over several lines, more than one document, `%` directives, tabs used for indentation, duplicate keys, and a few layouts that YAML readers disagree about (for example a block scalar on the last line of a file that has no final line break).
+- A list is translated item by item. The items of `day_names` are the lock keys `day_names.0`, `day_names.1`, and so on. This differs from JSON catalogs, where an array is one value with one hash.
+- Values that are not text are never sent and never retyped: numbers and anything shaped like one, `true` / `false`, `null` / `~` / an empty value, dates, and Ruby symbols (a plain value that starts with a colon, like `:year`). A target keeps its own such value if it has one and otherwise gets the source's, character for character.
+- A plain `yes`, `no`, `on`, `off`, `y` or `n` is a boolean for YAML 1.1 readers such as Ruby and a string for YAML 1.2 readers. autoglot refuses it and asks you to quote it.
+- Rails locale root: when the only top-level key of a file is its own locale (`en:` in `en.yml`), the messages are what is under it and each target is written under its own locale (`de:`). The root is not part of the lock keys. A target that is rooted differently from the source is refused instead of being rewritten.
+- Rails plural forms: under a mapping whose source keys are all plural categories (`zero`, `one`, `two`, `few`, `many`, `other`), plural categories that only the target has are kept, after the source's keys. A Russian file keeps the `few` and `many` a translator added. autoglot does not create missing categories: it translates the keys the source has (`one`, `other`), and the extra forms a language needs must be added by hand.
+- Placeholders: `%{name}` and `%<name>s` must appear in the translation with the same names; their order is free. `printf`-style `%s` and `%d` are not checked.
+- Typing that only Ruby's YAML reader applies is not modelled: a mixed-case `tRue`, or a multi-line unquoted value in which one line is exactly `yes`, is text to autoglot.
+- Unicode spaces (a no-break space, an ideographic space) are content, never trimmed. In targets they are written as escapes inside double quotes (`"Prix\_:"`) so they stay visible.
+- Writing: keys are copied exactly as the source spells them. A translated string is written plain only when that is safe for both YAML 1.1 and YAML 1.2 readers; otherwise it is double-quoted with escapes. Block scalars in the source become double-quoted strings in targets.
+
+### Java properties
+
+Files are read the way `java.util.Properties` reads them: `key=value`, `key:value` and `key value`; `#` and `!` comments; a trailing backslash continuing a line; the escapes `\t`, `\n`, `\r`, `\f`, `\uXXXX` and a backslash before any other character. A key that appears twice keeps its last value. A malformed `\uXXXX` is an error.
+
+- Keys are flat. `checkout.title` is one key, dots included, and that is its key in `translate.lock`.
+- Encoding: files are read and written as UTF-8, and text outside ASCII is written as it is. If the source file itself uses `\uXXXX` escapes and contains no character outside ASCII, targets use `\uXXXX` too. Invisible characters (no-break spaces, zero-width characters, the byte order mark) are always written as `\uXXXX`. A file in ISO-8859-1 is refused; convert it to UTF-8 first.
+- Placeholders: numbered arguments (`{0}`, `{1,number}`) and named ones (`{name}`) must appear in the translation; their order is free. `printf`-style `%s` is not checked.
+- `MessageFormat` rules such as doubling an apostrophe in a message with arguments are not checked. The model is told to follow the source's convention.
+- The parser follows the `java.util.Properties` specification and was compared with two JavaScript parsers; it has not been run against a Java runtime.
 
 ## CLI flags
 
@@ -433,14 +522,14 @@ Yes. `npx autoglot init` has explicit support for **Next.js (App Router & Pages 
 <details>
 <summary><strong>What about ICU plurals, dates, gender?</strong></summary>
 
-ICU syntax (`{count, plural, one {# day} other {# days}}`) is preserved by the system prompt sent to the model. The placeholder validator covers `{name}` tokens; ICU structure is handled by the model and should be reviewed in the resulting JSON.
+ICU syntax (`{count, plural, one {# day} other {# days}}`) is preserved by the system prompt sent to the model. The placeholder validator covers `{name}` tokens; ICU structure is handled by the model and should be reviewed in the resulting JSON. For ARB files the validator also checks ICU arguments by name and kind (see [ARB](#arb)).
 
 </details>
 
 <details>
-<summary><strong>Why JSON only?</strong></summary>
+<summary><strong>Which file formats are supported?</strong></summary>
 
-JSON covers ~95% of JS app i18n. Adding YAML / `.strings` / Android XML triples the test surface. We'd rather do JSON well than 15 formats badly. ARB, YAML and Java `.properties` support is in development and has not shipped.
+JSON, Flutter ARB, YAML (Rails and i18next style) and Java `.properties`, one file per locale. See [File formats](#file-formats) for what each one translates and keeps, and for the YAML subset. PO, Apple `.strings` / `.xcstrings`, Android XML and one-directory-per-locale layouts are not supported yet.
 
 </details>
 
@@ -477,7 +566,8 @@ Add them to `glossary` in `translate.config.json`. They'll be passed to the mode
 - [x] Anthropic, JSON catalogs, GitHub Action, Languine importer, parallel locales, lock file
 - [x] Multi-provider — OpenAI, Gemini, xAI, DeepSeek, and OpenAI-compatible endpoints (simulated responses only so far)
 - [ ] Run each non-Anthropic provider against its live API
-- [ ] More file formats — ARB, YAML and Java `.properties`: in development
+- [x] File formats — ARB, YAML and Java `.properties` next to JSON, with a `[locale]` file name pattern
+- [ ] More formats and layouts — PO, `.strings` / `.xcstrings`, Android XML, one directory per locale (gated on demand)
 - [ ] Provider-fallback chain
 
 See the [roadmap](ROADMAP.md) for upcoming work and the [open issues](https://github.com/ffcabbar/autoglot/issues) for current maintenance tasks.

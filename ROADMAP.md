@@ -25,7 +25,8 @@ Public plan for what's shipped, what's queued, and what we deliberately won't bu
 ## Next
 
 - [ ] Run each non-Anthropic provider against its live API
-- [ ] ARB, YAML and Java `.properties`: in development
+- [x] ARB, YAML and Java `.properties` catalogs next to JSON, with a `[locale]` file name pattern
+- [ ] More formats and layouts: PO, `.strings` / `.xcstrings`, Android XML, one directory per locale
 - [ ] Built-in prices for non-Anthropic models (today: set `pricing` in the config)
 - [ ] Provider-fallback chain
 

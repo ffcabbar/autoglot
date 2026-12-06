@@ -6,7 +6,7 @@ Plain-English comparison so people choosing between tools can pick fast. Pasteab
 
 ## autoglot vs Languine
 
-**Short version:** Both are MIT-licensed and neither is a hosted translation service you sign up for. [Languine](https://github.com/languine-ai/languine) v4 is a web app you deploy to your own Vercel account, plus a CLI and Action that talk to it; it reads many file formats. autoglot is a zero-dependency CLI that calls your model provider directly; it reads JSON.
+**Short version:** Both are MIT-licensed and neither is a hosted translation service you sign up for. [Languine](https://github.com/languine-ai/languine) v4 is a web app you deploy to your own Vercel account, plus a CLI and Action that talk to it; it reads many file formats. autoglot is a zero-dependency CLI that calls your model provider directly; it reads JSON, Flutter ARB, YAML and Java `.properties`.
 
 | | **autoglot** | **Languine** |
 |---|---|---|
@@ -16,14 +16,14 @@ Plain-English comparison so people choosing between tools can pick fast. Pasteab
 | Credentials | Your provider API key | A `LANGUINE_API_KEY` you choose at deploy time; model calls go through Vercel AI Gateway |
 | Source size | ~4,000 lines across 25 `.mjs` files in `bin/` | Monorepo: web app, CLI, Action, SDK |
 | npm dependencies | 0 | 30 in the CLI package |
-| File formats | JSON only | 17 parsers (JSON, YAML, PO, XLIFF, Xcode strings, Android XML, ARB, Markdown/MDX, ...) |
+| File formats | JSON, ARB, YAML (a documented subset), Java `.properties`; one file per locale | 17 parsers (JSON, YAML, PO, XLIFF, Xcode strings, Android XML, ARB, Markdown/MDX, ...) |
 | Lock file | YAML, md5 per source key | YAML, md5 per source key, grouped by file |
 | Provider | Anthropic by default. OpenAI, Gemini, xAI, DeepSeek, OpenRouter, Groq, Mistral, Together AI, Ollama and OpenAI-compatible endpoints are selectable, but so far verified against simulated responses only | One configurable model through Vercel AI Gateway (default `openai/gpt-4.1`) |
 | GitHub Action | yes, runs the CLI in the job | yes, sends strings to your deployment |
 | Bot commits + PR comment | yes | commits to the branch or opens a pull request |
 | Dashboard | none | yes, on your deployment |
 | Migration path | `npx autoglot --import-languine` | n/a |
-| Best for | JS/TS apps with JSON catalogs that want no server to run | teams that need many file formats or a dashboard, and are fine running a Vercel deployment |
+| Best for | apps with JSON, ARB, YAML or `.properties` catalogs that want no server to run | teams that need many file formats or a dashboard, and are fine running a Vercel deployment |
 
 **Pick autoglot if:** you ship JSON locale files and want nothing to deploy: no server, no database, no login. One `npx` command and your own provider key.
 
@@ -68,7 +68,7 @@ Plain-English comparison so people choosing between tools can pick fast. Pasteab
 | GitHub Action with bot commits | yes (built-in) | not built-in |
 | PR cost summary | yes | no |
 | Lock file diffing | yes | similar |
-| File formats | JSON | i18next-style JSON |
+| File formats | JSON, ARB, YAML, Java `.properties` | i18next-style JSON |
 | Dependencies | 0 | several |
 | Setup | one workflow file | a workflow plus per-provider config |
 
