@@ -110,6 +110,13 @@ function parseDocument(text, ctx) {
     return pos;
   }
 
+  // A line or paragraph separator or a next-line character: Ruby reads them
+  // as line breaks, other readers as text.
+  for (const [index, line] of lines.entries()) {
+    const odd = /[\u0085\u2028\u2029]/.exec(line);
+    if (odd) bad(index + 1, `a raw U+${odd[0].charCodeAt(0).toString(16).toUpperCase().padStart(4, "0")} character (write it as an escape in a double-quoted value)`);
+  }
+
   // --- document markers ----------------------------------------------------
   let docStart = false;
   next();
@@ -608,14 +615,31 @@ function targetOnly(source, existing, path = [], out = []) {
   return out;
 }
 
-// %{name} is covered by the shared {name} check; this adds %<name>s.
+// %{name}, a bare {name} and %<name>d are three different things: each is
+// compared as written, with its conversion letter for the last.
 function placeholderSets(value) {
   const out = new Set();
-  for (const match of String(value).matchAll(/%?\{([A-Za-z_][A-Za-z0-9_]*)\}|%<([A-Za-z_][A-Za-z0-9_]*)>/g)) out.add(match[1] ?? `%<${match[2]}>`);
+  const pattern = /%\{[A-Za-z_][A-Za-z0-9_]*\}|\{[A-Za-z_][A-Za-z0-9_]*\}|%<([A-Za-z_][A-Za-z0-9_]*)>[-+ 0#]*[0-9]*(?:\.[0-9]+)?([A-Za-z])?/g;
+  for (const match of String(value).matchAll(pattern)) out.add(match[1] ? `%<${match[1]}>${match[2] ?? ""}` : match[0]);
   return [out];
 }
 
+// Every key of a file, text or not, joined with dots like message keys.
+function allKeys(meta) {
+  const out = [];
+  (function walk(node, prefix) {
+    const children = node.t === "map" ? node.entries.map(({ key, value }) => [key, value]) : node.items.map((item, index) => [String(index), item]);
+    for (const [name, value] of children) {
+      const key = prefix ? `${prefix}.${name}` : name;
+      if (value.t === "map" || value.t === "seq") walk(value, key);
+      else out.push(key);
+    }
+  })(meta.tree, "");
+  return out;
+}
+
 export const yaml = {
+  allKeys,
   promptHint: " Values may hold Ruby placeholders such as %{name} and %<count>d: keep each one exactly as written.",
   placeholderSets,
   targetOnly,

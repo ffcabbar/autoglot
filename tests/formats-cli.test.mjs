@@ -706,7 +706,7 @@ test("properties: numbered arguments may move but not disappear", (t) => {
   assert.equal(p.read("src/messages_de.properties"), "moved={1,number} Dateien nach {2} verschoben von {0}\nquote=Es ist {0}\n");
   p.write("src/messages_en.properties", "moved={0} moved {1,number} files to {2} today\nquote=It''s {0}\n");
   const bad = { input: { moved: "{0} hat {1,number} Dateien verschoben" } };
-  assert.match(failed(p.run([], { replies: [bad, bad] })).stderr, /placeholder mismatch on 'moved'\. source=\[0,1,2\] got=\[0,1\]/);
+  assert.match(failed(p.run([], { replies: [bad, bad] })).stderr, /placeholder mismatch on 'moved'\. source=\[0,1,number,2\] got=\[0,1,number\]/);
 });
 
 test("JSON: the system prompt carries no format hint", (t) => {
@@ -741,4 +741,128 @@ test("add and init agree on locale spelling per format, and init names the real 
   assert.equal(r.read("config/locales/pt-BR.yml"), "pt-BR: {}\n");
   passed(r.run([], { replies: [{ tag: "T" }, { tag: "T" }] }));
   assert.equal(r.read("config/locales/es.yml"), 'es:\n  version: 2\n  enabled: true\n  title: "[T] Hello"\n');
+});
+
+// --- second review round ------------------------------------------------------
+test("pt-BR and pt_BR name one catalog in every command; two files for one locale are refused", (t) => {
+  const files = {
+    "l/app_en.arb": '{ "@@locale": "en", "a": "A" }',
+    "l/app_pt_BR.arb": '{ "@@locale": "pt_BR" }',
+    "l/app_fr.arb": "{}",
+  };
+  const p = project(t, { "translate.config.json": { files: "l/app_[locale].arb" }, ...files });
+  spawnSync("git", ["init", "-q"], { cwd: p.cwd });
+  const git = (...args) => spawnSync("git", args, { cwd: p.cwd, encoding: "utf8" }).stdout.trim();
+  // --dry-run, --check and a run with the hyphen spelling all use app_pt_BR.arb.
+  assert.match(passed(p.run(["--dry-run", "--locales=pt-BR"])).stdout, /pt_BR\s+→ 1 keys \(dry-run\)/);
+  assert.match(failed(p.run(["--check", "--locales=PT-br"])).stdout, /Locales needing updates: pt_BR\n/);
+  passed(p.run(["--locales=pt-BR"], { replies: [{ tag: "T" }] }));
+  assert.equal(p.read("l/app_pt_BR.arb"), '{\n  "@@locale": "pt_BR",\n  "a": "[T] A"\n}\n');
+  assert.equal(p.exists("l/app_pt-BR.arb"), false);
+  passed(p.run(["--check", "--locales=pt-BR"]));
+  // A locale with no file yet gets the format's spelling.
+  passed(p.run(["--locales=zh-Hant"], { replies: [{ tag: "T" }] }));
+  assert.equal(p.exists("l/app_zh_Hant.arb"), true);
+  assert.equal(p.exists("l/app_zh-Hant.arb"), false);
+  // add and init find the existing file too.
+  const added = passed(cliRun(p, "add", "pt-BR"));
+  assert.match(added.stdout + added.stderr, /app_pt_BR\.arb already exists/);
+  passed(cliRun(p, "init", "--locales=pt-BR,zh-Hant"));
+  assert.equal(p.exists("l/app_pt-BR.arb"), false);
+
+  // The same with a "locales" list written with hyphens.
+  p.write("translate.config.json", JSON.stringify({ files: "l/app_[locale].arb", locales: ["fr", "pt-BR", "es-419"] }));
+  const plan = passed(p.run(["--dry-run"]));
+  assert.match(plan.stdout, /es_419\s+→ 1 keys[^]*fr\s+→ 1 keys[^]*pt_BR\s+→ up to date/);
+  assert.doesNotMatch(plan.stdout, /pt-BR|zh_Hant/);
+  assert.match(passed(cliRun(p, "doctor")).stdout, /3 target locales: (?=.*\bfr\b)(?=.*\bpt_BR\b)(?=.*\bes_419\b)/);
+  passed(p.run(["--locales=pt_BR,fr"], { replies: [{ tag: "T" }] }));
+  assert.match(failed(p.run(["--locales=zh-Hant"], { replies: [] })).stderr, /Target locale 'zh-Hant' is not in "locales"/);
+  passed(spawnSync(process.execPath, [ACTION_CLI, "stage"], { cwd: p.cwd, env: p.env(), encoding: "utf8", timeout: 15000 }));
+  assert.equal(git("diff", "--cached", "--name-only"), "l/app_fr.arb\nl/app_pt_BR.arb\ntranslate.lock");
+
+  // Both spellings on disk: no command picks one.
+  p.write("l/app_pt-BR.arb", "{}");
+  for (const args of [["--dry-run"], ["--check"], ["--locales=pt-BR"]]) {
+    assert.match(failed(p.run(args, { replies: [] })).stderr, /^\[translate\] .*app_pt[-_]BR\.arb and .*app_pt[-_]BR\.arb are two files for the same locale\. Keep one of them\.\n$/);
+  }
+  assert.match(failed(cliRun(p, "add", "pt-BR")).stdout + failed(cliRun(p, "add", "pt-BR")).stderr, /are two files for the same locale/);
+  const sick = cliRun(p, "doctor");
+  assert.equal(sick.status, 1);
+  assert.match(sick.stdout + sick.stderr, /are two files for the same locale/);
+});
+
+test("Rails: pt_BR on the command line means pt-BR.yml", (t) => {
+  const p = project(t, {
+    "translate.config.json": { source: "config/locales/en.yml", messagesDir: "config/locales", locales: ["pt_BR"] },
+    "config/locales/en.yml": "en:\n  a: A\n",
+    "config/locales/pt-BR.yml": "pt-BR: {}\n",
+  });
+  passed(p.run(["--locales=pt_BR"], { replies: [{ tag: "T" }] }));
+  assert.equal(p.read("config/locales/pt-BR.yml"), 'pt-BR:\n  a: "[T] A"\n');
+  assert.equal(p.exists("config/locales/pt_BR.yml"), false);
+  passed(p.run(["--check"]));
+});
+
+test("a neighbour holding only values that are not text is skipped, and a run that skips everything is coherent", (t) => {
+  const p = project(t, {
+    "translate.config.json": { source: "locales/en.yml", messagesDir: "locales" },
+    "locales/en.yml": "greeting: Hello\nretries: 2\n",
+    "locales/zap.yml": "attempts: 3\nenabled: true\n",
+    "locales/nav.yml": "home: Home\n",
+  });
+  const run = passed(p.run(["--summary-path=s.md"], { replies: [] }));
+  assert.match(run.stdout, /\[translate\] Locales:  0 processed, 0 skipped\n[^]*\[translate\] Not catalogs, left untouched: locales.nav\.yml, locales.zap\.yml \(2 files; list your target locales in "locales" to include one\)\.\n$/);
+  assert.match(p.read("s.md"), /- \*\*Skipped:\*\* Not catalogs, left untouched: locales.nav\.yml, locales.zap\.yml/);
+  assert.equal(p.read("locales/zap.yml"), "attempts: 3\nenabled: true\n");
+  assert.deepEqual(p.requests(), []);
+  // --check does not call skipped files pending.
+  const check = passed(p.run(["--check"]));
+  assert.match(check.stdout, /Not catalogs, left untouched: [^]*No target catalogs to check\.\n$/);
+  assert.doesNotMatch(check.stdout, /Locales needing updates/);
+  // With a real target next to them, the check is about that target only.
+  p.write("locales/de.yml", "");
+  assert.match(failed(p.run(["--check"])).stdout, /Locales needing updates: de\n/);
+  passed(p.run([], { replies: [{ tag: "T" }] }));
+  // A target that shares the source's non-text keys is a catalog.
+  assert.equal(p.read("locales/de.yml"), 'greeting: "[T] Hello"\nretries: 2\n');
+  passed(p.run(["--check"]));
+});
+
+test("YAML: a raw line separator character is refused; a locales list without targets is an error", (t) => {
+  const C2 = String.fromCharCode;
+  for (const code of [0x2028, 0x2029, 0x85]) {
+    assert.throws(() => yaml.parse(`a: ok\nb: one${C2(code)}two\n`, { file: "en.yml" }), {
+      message: `en.yml:2: unsupported YAML: a raw U+${code.toString(16).toUpperCase().padStart(4, "0")} character (write it as an escape in a double-quoted value)`,
+    });
+  }
+  assert.deepEqual(yaml.parse('b: "one\\Ltwo\\Pthree\\Nfour"\n', {}).messages, { b: `one${C2(0x2028)}two${C2(0x2029)}three${C2(0x85)}four` });
+
+  const p = project(t, { "translate.config.json": { source: "l/en.yml", messagesDir: "l", locales: [] }, "l/en.yml": "a: A\n", "l/de.yml": "" });
+  const empty = failed(p.run(["--dry-run"]));
+  assert.match(empty.stderr, /^\[translate\] "locales" in .*translate\.config\.json lists no target locale\. List the locales to translate into, for example \["de", "fr"\], or remove "locales" to find target files by name\.\n$/);
+  p.write("translate.config.json", JSON.stringify({ source: "l/en.yml", messagesDir: "l", locales: ["en"] }));
+  assert.match(failed(p.run(["--check"])).stderr, /lists the source locale; it is ignored\.\n\[translate\] "locales" in .* lists no target locale\./);
+  p.write("translate.config.json", JSON.stringify({ source: "l/en.yml", messagesDir: "l", locales: ["en", "de"] }));
+  const mixed = passed(p.run(["--dry-run"]));
+  assert.equal(mixed.stderr.match(/lists the source locale; it is ignored/g).length, 1);
+  assert.match(mixed.stdout, /de\s+→ 1 keys/);
+});
+
+test("placeholders are compared as written: %{name} is not {name}, %<n>d is not %<n>s, {0,number} is not {0,date}", (t) => {
+  const sets = (format, value) => [...format.placeholderSets(value)[0]].sort();
+  assert.deepEqual(sets(yaml, "%{name} has {{count}} and %<total>.2f of %<kind>s"), ["%<kind>s", "%<total>f", "%{name}", "{count}"]);
+  assert.notDeepEqual(sets(yaml, "{name}"), sets(yaml, "%{name}"));
+  assert.notDeepEqual(sets(yaml, "%<n>d"), sets(yaml, "%<n>s"));
+  // Order, width and precision are free.
+  assert.deepEqual(sets(yaml, "%<n>5d von %{name}"), sets(yaml, "%{name} of %<n>d"));
+  assert.deepEqual(sets(properties, "{1} of {0,number,integer} on {2,date,short}"), ["0,number", "1", "2,date"]);
+  assert.deepEqual(sets(properties, "{2,date,long}: {0,number} / {1}"), sets(properties, "{1} of {0,number,integer} on {2,date,short}"));
+  assert.notDeepEqual(sets(properties, "{0,date}"), sets(properties, "{0,number}"));
+  assert.notDeepEqual(sets(properties, "{0}"), sets(properties, "{0,number}"));
+
+  const p = project(t, { "translate.config.json": { source: "l/en.yml", messagesDir: "l" }, "l/en.yml": 'a: "%{name} paid %<sum>d"\n', "l/de.yml": "" });
+  const bad = { input: { a: "{name} zahlte %<sum>s" } };
+  assert.match(failed(p.run([], { replies: [bad, bad] })).stderr, /placeholder mismatch on 'a'/);
+  passed(p.run([], { replies: [{ input: { a: "%<sum>d von %{name}" } }] }));
 });

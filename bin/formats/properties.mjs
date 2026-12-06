@@ -105,10 +105,11 @@ function serialize(messages, { meta, sourceMeta } = {}) {
   return out;
 }
 
-// {0}, {1,number,integer} and, for libraries that name them, {name}.
+// {0}, {1,number,integer} and, for libraries that name them, {name}. The
+// format type (number, date, choice) is part of the argument; its style is not.
 function placeholderSets(value) {
   const out = new Set();
-  for (const match of String(value).matchAll(/\{\s*([0-9]+|[A-Za-z_][A-Za-z0-9_]*)\s*[,}]/g)) out.add(match[1]);
+  for (const match of String(value).matchAll(/\{\s*([0-9]+|[A-Za-z_][A-Za-z0-9_]*)\s*(?:,\s*([A-Za-z]+))?\s*[,}]/g)) out.add(match[2] ? `${match[1]},${match[2]}` : match[1]);
   return [out];
 }
 

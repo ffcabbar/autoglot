@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { catalogLayout, isForeignTarget } from "../../bin/catalogs.mjs";
 import { readCatalog } from "../../bin/formats/index.mjs";
-import { flatten, parseLockYaml } from "../../bin/helpers.mjs";
+import { parseLockYaml } from "../../bin/helpers.mjs";
 import { resolvePaths } from "../../bin/config.mjs";
 
 const overrides = {
@@ -68,9 +68,9 @@ if (process.argv[2] === "stage") {
     if (layout.legacyJson || layout.allowlist) return true;
     try {
       const locale = layout.localeOf(path.slice(messagesDir.length + 1));
-      const sourceFlat = flatten(readCatalog(layout.format, source, { locale: layout.sourceLocale }).messages);
+      const sourceCatalog = readCatalog(layout.format, source, { locale: layout.sourceLocale });
       const lock = existsSync(lockFile) ? parseLockYaml(readFileSync(lockFile, "utf8")) : { hashes: {} };
-      return !isForeignTarget({ format: layout.format, locale, messages: readCatalog(layout.format, path, { locale }).messages, sourceFlat, lock });
+      return !isForeignTarget({ format: layout.format, locale, target: readCatalog(layout.format, path, { locale }), source: sourceCatalog, lock });
     } catch {
       // A file that cannot be read was not written by the run.
       return false;

@@ -12,6 +12,7 @@ import { existsSync, readdirSync } from "node:fs";
 import { basename, dirname, extname, join } from "node:path";
 import { flatten } from "./helpers.mjs";
 import { FORMATS, formatForFile } from "./formats/index.mjs";
+import { sameLocale } from "./formats/shared.mjs";
 
 export const LOCALE_PLACEHOLDER = "[locale]";
 // What a file name must hold where the locale goes, for a file to be found as
@@ -52,10 +53,15 @@ export function parseLocaleList(locales) {
 // a catalog only if at least half of its own keys are keys of the source (or
 // keys the lock file knows from an earlier source). Anything else would have
 // its content replaced by translations of the source, and is skipped.
-export function isForeignTarget({ format, locale, messages, sourceFlat, lock }) {
-  const keys = Object.keys(flatten(messages));
+//
+// `target` and `source` are what readCatalog returns. Every value counts, not
+// only text: a file of numbers and flags has content too.
+export function isForeignTarget({ format, locale, target, source, lock }) {
+  const every = ({ messages, meta }) => format.allKeys?.(meta) ?? Object.keys(flatten(messages));
+  const keys = every(target);
   if (!keys.length || Object.hasOwn(lock.localeHashes ?? {}, locale)) return false;
-  const known = (key) => Object.hasOwn(sourceFlat, key) || Object.hasOwn(lock.hashes, key);
+  const sourceKeys = new Set(every(source));
+  const known = (key) => sourceKeys.has(key) || Object.hasOwn(lock.hashes, key);
   // A copy of a rooted source file ("en:" inside es.yml) is a catalog with the
   // wrong root, which the format reports on its own.
   const unrooted = (key) => (format.checkTarget && key.includes(".") ? key.slice(key.indexOf(".") + 1) : key);
@@ -98,21 +104,55 @@ export function catalogLayout({ source, messagesDir, files = null, locales = nul
   }
   // The layout autoglot has always had. Nothing about it may change.
   const legacyJson = !files && format.name === "json";
-  const allow = locales ? new Set(locales) : null;
+  // pt-BR and pt_BR (and PT-br) name the same catalog everywhere except in
+  // the legacy JSON layout, where names are compared as they always were.
+  const same = (a, b) => (legacyJson ? a === b : sameLocale(a, b));
+  const listed = locales ? (locale) => locales.some((entry) => same(entry, locale)) : null;
+  const spell = (locale) => (format.name === "arb" || format.name === "properties" ? locale.replaceAll("-", "_")
+    : format.name === "yaml" ? locale.replaceAll("_", "-") : locale);
   const { dir, prefix, suffix } = files
     ? parsePattern(files)
     : { dir: messagesDir, prefix: "", suffix: legacyJson ? ".json" : extname(source) };
   const localeOf = (name) => {
     if (name.length < prefix.length + suffix.length || !name.startsWith(prefix) || !name.endsWith(suffix)) return null;
     const locale = name.slice(prefix.length, name.length - suffix.length);
-    if (allow) return allow.has(locale) ? locale : null;
+    if (listed) return listed(locale) ? locale : null;
     return legacyJson || isLocaleName(locale) ? locale : null;
   };
+  const sourceLocaleOf = (name) => {
+    if (name.length <= prefix.length + suffix.length || !name.startsWith(prefix) || !name.endsWith(suffix)) return null;
+    const locale = name.slice(prefix.length, name.length - suffix.length);
+    return isLocaleName(locale) ? locale : null;
+  };
+  // Two files for one locale (app_pt_BR.arb and app_pt-BR.arb) cannot both
+  // be the catalog. Refuse to pick.
+  const unique = (found) => {
+    if (legacyJson) return found;
+    for (const [index, locale] of found.entries()) {
+      const twin = found.slice(index + 1).find((other) => sameLocale(other, locale));
+      if (twin) throw new Error(`${join(dir, `${prefix}${locale}${suffix}`)} and ${join(dir, `${prefix}${twin}${suffix}`)} are two files for the same locale. Keep one of them.`);
+    }
+    return found;
+  };
+  const onDisk = () => unique(existsSync(dir) ? readdirSync(dir).map(localeOf).filter((locale) => locale !== null) : []);
   // In directory order, as the file system returns them. With a "locales"
   // list, exactly the listed locales, whether their files exist yet or not.
   const names = () => {
-    const found = existsSync(dir) ? readdirSync(dir).map(localeOf).filter((locale) => locale !== null) : [];
-    return allow ? [...new Set([...found, ...allow])] : found;
+    const found = onDisk();
+    if (!listed) return found;
+    const missing = locales.filter((entry) => !found.some((locale) => same(locale, entry))).map((entry) => (legacyJson ? entry : spell(entry)));
+    return [...new Set([...found, ...missing])];
+  };
+  // The catalog name a locale given by a person stands for: the spelling of
+  // its existing file, or for a new file the spelling the format's tools use.
+  const resolveName = (locale) => {
+    if (legacyJson) return locale;
+    if (!existsSync(dir)) return spell(locale);
+    const candidates = unique(readdirSync(dir).map((name) => {
+      if (name.length <= prefix.length + suffix.length || !name.startsWith(prefix) || !name.endsWith(suffix)) return null;
+      return name.slice(prefix.length, name.length - suffix.length);
+    }).filter((name) => name !== null && sameLocale(name, locale)));
+    return candidates[0] ?? spell(locale);
   };
   return {
     format,
@@ -120,17 +160,18 @@ export function catalogLayout({ source, messagesDir, files = null, locales = nul
     // True when the source file's extension names no format and JSON is assumed.
     unknownExtension,
     // The "locales" list of the config, or null when catalogs are discovered.
-    allowlist: allow,
+    allowlist: listed,
     // The spelling this format's tools expect in a file name: Flutter and
     // Java write pt_BR, Rails writes pt-BR. JSON names are left as given.
-    spell: (locale) => (format.name === "arb" || format.name === "properties" ? locale.replaceAll("-", "_")
-      : format.name === "yaml" ? locale.replaceAll("_", "-") : locale),
+    spell,
+    resolveName,
     dir,
     prefix,
     suffix,
     // For messages: "app_[locale].arb".
     pattern: `${prefix}${LOCALE_PLACEHOLDER}${suffix}`,
-    sourceLocale: legacyJson ? basename(source, ".json") : localeOf(basename(source)),
+    // The source's own locale never depends on the "locales" list of targets.
+    sourceLocale: legacyJson ? basename(source, ".json") : sourceLocaleOf(basename(source)),
     pathFor: (locale) => join(dir, `${prefix}${locale}${suffix}`),
     localeOf,
     names,

@@ -59,8 +59,15 @@ export async function run(argv = []) {
   for (const given of positional) {
     // Other formats also take pt_BR, pt-BR and zh-Hans, and the file gets the
     // spelling the format's tools expect (app_pt_BR.arb, pt-BR.yml).
-    const code = layout.legacyJson ? given : layout.spell(given);
-    if (!(layout.legacyJson ? /^[a-z]{2,3}(-[A-Z]{2})?$/.test(code) : isLocaleName(code) || layout.allowlist?.has(code))) {
+    let code = given;
+    try {
+      // An existing app_pt_BR.arb is the catalog for both pt-BR and pt_BR.
+      if (/^[^\\/]+$/.test(given)) code = layout.resolveName(given);
+    } catch (e) {
+      err(e.message);
+      process.exit(1);
+    }
+    if (!(layout.legacyJson ? /^[a-z]{2,3}(-[A-Z]{2})?$/.test(code) : isLocaleName(code) || layout.allowlist?.(code))) {
       warn(`"${code}" doesn't look like an ISO locale code. Skipping.`);
       continue;
     }
@@ -77,7 +84,7 @@ export async function run(argv = []) {
     }
     writeFileSync(localePath, layout.format.serialize({}, { meta: null, sourceMeta, locale: code }));
     ok(displayPath);
-    if (layout.allowlist && !layout.allowlist.has(code)) {
+    if (layout.allowlist && !layout.allowlist(code)) {
       warn(`"${code}" is not in "locales" in translate.config.json. Add it there, or autoglot will not translate this file.`);
     }
     added++;

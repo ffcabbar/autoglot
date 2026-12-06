@@ -9,7 +9,7 @@ import { ok, warn, err, info, step } from "./prompts.mjs";
 import { resolvePaths, parseSharedFlags, findRepoRoot } from "./config.mjs";
 import { catalogLayout, isForeignTarget } from "./catalogs.mjs";
 import { readCatalog } from "./formats/index.mjs";
-import { flatten, parseLockYaml } from "./helpers.mjs";
+import { parseLockYaml } from "./helpers.mjs";
 import { GENERIC_KEY_ENV, keyNames, resolveApiKey, resolveProvider } from "./providers/index.mjs";
 
 export async function run(argv = []) {
@@ -70,12 +70,14 @@ export async function run(argv = []) {
 
   // 2b. Source file
   let sourceMessages = null;
+  let sourceCatalog = null;
   const sourceDisplay = relative(cwd, paths.source) || paths.source;
   if (!layout) {
     // Reported above: the file type is not one autoglot reads.
   } else if (existsSync(paths.source)) {
     try {
-      const sourceObj = readCatalog(layout.format, paths.source, { file: sourceDisplay, locale: layout.sourceLocale }).messages;
+      sourceCatalog = readCatalog(layout.format, paths.source, { file: sourceDisplay, locale: layout.sourceLocale });
+      const sourceObj = sourceCatalog.messages;
       sourceMessages = sourceObj;
       const keys = countLeafKeys(sourceObj);
       if (keys === 0) w(`${sourceDisplay} has no keys yet. Add your strings before running autoglot.`);
@@ -90,15 +92,21 @@ export async function run(argv = []) {
   // 3. Target locales
   if (layout && existsSync(paths.messagesDir) && statSync(paths.messagesDir).isDirectory()) {
     const sourceBase = basename(paths.source);
-    const named = layout.names()
+    let named = [];
+    try {
+      named = layout.names();
+    } catch (errObj) {
+      e(errObj.message);
+    }
+    named = named
       .filter((locale) => basename(layout.pathFor(locale)) !== sourceBase);
     // The same rule as the translation run: a file found by name whose
     // content is not this catalog is not a target.
     const skipped = layout.legacyJson || layout.allowlist || !sourceMessages ? [] : named.filter((locale) => {
       try {
         const lock = existsSync(paths.lockFile) ? parseLockYaml(readFileSync(paths.lockFile, "utf8")) : { hashes: {} };
-        const { messages } = readCatalog(layout.format, layout.pathFor(locale), { locale });
-        return isForeignTarget({ format: layout.format, locale, messages, sourceFlat: flatten(sourceMessages), lock });
+        const target = readCatalog(layout.format, layout.pathFor(locale), { locale });
+        return isForeignTarget({ format: layout.format, locale, target, source: sourceCatalog, lock });
       } catch {
         return false;
       }

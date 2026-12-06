@@ -207,7 +207,15 @@ export async function run(argv = []) {
   // Other formats take pt_BR, pt-BR and zh-Hans too, and files get the
   // spelling the format's tools expect (app_pt_BR.arb, pt-BR.yml), as in `add`.
   const validLocale = (locale) => (layout.legacyJson ? LOCALE_CODE.test(locale) : isLocaleName(locale));
-  if (nonInteractive && !layout.legacyJson) opts.locales = [...new Set(opts.locales.map(layout.spell))];
+  if (nonInteractive && !layout.legacyJson) {
+    try {
+      opts.locales = [...new Set(opts.locales.map((locale) => (/^[^\\/]+$/.test(locale) ? layout.resolveName(locale) : locale)))];
+    } catch (error) {
+      process.stderr.write(`autoglot init: ${error.message}\n`);
+      process.exitCode = 1;
+      return;
+    }
+  }
   if (nonInteractive && opts.locales.some((locale) => !validLocale(locale) || locale === sourceLocale)) {
     process.stderr.write(`autoglot init: expected target locale codes other than ${sourceLocale}, e.g. --locales=de,pt-BR.\n`);
     process.exitCode = 1;
