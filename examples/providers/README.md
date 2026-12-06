@@ -22,7 +22,7 @@ Providers other than Anthropic are verified against simulated responses only. Th
 
 ## How the provider is chosen
 
-`translate.config.json` in this directory sets two fields.
+`translate.config.json` in this directory has six fields. These two select the provider and the model.
 
 ```json
 {

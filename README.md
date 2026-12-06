@@ -36,8 +36,8 @@ With Node.js 20 or newer, create an empty directory and preview German translati
 ```bash
 mkdir autoglot-demo
 cd autoglot-demo
-npx --yes autoglot@0.4.3 init --locales=de
-npx --yes autoglot@0.4.3 --dry-run
+npx --yes autoglot@0.5.0 init --locales=de
+npx --yes autoglot@0.5.0 --dry-run
 ```
 
 `init` creates the English and German JSON catalogs and `translate.config.json`. It also generates a GitHub workflow file that you can ignore for local use. The dry run exits with status `0` and includes these lines for the fresh starter catalog.
@@ -50,7 +50,7 @@ npx --yes autoglot@0.4.3 --dry-run
 To check whether translations are up to date, run this separately.
 
 ```bash
-npx --yes autoglot@0.4.3 --check
+npx --yes autoglot@0.5.0 --check
 ```
 
 On this fresh catalog, the check prints `Locales needing updates: de` and exits with status `1` because the German translations are pending. Both commands leave the catalogs and lock file untouched.
@@ -60,7 +60,7 @@ On this fresh catalog, the check prints `Locales needing updates: de` and exits 
 When you're ready to translate, edit `messages/en.json`, set `ANTHROPIC_API_KEY` in your environment, and run the CLI without a preview flag. This sends requests to Anthropic and can incur API charges.
 
 ```bash
-npx --yes autoglot@0.4.3
+npx --yes autoglot@0.5.0
 ```
 
 To translate with a different provider, see [Providers](#providers).
@@ -69,7 +69,7 @@ For a dry run with existing catalogs, see the [basic example](https://github.com
 
 ### Set up an existing app
 
-Run `npx autoglot init` in your app directory and choose your target locales. To set them without prompts, use `npx --yes autoglot@0.4.3 init --locales=de,pt-BR`. Setup creates missing files and skips existing paths. Add `--install` to install the suggested runtime libraries. If that install fails, unattended setup exits with an error after printing the retry command.
+Run `npx autoglot init` in your app directory and choose your target locales. To set them without prompts, use `npx --yes autoglot@0.5.0 init --locales=de,pt-BR`. Setup creates missing files and skips existing paths. Add `--install` to install the suggested runtime libraries. If that install fails, unattended setup exits with an error after printing the retry command.
 
 For GitHub automation, add `ANTHROPIC_API_KEY` to your repository secrets before pushing changes to the source catalog. To scaffold for another provider, pass `--provider=<name>`; setup then writes that provider to the config, uses its secret name in the workflow, and prints which secret to add. For a provider that runs on your machine, such as `ollama`, setup skips the GitHub workflow, because a GitHub runner cannot reach it.
 
@@ -404,7 +404,7 @@ npx autoglot --dry-run
 
 `languine.lock` sits next to `languine.json`. The importer reads the entry for your source JSON catalog and ignores entries for other files.
 
-Keep your existing locale files and review the dry-run output before replacing the Languine workflow: it lists what will be translated. The import prints the entries it did not carry over. Any key it could not match to your source catalog appears as new and is re-translated, and array values are re-translated on the first run because Languine hashes each array item while autoglot hashes the whole array as one value.
+Keep your existing locale files and review the dry-run output before replacing the Languine workflow: it prints how many keys each locale would get. To see key names, run `npx autoglot --check`, which lists the new or changed source keys and the locales that need updates, and exits with status `1` while anything is pending. The import prints the entries it did not carry over. Any key it could not match to your source catalog appears as new and is re-translated, and array values are re-translated on the first run because Languine hashes each array item while autoglot hashes the whole array as one value.
 
 ## How it works
 
@@ -440,7 +440,7 @@ ICU syntax (`{count, plural, one {# day} other {# days}}`) is preserved by the s
 <details>
 <summary><strong>Why JSON only?</strong></summary>
 
-JSON covers ~95% of JS app i18n. Adding YAML / `.strings` / Android XML triples the test surface. We'd rather do JSON well than 15 formats badly. v0.3+ if there's demand.
+JSON covers ~95% of JS app i18n. Adding YAML / `.strings` / Android XML triples the test surface. We'd rather do JSON well than 15 formats badly. ARB, YAML and Java `.properties` support is in development and has not shipped.
 
 </details>
 
@@ -474,11 +474,11 @@ Add them to `glossary` in `translate.config.json`. They'll be passed to the mode
 
 ## Roadmap
 
-- [x] **v0.1** — Anthropic, JSON, GitHub Action, Languine importer, parallel locales, lock file
+- [x] Anthropic, JSON catalogs, GitHub Action, Languine importer, parallel locales, lock file
 - [x] Multi-provider — OpenAI, Gemini, xAI, DeepSeek, and OpenAI-compatible endpoints (simulated responses only so far)
+- [ ] Run each non-Anthropic provider against its live API
+- [ ] More file formats — ARB, YAML and Java `.properties`: in development
 - [ ] Provider-fallback chain
-- [ ] **v0.3** — YAML / `.strings` / Android XML formats (gated on demand)
-- [ ] **v0.4** — Hosted GitHub App (real bot avatar, one-click install) — paid tier, OSS still first-class
 
 See the [roadmap](ROADMAP.md) for upcoming work and the [open issues](https://github.com/ffcabbar/autoglot/issues) for current maintenance tasks.
 
