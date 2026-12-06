@@ -1,0 +1,5 @@
+{
+  "source": "config/locales/en.yml",
+  "messagesDir": "config/locales",
+  "lockFile": "translate.lock"
+}
