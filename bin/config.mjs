@@ -81,6 +81,7 @@ export function loadConfig(configPath) {
   // As written, for the [namespace] check: the directory the config file is
   // in may hold any name.
   out.__rawSource = parsed.source;
+  out.__rawMessagesDir = parsed.messagesDir;
   out.__rawLockFile = parsed.lockFile;
   if (typeof parsed.files === "string" && parsed.files) {
     out.files = resolveAgainst(baseDir, parsed.files);
@@ -127,8 +128,8 @@ export function resolvePaths(args, cwd = process.cwd()) {
   // version adds. Refused wherever it is written, also in a config value a
   // flag overrides, before any other check and before anything is read.
   for (const [setting, value] of [
-    ["--files", args.files], ["--source", args.source], ["--lock-file", args["lock-file"]],
-    ['"files"', config?.__rawFiles], ['"source"', config?.__rawSource], ['"lockFile"', config?.__rawLockFile],
+    ["--files", args.files], ["--source", args.source], ["--messages-dir", args["messages-dir"]], ["--lock-file", args["lock-file"]],
+    ['"files"', config?.__rawFiles], ['"source"', config?.__rawSource], ['"messagesDir"', config?.__rawMessagesDir], ['"lockFile"', config?.__rawLockFile],
   ]) checkNamespaceToken(setting, value);
 
   const source = args.source

@@ -1,6 +1,7 @@
 // [namespace] is reserved for several files per locale, which a later version
-// adds. Until then every command refuses it in "files", "source" and
-// "lockFile" (config, flags and the Action inputs that map to them) before
+// adds. Until then every command refuses it in "files", "source",
+// "messagesDir" and "lockFile" (config, flags and the Action inputs that map
+// to them) before
 // anything is sent or written; this version would otherwise write a file
 // literally named [namespace].json or translate.[namespace].lock. Other
 // bracketed names, such as Next.js's app/[lang]/, stay literal. Nothing here
@@ -64,7 +65,7 @@ const NAMESPACED = {
 const CONFIG_FILES = message('"files"', "public/locales/[locale]/[namespace].json");
 
 describe("[namespace] in a path setting", () => {
-  test("is refused in files, source and lockFile, in the config and as a flag, before anything is read", (t) => {
+  test("is refused in files, source, messagesDir and lockFile, in the config and as a flag, before anything is read", (t) => {
     const dir = mkdtempSync(join(tmpdir(), "autoglot-ns-"));
     t.after(() => rmSync(dir, { recursive: true, force: true }));
     const config = (body, args = {}) => {
@@ -83,6 +84,8 @@ describe("[namespace] in a path setting", () => {
     rmSync(join(dir, "translate.config.json"));
     assert.throws(() => resolvePaths({ source: "i18n/[namespace]/en.json" }, dir), { message: message("--source", "i18n/[namespace]/en.json") });
     assert.throws(() => resolvePaths({ "lock-file": "translate.[namespace].lock" }, dir), { message: message("--lock-file", "translate.[namespace].lock") });
+    assert.throws(() => resolvePaths({ "messages-dir": "i18n/[namespace]" }, dir), { message: message("--messages-dir", "i18n/[namespace]") });
+    assert.throws(() => config({ messagesDir: "i18n/[namespace]" }), { message: message('"messagesDir"', "i18n/[namespace]") });
     // Also in a config value that a flag overrides: the config is written for namespaces.
     assert.throws(() => config({ lockFile: "translate.[namespace].lock" }, { "lock-file": "translate.lock" }), { message: message('"lockFile"', "translate.[namespace].lock") });
     assert.throws(() => config({ files: "locales/[locale]/[namespace].json" }, { files: "locales/[locale]/common.json" }), { message: message('"files"', "locales/[locale]/[namespace].json") });
@@ -98,6 +101,8 @@ describe("[namespace] in a path setting", () => {
     assert.equal(paths.source, join(dir, "locales", "en", "common.json"));
     assert.equal(paths.lockFile, join(dir, "translate.lock"));
     assert.equal(resolvePaths({ files: "locales/[locale]/common.json", "lock-file": "x.lock" }, dir).lockFile, join(dir, "x.lock"));
+    // An absolute value names the directory itself, so it holds the token as written.
+    assert.throws(() => resolvePaths({ "lock-file": join(dir, "x.lock") }, dir), { message: message("--lock-file", join(dir, "x.lock")) });
     // Case variants and other names are read literally, as [Locale] is.
     for (const lockFile of ["translate.[Namespace].lock", "translate.[NAMESPACE].lock", "translate.[namespaces].lock", "translate.[ns].lock", "translate.namespace.lock"]) {
       assert.equal(resolvePaths({ "lock-file": lockFile }, dir).lockFile, join(dir, lockFile));
@@ -142,6 +147,7 @@ describe("every command refuses [namespace] with one line, sending and writing n
       [{ files: "locales/[namespace].[locale].json", source: "locales/common.en.json", locales: ["de"] }, '"files"', "locales/[namespace].[locale].json"],
       [{ source: "i18n/[namespace]/en.json", messagesDir: "i18n/[namespace]" }, '"source"', "i18n/[namespace]/en.json"],
       [{ lockFile: "translate.[namespace].lock" }, '"lockFile"', "translate.[namespace].lock"],
+      [{ source: "messages/en.json", messagesDir: "i18n/[namespace]" }, '"messagesDir"', "i18n/[namespace]"],
     ];
     for (const [body, setting, value] of cases) {
       const state = configured(body);
@@ -157,6 +163,7 @@ describe("every command refuses [namespace] with one line, sending and writing n
       [["--files=locales/[namespace].[locale].json", "--source=locales/common.en.json", "--locales=de"], "--files", "locales/[namespace].[locale].json"],
       [["--source=i18n/[namespace]/en.json", "--messages-dir=i18n/[namespace]"], "--source", "i18n/[namespace]/en.json"],
       [["--lock-file=translate.[namespace].lock"], "--lock-file", "translate.[namespace].lock"],
+      [["--messages-dir=i18n/[namespace]"], "--messages-dir", "i18n/[namespace]"],
     ]) {
       refused(p, before, p.run(args, { replies: [{ tag: "T" }] }), `[translate] ${message(setting, value)}`);
       refused(p, before, p.run([...args, "--check"], { replies: [{ tag: "T" }] }), `[translate] ${message(setting, value)}`);
@@ -182,6 +189,7 @@ describe("every command refuses [namespace] with one line, sending and writing n
       [{ AUTOGLOT_FILES: "public/locales/[locale]/[namespace].json", AUTOGLOT_SOURCE: "public/locales/en/common.json" }, "--files", "public/locales/[locale]/[namespace].json"],
       [{ AUTOGLOT_SOURCE: "i18n/[namespace]/en.json", AUTOGLOT_MESSAGES_DIR: "i18n/[namespace]" }, "--source", "i18n/[namespace]/en.json"],
       [{ AUTOGLOT_LOCK_FILE: "translate.[namespace].lock" }, "--lock-file", "translate.[namespace].lock"],
+      [{ AUTOGLOT_MESSAGES_DIR: "i18n/[namespace]" }, "--messages-dir", "i18n/[namespace]"],
     ]) {
       const env = p.env({ ...inputs, AUTOGLOT_INPUT_ANTHROPIC_API_KEY: "simulated", SUMMARY_PATH: join(p.cwd, "summary.md") });
       env.NODE_OPTIONS = `${env.NODE_OPTIONS} --import=${pathToFileURL(join(p.cwd, "provider.mjs")).href}`;
