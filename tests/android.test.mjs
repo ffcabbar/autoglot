@@ -549,6 +549,12 @@ describe("Android placeholders", () => {
       ["100%% secure", "100％安全", true],
       ["%d%% off", "-%d%%", true],
       ["%d%% off", "%d %% de réduction", true],
+      // A stray % of the source stays, as %, %%, ％, ٪ or ﹪; none is added.
+      ["Battery %d%", "Batterie %d %", true],
+      ["Battery %d%", "Batterie %d %%", true],
+      ["Battery %d%", "Batterie %d％", true],
+      ["Battery %d%", "Batterie %d", false],
+      ["Battery %d", "Batterie %d %", false],
       // A percent written as a word is refused too; the retry usually fixes it.
       ["%d%% off", "%d Prozent Rabatt", false],
       // A translation may add %% where the source has none.
@@ -630,8 +636,10 @@ describe("Android placeholders", () => {
     assert.equal(check("Hello", "Hallo %s und %1$d, 100 %%"), "source=[] got=[%s,%1$d,%%] (the source is plain text, not a format string)");
     assert.equal(check(source.messages.styled, "Touchez Enregistrer", context("styled")), "source=[<b>,</b>,<i>,</i>] got=[]");
     assert.equal(check("Hi {name}", "Salut {nom}"), "source=[{name}] got=[{nom}]");
-    // A known limit, as for .strings: "20%off" reads as a %o conversion, so the source counts as a format string.
-    assert.equal(check("20%off", "20 % de réduction"), "source=[%1$o] got=[%1$d]");
+    // As for .strings: "20%off" reads as a %o conversion, so the source counts as a format string; the message says how to get past it.
+    assert.equal(check("20%off", "20 % de réduction"), 'source=[%1$o] got=[%1$d] (the source reads as a format string because of "%o" in it; if that % is text, translate this value by hand and record it with --adopt, as the README describes)');
+    assert.equal(check("Save %s now", "Sauvez % s maintenant"), 'source=[%1$s] got=[%1$s] (every conversion of the translation has a space after the %, as in "% d", so autoglot reads it as plain text, not a format string: write the conversions as the source does)');
+    assert.equal(check("%d%% done", "Fertig %"), "source=[%1$d,%%] got=[%]");
   });
 
   test("markup: the source string's own elements, as often as it has them, and nested", () => {

@@ -8,7 +8,7 @@ import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { describe, test } from "node:test";
-import { catalogLayout, parsePattern } from "../bin/catalogs.mjs";
+import { catalogLayout, checkNamespacePattern, parsePattern } from "../bin/catalogs.mjs";
 import { resolvePaths } from "../bin/config.mjs";
 import { android } from "../bin/formats/android.mjs";
 import { ACTION_CLI, CLI, project } from "./fixtures/cli-fixture.mjs";
@@ -115,6 +115,10 @@ describe("values-[locale] in the files pattern", () => {
     }
     assert.throws(() => parsePattern("res/values-[locale]/sub/strings.xml"), { message: `"files" (res/values-[locale]/sub/strings.xml) has directories inside values-[locale]. Android reads resource files directly in it, as in ${where}.` });
     assert.throws(() => parsePattern("res/values-[locale]/DoNotTranslate.xml"), { message: `"files" (res/values-[locale]/DoNotTranslate.xml) names donottranslate.xml, where Android projects keep the strings that are never translated. Name the file of strings to translate, as in ${where}.` });
+    // Several files per locale need [locale] as the whole directory name: one config per resource file.
+    assert.throws(() => checkNamespacePattern('"files"', "app/src/main/res/values-[locale]/[namespace].xml"), {
+      message: `"files" (app/src/main/res/values-[locale]/[namespace].xml) has [namespace] inside the directory values-[locale], but several files per locale need [locale] as the whole directory name, as in "public/locales/[locale]/[namespace].json". For Android, give each resource file a config of its own, as in "files": ${where}.`,
+    });
     // values-[locale] is for .xml only, and other text around the locale for none.
     for (const pattern of ["res/values-[locale]/strings.json", "res/value-[locale]/strings.xml", "res/values_[locale]/strings.xml", "res/[locale]-values/strings.xml"]) {
       assert.throws(() => parsePattern(pattern), /has \[locale\] inside the directory name .*and Android string resources in "values-\[locale\]" directories/);

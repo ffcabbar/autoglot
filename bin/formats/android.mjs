@@ -704,6 +704,8 @@ function readPrintf(value) {
   const conversions = new Set();
   const certain = [];
   const real = [];
+  // Conversions without the space flag, as written ("%d", "%-o" in "50%-os").
+  const written = [];
   let next = 1;
   let previous = 0;
   let percent = false;
@@ -727,6 +729,7 @@ function readPrintf(value) {
       conversions.add("%n");
       if (flags.includes(" ")) continue;
       format = true;
+      written.push(whole);
       if (plain && !followed) certain.push(whole);
       continue;
     }
@@ -736,11 +739,12 @@ function readPrintf(value) {
     conversions.add(key);
     if (flags.includes(" ")) continue;
     format = true;
+    written.push(whole);
     if (number || relative || (plain && !followed)) certain.push(whole);
     if (number || relative) real.push({ numbered: true, key });
     else if (plain) real.push({ numbered: false, key: `%${conversion}` });
   }
-  return { conversions: [...conversions].sort(), percent, format, certain, real };
+  return { conversions: [...conversions].sort(), percent, format, certain, real, written };
 }
 
 // A plain-text source ("Up to 50% off", "100% sure") may be translated with
@@ -751,19 +755,35 @@ function plainText(from, to) {
 }
 
 // A format string must keep its conversions: the same arguments with the
-// same conversion letters, in any order when numbered, and no stray %. It
-// may drop the numbers when each conversion still gets its argument ("%s von
-// %d" for "%1$s of %2$d"): aapt2 warns, but the string builds, as the Android
-// Gradle plugin runs aapt2 with --legacy. When the source holds %%, the
-// translation must hold a percent sign: %%, or ％, ٪ or ﹪, which are not
-// printf syntax ("%d％オフ", "خصم %d٪"); a translation may add %% where the
-// source has none.
+// same conversion letters, in any order when numbered. It may drop the
+// numbers when each conversion still gets its argument ("%s von %d" for
+// "%1$s of %2$d"): aapt2 warns, but the string builds, as the Android Gradle
+// plugin runs aapt2 with --legacy. A stray % (one that starts no conversion)
+// counts too: when the source has one, the translation has one too, or
+// writes it as %%, ％, ٪ or ﹪; when the source has none, neither has the
+// translation. When the source holds %%, the translation must hold a percent
+// sign: %%, or ％, ٪ or ﹪, which are not printf syntax ("%d％オフ", "خصم
+// %d٪"); a translation may add %% where the source has none. As for .strings
+// (see ./strings.mjs), the messages say why, and how to get past a value
+// whose % is text.
 function formatString(from, to, translation) {
-  const same = from.conversions.length === to.conversions.length && from.conversions.every((token, index) => token === to.conversions[index]);
+  const equal = (a, b) => a.length === b.length && a.every((token, index) => token === b[index]);
+  // A stray % of the source may be written %%, ％, ٪ or ﹪ in the translation.
+  const same = equal(from.conversions, to.conversions) ||
+    (from.conversions.includes("%") && !to.conversions.includes("%") && (to.percent || PERCENT_SIGNS.test(translation)) && equal(from.conversions.filter((token) => token !== "%"), to.conversions));
   const shown = ({ conversions, percent }) => [...conversions, ...(percent ? ["%%"] : [])].join(",");
-  if (same && from.percent && !to.percent && !PERCENT_SIGNS.test(translation)) return `source=[${shown(from)}] got=[${shown(to)}] (the translation drops the percent sign)`;
+  const lists = `source=[${shown(from)}] got=[${shown(to)}]`;
+  if (same && from.percent && !to.percent && !PERCENT_SIGNS.test(translation)) return `${lists} (the translation drops the percent sign)`;
   if (same && (to.format || to.conversions.length === 0)) return null;
-  return `source=[${shown(from)}] got=[${shown(to)}]`;
+  // A source whose only conversions are a % followed by a letter, as in
+  // "20%off" or "50%-os", may well be text that reads as a format string.
+  if (from.written.length && !from.certain.length) {
+    return `${lists} (the source reads as a format string because of "${from.written[0]}" in it; if that % is text, translate this value by hand and record it with --adopt, as the README describes)`;
+  }
+  if (!same) return lists;
+  return to.conversions.some((token) => token !== "%")
+    ? `${lists} (every conversion of the translation has a space after the %, as in "% d", so autoglot reads it as plain text, not a format string: write the conversions as the source does)`
+    : `${lists} (the translation's % starts no conversion, and it holds no %% or conversion beside it)`;
 }
 
 // formatted="false": aapt2 does not check the string, and %% is not a
