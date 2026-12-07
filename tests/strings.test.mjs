@@ -323,6 +323,9 @@ describe(".strings placeholders", () => {
       ["Battery %d%", "Batterie %d %", true],
       ["Battery %d%", "Batterie %d %%", true],
       ["Battery %d%", "Batterie %d %% %", true],
+      ["Battery %d%", "Batterie %d％", true],
+      ["Battery %d%", "Batterie %d٪", true],
+      ["Battery %d%", "Batterie %d﹪", true],
       ["Battery %d%", "Batterie %d", false],
       ["Battery %d%", "Batterie %d %% %@", false],
       ["Battery %d", "Batterie %d %", false],
@@ -385,6 +388,10 @@ describe(".strings placeholders", () => {
       ["100% local", "100 % lokal", true],
       ["50% of users", "a felhasználók 50%-a", true],
       ["Discount 10%", "%10dan fazla", true],
+      // Nothing after these % reads as a conversion: plain text.
+      ["50%Rabatt", "50% discount", true],
+      ["100%Polyester", "100% polyester", true],
+      ["50%-ban", "in 50%", true],
       ["Up to 50% off", "%50lik indirim", true],
       ["Up to 50% off", "Bis zu %ld Rabatt", false],
       ["Up to 50% off", "Bis zu %lld Rabatt", false],
@@ -439,6 +446,11 @@ describe(".strings placeholders", () => {
     assert.equal(strings.checkPlaceholders("100%% secure", "Sécurisé à 100 %"), "source=[%%] got=[%]");
     assert.equal(strings.checkPlaceholders("%d of %@", "%'d von %@"), "source=[%1$d,%2$@] got=[%,%1$@]");
     assert.equal(strings.checkPlaceholders("Battery %d%", "Batterie %d"), "source=[%,%1$d] got=[%1$d]");
+    // A source whose % reads as a conversion only because a letter follows.
+    assert.equal(strings.checkPlaceholders("Bis zu 50%iger Rabatt", "Up to 50% discount"), 'source=[%1$d] got=[%1$d] (the source reads as a format string because of "%i" in it; if that % is text, translate this value by hand and record it with --adopt, as the README describes)');
+    assert.equal(strings.checkPlaceholders("%50lik indirim", "50 % de réduction"), 'source=[%1$ld] got=[%1$d] (the source reads as a format string because of "%50li" in it; if that % is text, translate this value by hand and record it with --adopt, as the README describes)');
+    // A translation with a stray % and no conversion is not shown as a space-flag one.
+    assert.equal(strings.checkPlaceholders("%%: 5%", "％: 5 %"), "source=[%,%%] got=[%] (the translation's % starts no conversion, and it holds no %% or conversion beside it)");
     // The same lists: every conversion of the translation has the space flag.
     assert.equal(strings.checkPlaceholders("%d items", "% d éléments"), 'source=[%1$d] got=[%1$d] (every conversion of the translation has a space after the %, as in "% d", so autoglot reads it as plain text, not a format string: write the conversions as the source does)');
     assert.equal(strings.checkPlaceholders("%d%% off", "%d de réduction"), "source=[%1$d,%%] got=[%1$d] (the translation drops the percent sign)");
