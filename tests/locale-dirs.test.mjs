@@ -221,12 +221,12 @@ describe("one directory per locale: which directories are catalogs", () => {
   });
 
   test("a source outside the pattern that ends in <locale>/<file> names its locale, and that directory is the source", (t) => {
-    const dir = scratch(t, {});
+    const dir = scratch(t, { "locales/en": null, "locales/pt_BR": null });
     const source = join(dir, "shared", "locales", "en", "common.json");
     const layout = catalogLayout({ source, messagesDir: join(dir, "locales"), files: join(dir, "locales", "[locale]", "common.json") });
     assert.equal(layout.sourceLocale, "en");
     assert.deepEqual(["en", "EN", "de", "en-US"].map((locale) => layout.isSource(locale, source)), [true, true, false, false]);
-    // The same tail with several segments after [locale].
+    // The same tail with several segments after [locale]; the locale's directory is spelled pt_BR.
     const nested = catalogLayout({ source: join(dir, "shared", "pt-BR", "LC", "main.yml"), messagesDir: join(dir, "locales"), files: join(dir, "locales", "[locale]", "LC", "main.yml") });
     assert.equal(nested.sourceLocale, "pt-BR");
     assert.equal(nested.isSource("pt_BR", join(dir, "shared", "pt-BR", "LC", "main.yml")), true);
@@ -242,6 +242,19 @@ describe("one directory per locale: which directories are catalogs", () => {
     const message = blockedMessage({ path: join(dir, "ja"), reason: "link" }, join(dir, "ja", "x.json"));
     assert.ok(message.startsWith(`${join(dir, "ja")} is a symbolic link to `), message);
     assert.match(message, /missing, which does not exist, so /);
+  });
+
+  test("a source in an unrelated folder named like a language code names no source locale", (t) => {
+    const dir = scratch(t, { "public/locales/de/common.json": "{}", "lib/l10n/de/app.arb": "{}" });
+    const at = (source, files) => catalogLayout({ source: join(dir, ...source.split("/")), messagesDir: join(dir, ...files.split("/").slice(0, -2)), files: join(dir, ...files.split("/")) });
+    // "src" is Sardinian and "new" is Newari, but neither has a directory next to the targets.
+    for (const [source, files] of [["src/common.json", "public/locales/[locale]/common.json"], ["new/common.json", "public/locales/[locale]/common.json"], ["lib/src/app.arb", "lib/l10n/[locale]/app.arb"]]) {
+      assert.equal(at(source, files).sourceLocale, null, source);
+    }
+    // A stray src/ directory next to the targets would still not be taken for a target.
+    assert.equal(at("src/common.json", "public/locales/[locale]/common.json").isSource("src", join(dir, "src", "common.json")), true);
+    // A source inside the pattern names its locale, with or without targets next to it.
+    assert.equal(at("public/locales/en/common.json", "public/locales/[locale]/common.json").sourceLocale, "en");
   });
 });
 
@@ -539,6 +552,17 @@ test("JSON: a source kept outside the pattern protects its locale's directory: n
   git("init", "-q");
   passed(spawnSync(process.execPath, [ACTION_CLI, "stage"], { cwd: p.cwd, env: p.env(), encoding: "utf8", timeout: 15000 }));
   assert.equal(git("diff", "--cached", "--name-only"), "locales/de/common.json\ntranslate.lock");
+});
+
+test("JSON: a source in a folder named like a language code (src/) leaves the prompt's source language unnamed", (t) => {
+  const p = project(t, {
+    "translate.config.json": { files: "public/locales/[locale]/common.json", source: "src/common.json" },
+    "src/common.json": { title: "Hello" },
+    "public/locales/de/common.json": "{}\n",
+  });
+  passed(p.run([], { replies: [{ tag: "T" }] }));
+  assert.deepEqual(Object.keys(sent(p)), ["de"]);
+  assert.match(p.requests()[0].system, /from the source language into German\./);
 });
 
 test("doctor and the adopt hint do not count links to the source as targets, as the run does not", (t) => {

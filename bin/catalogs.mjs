@@ -337,9 +337,19 @@ export function catalogLayout({ source, messagesDir, files = null, locales = nul
     for (let at = path, index = 0; index <= rest.length; index++, at = dirname(at)) tail.unshift(basename(at));
     return rest.every((part, index) => tail[index + 1] === part) ? tail[0] : null;
   };
+  // It names the source locale when the source file is in the pattern, or
+  // when that locale has a directory next to the targets (the copy that
+  // isSource() protects). A source in an unrelated folder whose name happens
+  // to be a language code (src/common.json: Sardinian) names none.
   const sourceDirectoryLocale = () => {
     const name = directoryOf(source);
-    return name !== null && isLocaleName(name) ? name : null;
+    if (name === null || !isLocaleName(name)) return null;
+    if (pathFor(name).toLowerCase() === source.toLowerCase()) return name;
+    try {
+      return existsSync(dir) && readdirSync(dir).some((entry) => sameLocale(entry, name) && isDirectory(join(dir, entry))) ? name : null;
+    } catch {
+      return null;
+    }
   };
   return {
     format,
