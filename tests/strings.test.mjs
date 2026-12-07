@@ -322,12 +322,25 @@ describe(".strings placeholders", () => {
       // %% is a percent sign; a format string must stay one.
       ["100%% secure", "Sécurisé à 100 %%", true],
       ["100%% secure", "Sécurisé à 100 %", false],
-      // A translation with no % at all cannot misbehave.
-      ["100%% secure", "Totalement sécurisé", true],
-      ["100%% secure", "100 Prozent sicher", true],
+      // The percent sign of a source with %% stays, as %% or as a percent
+      // sign that is not printf syntax (％, ٪, ﹪).
+      ["%d%% off", "%d", false],
+      ["%d%% off", "%d de réduction", false],
+      ["%@ is %d%% done", "%@ ist zu %d fertig", false],
+      ["100%% secure", "Totalement sécurisé", false],
+      ["%d%% off", "%d％オフ", true],
+      ["%d%% off", "خصم %d٪", true],
+      ["%d%% off", "%d﹪ off", true],
       ["100%% secure", "آمن 100٪", true],
       ["100%% secure", "100％安全", true],
-      ["%d%% off", "%d％オフ", true],
+      ["%d%% off", "-%d%%", true],
+      ["%d%% off", "%d %% de réduction", true],
+      ["%d%% off", "%d % de réduction", false],
+      // A percent written as a word is refused too; the retry usually fixes it.
+      ["%d%% off", "%d Prozent Rabatt", false],
+      ["100%% secure", "100 Prozent sicher", false],
+      // A translation may add %% where the source has none.
+      ["%d percent off", "%d %% de réduction", true],
       ["%d%% done", "%d %% terminé", true],
       ["%d%% done", "%d % terminé", false],
       ["%d%% done", "Fertig: %d %", false],
@@ -355,6 +368,7 @@ describe(".strings placeholders", () => {
       ["Hello", "Hallo %s", false],
       ["Hello", "Hallo %d!", false],
       ["100% local", "100% local", true],
+      ["50% off", "50% Rabatt", true],
       ["100% local", "100 % lokal", true],
       ["50% of users", "a felhasználók 50%-a", true],
       ["Discount 10%", "%10dan fazla", true],
@@ -410,6 +424,8 @@ describe(".strings placeholders", () => {
     assert.equal(strings.checkPlaceholders("%ld photos", "%d Fotos"), "source=[%1$ld] got=[%1$d]");
     assert.equal(strings.checkPlaceholders("%d%% done", "%d % terminé"), "source=[%1$d,%%] got=[%1$d,%2$te]");
     assert.equal(strings.checkPlaceholders("100%% secure", "Sécurisé à 100 %"), "source=[%%] got=[%]");
+    assert.equal(strings.checkPlaceholders("%d%% off", "%d de réduction"), "source=[%1$d,%%] got=[%1$d] (the translation drops the percent sign)");
+    assert.equal(strings.checkPlaceholders("%@ is %d%% done", "%@ ist zu %d fertig"), "source=[%1$@,%2$d,%%] got=[%1$@,%2$d] (the translation drops the percent sign)");
     assert.equal(strings.checkPlaceholders("Hello", "Hallo %@ und %1$s, %ld, 100 %%"), "source=[] got=[%@,%1$s,%ld,%%] (the source is plain text, not a format string)");
     assert.equal(strings.checkPlaceholders("Up to 50% off", "Bis zu 50%iger Rabatt"), null);
   });

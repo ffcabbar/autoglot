@@ -299,6 +299,8 @@ function encode(text, encoding = null) {
 // whole. A % that starts no conversion is read as "%".
 const CONVERSION = /%(?:(%)|(?:(\d+)\$)?(?:#@([^@\s]*)@|([-+ #0']*)(\d+|\*)?(?:\.(\d+|\*)?)?(hh|h|ll|l|q|L|z|t|j)?([@diouxXeEfFgGaAcCsSpDUO]))|)/g;
 const WORD = /[\p{L}\p{N}]/u;
+// Percent signs that are not printf syntax: fullwidth, Arabic, small.
+const PERCENT_SIGNS = /[\uff05\u066a\ufe6a]/;
 
 // What the printf reading of a value holds: `conversions`, the set of
 // numbered conversions, with a stray % as "%"; whether it holds %%; whether
@@ -354,9 +356,13 @@ function readPrintf(value) {
 // by a space, such as %d) must be translated with the same conversions, in
 // any order when numbered: the same argument numbers, length modifiers and
 // types, and * widths, with no stray %. It must hold %% or a conversion too,
-// or no % at all: "100%% secure" may become "100 Prozent sicher" or
-// "آمن 100٪", but not "100 % sûr", which would print nothing or garbage after
-// "100 ".
+// or no % at all: "100%% secure" must not become "100 % sûr", which would
+// print nothing or garbage after "100 ". When the source holds %%, the
+// translation must hold a percent sign, %% or one that is not printf syntax
+// (％, ٪, ﹪): "%d%% off" may become "%d％オフ" or "خصم %d٪", but not
+// "%d de réduction", which shows "50" where English shows "50%". A percent
+// written as a word ("%d Prozent Rabatt") is refused too; the retry usually
+// fixes it. A translation may add %% where the source has none.
 //
 // Plain text ("Up to 50% off", "100% sure", whose % is followed by a space
 // or starts nothing) may be translated with % as the language writes it
@@ -368,8 +374,9 @@ function checkPlaceholders(source, translation) {
   const to = readPrintf(translation);
   if (!from.format) return to.certain.length ? `source=[] got=[${to.certain.join(",")}] (the source is plain text, not a format string)` : null;
   const same = from.conversions.length === to.conversions.length && from.conversions.every((token, index) => token === to.conversions[index]);
-  if (same && (to.format || to.conversions.length === 0)) return null;
   const shown = ({ conversions, percent }) => [...conversions, ...(percent ? ["%%"] : [])].join(",");
+  if (same && from.percent && !to.percent && !PERCENT_SIGNS.test(translation)) return `source=[${shown(from)}] got=[${shown(to)}] (the translation drops the percent sign)`;
+  if (same && (to.format || to.conversions.length === 0)) return null;
   return `source=[${shown(from)}] got=[${shown(to)}]`;
 }
 
