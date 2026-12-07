@@ -7,7 +7,7 @@ import { readFileSync, existsSync, readdirSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
 import { ok, warn, err, info, step } from "./prompts.mjs";
 import { resolvePaths, parseSharedFlags, findRepoRoot } from "./config.mjs";
-import { adoptHint, catalogLayout, isForeignTarget, noTargetsMessage, sameFile, unadoptedTargets } from "./catalogs.mjs";
+import { adoptHint, catalogLayout, excludedNote, isForeignTarget, leftoverLockNote, namespaceAdoptHints, nestedDirectoriesNote, noTargetsMessage, orphansNote, sameFile, unadoptedTargets } from "./catalogs.mjs";
 import { readCatalog } from "./formats/index.mjs";
 import { parseLockYaml } from "./helpers.mjs";
 import { GENERIC_KEY_ENV, keyNames, resolveApiKey, resolveProvider } from "./providers/index.mjs";
@@ -61,7 +61,10 @@ export async function run(argv = []) {
   let layout = null;
   try {
     layout = catalogLayout(paths);
-    if (!layout.legacyJson) {
+    if (layout.namespaced) {
+      // Several files per locale: sections 2b, 3, 3b and 5 for each namespace.
+      checkNamespaces(layout, paths, cwd, { w, e });
+    } else if (!layout.legacyJson) {
       ok(`Catalog format ${layout.format.label}, files named ${layout.pattern} in ${relative(cwd, layout.dir) || layout.dir}/.`);
     }
   } catch (errObj) {
@@ -72,7 +75,7 @@ export async function run(argv = []) {
   let sourceMessages = null;
   let sourceCatalog = null;
   const sourceDisplay = relative(cwd, paths.source) || paths.source;
-  if (!layout) {
+  if (!layout || layout.namespaced) {
     // Reported above: the file type is not one autoglot reads.
   } else if (existsSync(paths.source)) {
     try {
@@ -90,7 +93,7 @@ export async function run(argv = []) {
   }
 
   // 3. Target locales
-  if (layout && existsSync(paths.messagesDir) && statSync(paths.messagesDir).isDirectory()) {
+  if (layout && !layout.namespaced && existsSync(paths.messagesDir) && statSync(paths.messagesDir).isDirectory()) {
     let named = [];
     try {
       named = layout.names();
@@ -173,7 +176,7 @@ export async function run(argv = []) {
   }
 
   // 5. lock file format (if exists)
-  if (existsSync(paths.lockFile)) {
+  if (!layout?.namespaced && existsSync(paths.lockFile)) {
     const txt = readFileSync(paths.lockFile, "utf8");
     if (/^version:\s*1\b/m.test(txt)) {
       ok("translate.lock has version 1 header.");
@@ -218,4 +221,82 @@ function countLeafKeys(obj) {
   let n = 0;
   for (const k of Object.keys(obj)) n += countLeafKeys(obj[k]);
   return n;
+}
+
+// Several files per locale: the namespaces, their source files and lock
+// files, the target directories, and what the run leaves alone.
+function checkNamespaces(layout, paths, cwd, { w, e }) {
+  const show = (path) => relative(cwd, path) || path;
+  let found;
+  try {
+    found = layout.discover();
+  } catch (errObj) {
+    e(errObj.message);
+    return;
+  }
+  const { namespaces, excluded, nested } = found;
+  if (!found.exists) {
+    e(`Source directory ${show(layout.sourceDir)} not found.`);
+    return;
+  }
+  if (!namespaces.length) {
+    e(`No source catalogs in ${show(layout.sourceDir)}: each ${layout.ext} file there is a namespace.`);
+    return;
+  }
+  ok(`Catalog format ${layout.format.label}, several files per locale named ${layout.pattern} in ${show(layout.dir)}/: ${namespaces.length} namespace${namespaces.length === 1 ? "" : "s"} (${namespaces.join(", ")}).`);
+  if (excluded.length) info(excludedNote(layout, excluded, show));
+  if (nested.length) w(nestedDirectoriesNote(nested, show));
+  const leftover = leftoverLockNote({ layout, namespaces, cwd, configPath: paths.config ? paths.configPath : null, show });
+  if (leftover) e(leftover.replace(/ Nothing was sent or written\.$/, ""));
+
+  const catalogs = layout.readCatalogs(namespaces);
+  for (const { name, source } of catalogs) {
+    const file = show(layout.sourceFor(name));
+    if (!source) {
+      try {
+        readCatalog(layout.format, layout.sourceFor(name), { file, locale: layout.sourceLocale });
+      } catch (errObj) {
+        e(`Source catalog failed to parse: ${errObj.message}`);
+      }
+      continue;
+    }
+    const keys = countLeafKeys(source.messages);
+    if (keys === 0) w(`${file} has no keys yet. Add your strings before running autoglot.`);
+    else ok(`${file} parses with ${keys} key${keys === 1 ? "" : "s"}.`);
+  }
+
+  let survey;
+  try {
+    survey = layout.survey(catalogs);
+  } catch (errObj) {
+    e(errObj.message);
+    return;
+  }
+  for (const { locale, path } of survey.foreign) {
+    info(`${show(path)} is not treated as a target: fewer than half of its keys are keys of the source catalog. autoglot will not write it. If it is a translation, list your target locales as "locales": [..., "${locale}"] in translate.config.json.`);
+  }
+  if (survey.orphans.length) info(orphansNote(layout, survey.orphans, show));
+  const targets = layout.allowlist ? paths.locales.filter((locale) => !layout.isSource(locale)) : survey.targets;
+  if (targets.length === 0 && layout.allowlist) {
+    e(noTargetsMessage(paths.configPath));
+  } else if (targets.length === 0) {
+    w(`No target locale directories in ${show(layout.dir)}/. Add some with \`autoglot add <locale>\`.`);
+  } else {
+    ok(`${targets.length} target locale${targets.length === 1 ? "" : "s"}: ${targets.join(", ")}`);
+  }
+  for (const { ns, locales } of namespaceAdoptHints(layout)) {
+    const missing = !existsSync(layout.lockFor(ns));
+    w(`Namespace ${ns}: ${adoptHint(locales)}${missing ? ` Until then, or until an empty ${show(layout.lockFor(ns))} is created, the run stops before it sends anything.` : ""}`);
+  }
+
+  for (const ns of namespaces) {
+    const lockFile = layout.lockFor(ns);
+    if (!existsSync(lockFile)) continue;
+    if (/^version:\s*1\b/m.test(readFileSync(lockFile, "utf8"))) ok(`${show(lockFile)} has version 1 header.`);
+    else w(`${show(lockFile)} exists but doesn't look like an autoglot lock file.`);
+  }
+  for (const { path, ns } of layout.orphanLocks()) {
+    info(`${show(path)} is the lock file of no namespace: there is no ${show(layout.sourceFor(ns))}. autoglot leaves it alone; delete it if that namespace is gone.`);
+  }
+
 }

@@ -9,18 +9,24 @@
 //                  or one directory per locale, with [locale] as a whole
 //                  directory name and a fixed file name, for example
 //                  public/locales/[locale]/common.json
+// Several files per locale (one per namespace):
+//   with "files"   [namespace] as the whole file name inside the [locale]
+//                  directory, public/locales/[locale]/[namespace].json. Each
+//                  file of the source locale's directory is a namespace, and
+//                  each namespace is translated as a catalog of its own, with
+//                  its own lock file (see namespaceLayout()).
 // The format comes from the extension (see ./formats/index.mjs).
 
 import { existsSync, lstatSync, readFileSync, readdirSync, readlinkSync, statSync } from "node:fs";
-import { basename, dirname, extname, join, sep } from "node:path";
+import { basename, dirname, extname, join, resolve, sep } from "node:path";
 import { flatten, parseLockYaml } from "./helpers.mjs";
 import { FORMATS, formatForFile, readCatalog } from "./formats/index.mjs";
 import { sameLocale } from "./formats/shared.mjs";
 
 export const LOCALE_PLACEHOLDER = "[locale]";
-// Reserved for several catalog files per locale (one per namespace), which a
-// later version adds. Matched exactly as written, like [locale]: [Namespace]
-// or [ns] are ordinary directory or file names.
+// Several catalog files per locale (one per namespace): the file name of a
+// catalog in "files", and the namespace in "lockFile". Matched exactly as
+// written, like [locale]: [Namespace] or [ns] are ordinary names.
 export const NAMESPACE_PLACEHOLDER = "[namespace]";
 // What a file name must hold where the locale goes, for a file to be found as
 // a catalog: a known language, optionally a known script and a known region,
@@ -155,7 +161,77 @@ export function adoptHint(locales) {
   return `${locales.length} target ${locales.length === 1 ? "catalog already holds" : "catalogs already hold"} translations (${locales.join(", ")}) and the lock file records none of them, so the first run would translate every key again and overwrite them. Run \`npx autoglot --adopt\` first to record them as current.`;
 }
 
+// --- Several files per locale: what the run, doctor and the Action say ----
+
+// With several files per locale each namespace has its own lock file. A lock
+// file left at the default path of one file per locale (translate.lock, next
+// to the config file or in the working directory: a run of one namespace
+// before) is not read, so its history would be lost and every key
+// translated again. Returns one line naming it, or "". `configPath` is the
+// config file that was read, or null.
+export function leftoverLockNote({ layout, namespaces, cwd, configPath, show = (p) => p }) {
+  const own = new Set(namespaces.map((ns) => resolve(layout.lockFor(ns))));
+  const paths = [...new Set([resolve(cwd, "translate.lock"), ...(configPath ? [join(dirname(resolve(configPath)), "translate.lock")] : [])])]
+    .filter((path) => !own.has(path));
+  const leftover = paths.find((path) => {
+    try {
+      return lstatSync(path, { throwIfNoEntry: false }) !== undefined;
+    } catch {
+      return false;
+    }
+  });
+  if (!leftover) return "";
+  let recorded = "";
+  try {
+    recorded = parseLockYaml(readFileSync(leftover, "utf8")).source;
+  } catch { /* named below without its source */ }
+  const ns = recorded ? namespaces.find((name) => resolve(dirname(leftover), recorded) === resolve(layout.sourceFor(name))) : undefined;
+  const nothing = "Nothing was sent or written.";
+  if (ns === undefined) {
+    return `${show(leftover)} is not used with several files per locale: each namespace has its own lock file (${show(layout.lockPattern)}), and ${recorded ? `it records ${recorded}, which is not a namespace in ${show(layout.sourceDir)}` : "it names no namespace"}. Move or delete it, and run again. ${nothing}`;
+  }
+  const target = layout.lockFor(ns);
+  if (existsSync(target)) {
+    return `${show(leftover)} is the lock file of ${show(layout.sourceFor(ns))} from when it was the only catalog, and ${show(target)} exists too. Keep the one that records the current translations as ${show(target)}, delete the other, and run again. ${nothing}`;
+  }
+  return `${show(leftover)} is the lock file of ${show(layout.sourceFor(ns))} from when it was the only catalog. With several files per locale each namespace has its own lock file: rename it with \`git mv ${show(leftover)} ${show(target)}\` and run again. ${nothing}`;
+}
+
+// Files of the source locale's directory that are not namespaces.
+export function excludedNote(layout, files, show = (p) => p) {
+  return `Not namespaces, left untouched: ${files.map(show).join(", ")} (only ${layout.ext} files are namespaces, and not <name>.missing${layout.ext} or <name>_old${layout.ext}).`;
+}
+
+// Directories in the source locale's directory.
+export function nestedDirectoriesNote(directories, show = (p) => p) {
+  return `Not translated: ${directories.map((path) => `${show(path)}/`).join(", ")} (namespaces in subdirectories of a locale directory are not supported yet).`;
+}
+
+// Files in a target directory that no namespace of the source has.
+export function orphansNote(layout, files, show = (p) => p) {
+  return `No source namespace, left untouched: ${files.map(show).join(", ")} (there is no file of that name in ${show(layout.sourceDir)}).`;
+}
+
+// For `init` and `doctor`: the namespaces whose targets hold translations
+// that the namespace's lock file records none of (see unadoptedTargets()),
+// as [{ ns, locales }]. Never throws.
+export function namespaceAdoptHints(layout) {
+  try {
+    const catalogs = layout.readCatalogs();
+    const { targets } = layout.survey(catalogs);
+    return catalogs.filter(({ source }) => source).map(({ name, source }) => ({
+      ns: name,
+      locales: unadoptedTargets({ layout: layout.layoutFor(name, targets), lockFile: layout.lockFor(name), source, sourcePath: layout.sourceFor(name) }),
+    })).filter(({ locales }) => locales.length);
+  } catch {
+    return [];
+  }
+}
+
 const PATTERN_EXAMPLES = `for example "lib/l10n/app_${LOCALE_PLACEHOLDER}.arb" or "locales/${LOCALE_PLACEHOLDER}/common.json"`;
+// The one place [namespace] may take in "files".
+const NAMESPACE_FORM = `"public/locales/${LOCALE_PLACEHOLDER}/${NAMESPACE_PLACEHOLDER}.json"`;
+const NAMESPACE_RULE = `${NAMESPACE_PLACEHOLDER} must be the whole file name, directly inside the ${LOCALE_PLACEHOLDER} directory, as in ${NAMESPACE_FORM}`;
 
 // Checks a "files" pattern as it was written, before it is resolved to a
 // full path: resolving would remove a ".." after [locale], and the directory
@@ -170,7 +246,7 @@ export function checkPatternText(pattern) {
   }
   const wildcard = /[*?]/.exec(pattern);
   if (wildcard && !segments[segments.length - 1].includes(LOCALE_PLACEHOLDER)) {
-    throw new Error(`"files" (${pattern}) contains a wildcard (${wildcard[0]}). Several files per locale are not supported yet: name one file, with ${LOCALE_PLACEHOLDER} in the file name or as a directory name, ${PATTERN_EXAMPLES}.`);
+    throw new Error(`"files" (${pattern}) contains a wildcard (${wildcard[0]}). Name the files with placeholders instead: ${LOCALE_PLACEHOLDER} in the file name or as a directory name, ${PATTERN_EXAMPLES}, and for several files per locale ${NAMESPACE_PLACEHOLDER} as the file name, as in ${NAMESPACE_FORM}.`);
   }
   const at = segments.findIndex((segment) => segment.includes(LOCALE_PLACEHOLDER));
   if (at !== -1 && segments.slice(at + 1).includes("..")) {
@@ -178,13 +254,29 @@ export function checkPatternText(pattern) {
   }
 }
 
+// Checks where [namespace] is written in a "files" pattern, as it was
+// written (the directory the project is in may hold any name). Returns true
+// when the pattern names several files per locale, false when it has no
+// [namespace]. Throws a one-line error for any other place. `setting` names
+// the setting ("files", --files).
+export function checkNamespacePattern(setting, pattern) {
+  if (typeof pattern !== "string" || !pattern.includes(NAMESPACE_PLACEHOLDER)) return false;
+  const segments = pattern.split(sep === "\\" ? /[\\/]/ : "/");
+  const name = segments[segments.length - 1];
+  if (pattern.split(NAMESPACE_PLACEHOLDER).length > 2) throw new Error(`${setting} (${pattern}) contains ${NAMESPACE_PLACEHOLDER} more than once. ${NAMESPACE_RULE}.`);
+  if (!name.includes(NAMESPACE_PLACEHOLDER)) throw new Error(`${setting} (${pattern}) has ${NAMESPACE_PLACEHOLDER} in a directory name. ${NAMESPACE_RULE}.`);
+  if (name.includes(LOCALE_PLACEHOLDER)) throw new Error(`${setting} (${pattern}) has ${LOCALE_PLACEHOLDER} and ${NAMESPACE_PLACEHOLDER} in one file name, which is not supported yet. ${NAMESPACE_RULE}.`);
+  if (basename(name, extname(name)) !== NAMESPACE_PLACEHOLDER) throw new Error(`${setting} (${pattern}) has ${NAMESPACE_PLACEHOLDER} as part of the file name ${name}. ${NAMESPACE_RULE}.`);
+  if (segments[segments.length - 2] !== LOCALE_PLACEHOLDER) throw new Error(`${setting} (${pattern}) does not have ${NAMESPACE_PLACEHOLDER} directly inside the ${LOCALE_PLACEHOLDER} directory. ${NAMESPACE_RULE}.`);
+  return true;
+}
+
 // Refuses [namespace] in a path setting as it was written (`setting` names
-// it: "files", --lock-file). This version would take it literally and write
-// a file named [namespace].json or translate.[namespace].lock. Throws a
-// one-line error.
+// it: "source", --lock-file) when "files" has none: it only applies with
+// several files per locale. Throws a one-line error.
 export function checkNamespaceToken(setting, value) {
   if (typeof value !== "string" || !value.includes(NAMESPACE_PLACEHOLDER)) return;
-  throw new Error(`${setting} (${value}) contains ${NAMESPACE_PLACEHOLDER}. Several files per locale (one per namespace) are not supported yet in this version: name one catalog file per locale, as in "locales/${LOCALE_PLACEHOLDER}/common.json", and run autoglot once per namespace, each with its own config file and lock file.`);
+  throw new Error(`${setting} (${value}) contains ${NAMESPACE_PLACEHOLDER}, which only applies with several files per locale: then "files" has ${NAMESPACE_PLACEHOLDER} as the file name, as in ${NAMESPACE_FORM}.`);
 }
 
 // Validates a "files" pattern and returns its parts. Throws a one-line error.
@@ -231,7 +323,229 @@ function localeDirectoryPattern(pattern, name) {
 /**
  * @param {{ source: string, messagesDir: string, files?: string|null, locales?: string[]|null }} paths from resolvePaths()
  */
-export function catalogLayout({ source, messagesDir, files = null, locales = null }) {
+export function catalogLayout(paths) {
+  return paths.namespaced ? namespaceLayout(paths) : fileLayout(paths);
+}
+
+// Several files per locale: "files" is <dir>/[locale]/[namespace]<ext>.
+// Every file <name><ext> directly in the source locale's directory is a
+// namespace, and each namespace is translated as a catalog of its own: the
+// fileLayout() of <dir>/[locale]/<name><ext>, with the lock file "lockFile"
+// names for it (translate.<name>.lock). So every rule of one directory per
+// locale applies to each namespace, and its lock file is the one a run of
+// that namespace on its own writes. What is decided for a locale directory
+// as a whole (is it a target, which spelling a new one gets) is decided here.
+function namespaceLayout({ source, messagesDir: dir, files, lockFile, locales = null }) {
+  const format = formatForFile(files);
+  const ext = extname(files);
+  const sourceDir = dirname(source);
+  const sourceName = basename(sourceDir);
+  const listed = locales ? (locale) => locales.some((entry) => sameLocale(entry, locale)) : null;
+  const named = (ns) => `${ns}${ext}`;
+  const sourceFor = (ns) => join(sourceDir, named(ns));
+  // A function, so a "$" in a namespace is not read as a pattern.
+  const lockFor = (ns) => join(dirname(lockFile), basename(lockFile).replace(NAMESPACE_PLACEHOLDER, () => ns));
+  const kind = (path) => {
+    try {
+      const entry = statSync(path, { throwIfNoEntry: false });
+      return entry?.isDirectory() ? "directory" : entry?.isFile() ? "file" : entry ? "other" : null;
+    } catch {
+      return null;
+    }
+  };
+  const list = (path) => (kind(path) === "directory" ? readdirSync(path).sort() : []);
+  // Files in a locale directory that are named like a catalog but are not
+  // one: missing keys written by i18next-fs-backend (addPath
+  // <ns>.missing.json) and the previous catalog kept by i18next-parser
+  // (createOldCatalogs, <ns>_old.json).
+  const artifact = (stem, names) => stem.endsWith(".missing") || (stem.endsWith("_old") && names.includes(named(stem.slice(0, -"_old".length))));
+  // The spelling a new locale directory gets: pt-BR for JSON and YAML,
+  // pt_BR for ARB and .properties, as for one directory per locale.
+  const { spell } = fileLayout({ source: join(sourceDir, named("_")), messagesDir: dir, files: join(dir, LOCALE_PLACEHOLDER, named("_")), pattern: { dir, prefix: "", suffix: "", rest: [named("_")] } });
+
+  let found = null;
+  // The namespaces of the source locale's directory, sorted, and what is
+  // left out there: dotfiles, files with another extension and the files
+  // of i18next tools above (`excluded`), and directories (`nested`, not
+  // translated). Throws a one-line error for two namespaces whose names
+  // differ only in letter case: on most file systems they are one file.
+  function discover() {
+    if (found) return found;
+    const names = list(sourceDir);
+    const namespaces = [];
+    const excluded = [];
+    const nested = [];
+    for (const name of names) {
+      const path = join(sourceDir, name);
+      const type = kind(path);
+      const stem = name.slice(0, name.length - ext.length);
+      if (name.startsWith(".")) excluded.push(path);
+      else if (type === "directory") nested.push(path);
+      else if (type !== "file" || !name.endsWith(ext) || !stem || artifact(stem, names) || stem.includes(LOCALE_PLACEHOLDER) || stem.includes(NAMESPACE_PLACEHOLDER)) excluded.push(path);
+      else namespaces.push(stem);
+    }
+    for (const [index, ns] of namespaces.entries()) {
+      const twin = namespaces.slice(index + 1).find((other) => other.toLowerCase() === ns.toLowerCase());
+      if (twin) throw new Error(`${sourceFor(ns)} and ${sourceFor(twin)} are two namespaces whose names differ only in letter case. Keep one of them.`);
+    }
+    found = { exists: kind(sourceDir) === "directory", namespaces, excluded, nested };
+    return found;
+  }
+  // The directories next to the source locale's that can be targets: named
+  // like a locale (with "locales", listed there), not the source locale's.
+  const localeDirectories = () => list(dir).filter((name) => !sameLocale(name, sourceName) &&
+    (listed ? listed(name) : isLocaleName(name)) && kind(join(dir, name)) === "directory");
+  const holdsNamespace = (name) => discover().namespaces.some((ns) => kind(join(dir, name, named(ns))) !== null);
+  // Two spellings of one locale (pt_BR/ and pt-BR/) that both hold a
+  // namespace file cannot both be its directory. Refuse to pick.
+  const twoSpellings = (names) => {
+    for (const [index, name] of names.entries()) {
+      const twin = names.slice(index + 1).find((other) => sameLocale(other, name));
+      if (twin) throw new Error(`${join(dir, name)} and ${join(dir, twin)} are two directories for the same locale. Keep one of them.`);
+    }
+  };
+  // The directory a locale given by a person stands for (--locales, add,
+  // init, "locales"): the one that holds a namespace file, or the only
+  // directory of that locale, or for a new one the spelling above. Every
+  // namespace of the locale goes into that one directory.
+  function directoryName(locale) {
+    const entries = list(dir).filter((name) => sameLocale(name, locale) && kind(join(dir, name)) === "directory");
+    const holders = entries.filter(holdsNamespace);
+    twoSpellings(holders);
+    if (holders.length) return holders[0];
+    return entries.length === 1 ? entries[0] : spell(locale);
+  }
+  // Whether the namespace file at `path` is a translation of the namespace's
+  // source, by the rule for any file found by name (isForeignTarget): "yes",
+  // "foreign", or null for a file that is not there or cannot be read, which
+  // proves nothing.
+  const judge = ({ source, lock }, path, locale) => {
+    if (!source || kind(path) !== "file") return null;
+    try {
+      return isForeignTarget({ format, locale, target: readCatalog(format, path, { locale }), source, lock }) ? "foreign" : "yes";
+    } catch {
+      return null;
+    }
+  };
+  const translates = (catalog, path, locale) => judge(catalog, path, locale) === "yes";
+  // Each namespace with its source (what readCatalog returns, or null when
+  // it cannot be read) and its lock (empty when there is none or it cannot
+  // be read). Never throws: the run reports what cannot be read.
+  function readCatalogs(namespaces = discover().namespaces) {
+    return namespaces.map((name) => {
+      let source = null;
+      let lock = { hashes: {} };
+      try {
+        source = readCatalog(format, sourceFor(name), { locale: sourceLocale });
+      } catch { /* the run reports it */ }
+      try {
+        if (existsSync(lockFor(name))) lock = parseLockYaml(readFileSync(lockFor(name), "utf8"));
+      } catch { /* the run reports it */ }
+      return { name, source, lock };
+    });
+  }
+  // The locale directories that are targets, and the files in them that no
+  // namespace has. A directory is a target when one of its namespace files
+  // is a translation of that namespace's source, or when a namespace's lock
+  // records translations for its locale. A namespace file it lacks is then
+  // created by the run. A directory that holds only files that are not
+  // translations (or none at all) is not a target, and nothing is created
+  // in it. `catalogs` is what readCatalogs() returns. Throws a one-line
+  // error for two spellings of one locale.
+  function survey(catalogs) {
+    const candidates = localeDirectories();
+    twoSpellings(candidates.filter(holdsNamespace));
+    // A lock records a locale under the spelling of its directory; another
+    // spelling counts when it is the only directory of that locale.
+    const recorded = (name, lock) => Object.keys(lock.localeHashes ?? {}).some((locale) => locale === name ||
+      (sameLocale(locale, name) && candidates.filter((other) => sameLocale(other, name)).length === 1));
+    const targets = candidates.filter((name) => catalogs.some((catalog) => recorded(name, catalog.lock) ||
+      translates(catalog, join(dir, name, named(catalog.name)), name)));
+    const namespaceFiles = new Set(discover().namespaces.map(named));
+    const orphans = targets.flatMap((name) => {
+      const names = list(join(dir, name));
+      return names.filter((entry) => !entry.startsWith(".") && entry.endsWith(ext) && entry.length > ext.length && !namespaceFiles.has(entry) &&
+        !artifact(entry.slice(0, -ext.length), names) && kind(join(dir, name, entry)) === "file").map((entry) => join(dir, name, entry));
+    });
+    // Namespace files that are not translations of their namespace (without
+    // "locales"): skipped by the run with a warning, never written.
+    const foreign = listed ? [] : candidates.flatMap((name) => catalogs.filter((catalog) => !recorded(name, catalog.lock) &&
+      judge(catalog, join(dir, name, named(catalog.name)), name) === "foreign").map((catalog) => ({ locale: name, ns: catalog.name, path: join(dir, name, named(catalog.name)) })));
+    return { targets, orphans, foreign };
+  }
+  // The namespace files that are target catalogs: in a locale directory
+  // other than the source's, named after a namespace, and a translation of
+  // it (with "locales", every listed one). With `real`, only real
+  // directories and files, which git can stage: no symbolic links.
+  function catalogFiles(catalogs, { real = false } = {}) {
+    const is = (path, type) => {
+      if (!real) return kind(path) === type;
+      try {
+        const entry = lstatSync(path, { throwIfNoEntry: false });
+        return type === "directory" ? entry?.isDirectory() === true : entry?.isFile() === true;
+      } catch {
+        return false;
+      }
+    };
+    return localeDirectories().filter((name) => is(join(dir, name), "directory")).flatMap((name) => catalogs
+      .filter((catalog) => is(join(dir, name, named(catalog.name)), "file") && (listed !== null || translates(catalog, join(dir, name, named(catalog.name)), name)))
+      .map((catalog) => join(dir, name, named(catalog.name))));
+  }
+  // Lock files named like a namespace's that belong to no namespace of the
+  // source (translate.legacy.lock after en/legacy.json was removed), as
+  // [{ path, ns }].
+  function orphanLocks() {
+    const [prefix, suffix] = basename(lockFile).split(NAMESPACE_PLACEHOLDER);
+    const { namespaces } = discover();
+    return list(dirname(lockFile)).filter((name) => name.length > prefix.length + suffix.length && name.startsWith(prefix) && name.endsWith(suffix))
+      .map((name) => ({ path: join(dirname(lockFile), name), ns: name.slice(prefix.length, name.length - suffix.length) }))
+      .filter(({ ns }) => !namespaces.includes(ns));
+  }
+  // The source's locale, as for one directory per locale.
+  const sourceLocale = isLocaleName(sourceName) ? sourceName : null;
+  return {
+    namespaced: true,
+    format,
+    legacyJson: false,
+    unknownExtension: false,
+    allowlist: listed,
+    localeDirs: true,
+    dir,
+    sourceDir,
+    ext,
+    // For messages: "[locale]/[namespace].json", and the path of that form
+    // for a locale.
+    pattern: join(LOCALE_PLACEHOLDER, named(NAMESPACE_PLACEHOLDER)),
+    pathFor: (locale) => join(dir, locale, named(NAMESPACE_PLACEHOLDER)),
+    lockPattern: lockFile,
+    sourceLocale,
+    spell,
+    resolveName: directoryName,
+    isSource: (locale) => sameLocale(locale, sourceName),
+    sourceFor,
+    lockFor,
+    discover,
+    readCatalogs,
+    survey,
+    catalogFiles,
+    orphanLocks,
+    // The catalog of one namespace. `targets` (from survey()) are the
+    // locale directories that are targets whether they hold its file yet or
+    // not; with "locales" the list decides, as for one directory per locale.
+    layoutFor: (ns, targets = null) => fileLayout({
+      source: sourceFor(ns), messagesDir: dir, files: join(dir, LOCALE_PLACEHOLDER, named(ns)), locales,
+      pattern: { dir, prefix: "", suffix: "", rest: [named(ns)] },
+      extraNames: targets && !listed ? () => targets : null,
+      directoryName,
+    }),
+  };
+}
+
+// One file per locale. `pattern`, `extraNames` and `directoryName` are given
+// only by namespaceLayout(), for the catalog of one namespace: the parsed
+// pattern, the locale directories that are targets whether they hold its
+// file yet or not, and the directory a locale given by a person stands for.
+function fileLayout({ source, messagesDir, files = null, locales = null, pattern = null, extraNames = null, directoryName = null }) {
   // Without a pattern, a source file with any other name is JSON, as it
   // always was: locales/en, en.json5, messages.en.
   let format = FORMATS[0];
@@ -248,9 +562,9 @@ export function catalogLayout({ source, messagesDir, files = null, locales = nul
   // the legacy JSON layout, where names are compared as they always were.
   const same = (a, b) => (legacyJson ? a === b : sameLocale(a, b));
   const listed = locales ? (locale) => locales.some((entry) => same(entry, locale)) : null;
-  const { dir, prefix, suffix, rest = null } = files
+  const { dir, prefix, suffix, rest = null } = pattern ?? (files
     ? parsePattern(files)
-    : { dir: messagesDir, prefix: "", suffix: legacyJson ? ".json" : extname(source) };
+    : { dir: messagesDir, prefix: "", suffix: legacyJson ? ".json" : extname(source) });
   // One directory per locale (public/locales/[locale]/common.json).
   const localeDirs = rest !== null;
   // A new file also gets the usual letter case: fr-ca becomes fr_CA or fr-CA,
@@ -314,7 +628,7 @@ export function catalogLayout({ source, messagesDir, files = null, locales = nul
   // list, exactly the listed locales, whether their files exist yet or not.
   const names = () => {
     const found = onDisk();
-    if (!listed) return found;
+    if (!listed) return extraNames ? [...new Set([...found, ...extraNames()])] : found;
     // ["de", "DE"] or ["pt-BR", "pt_BR"] is one locale, not two.
     const missing = locales.filter((entry, index) => !found.some((locale) => same(locale, entry)) &&
       !locales.slice(0, index).some((earlier) => same(earlier, entry)))
@@ -329,6 +643,7 @@ export function catalogLayout({ source, messagesDir, files = null, locales = nul
     if (legacyJson) return locale;
     if (!existsSync(dir)) return spell(locale);
     if (localeDirs) {
+      if (directoryName) return directoryName(locale);
       const entries = readdirSync(dir).filter((name) => sameLocale(name, locale));
       const catalogs = unique(entries.filter((name) => present(pathFor(name))));
       if (catalogs.length) return catalogs[0];

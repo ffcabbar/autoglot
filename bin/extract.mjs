@@ -67,6 +67,11 @@ export async function run(args = []) {
     if (opts.config !== undefined && !paths.config) {
       throw new Error(`Configuration file ${opts.config || "(empty path)"} not found.`);
     }
+    // Several files per locale: there is no one source catalog to compare
+    // with or merge into.
+    if (paths.namespaced) {
+      throw new Error(`extract does not support several files per locale yet: "files" (${paths.files}) has a source file per namespace.`);
+    }
     // --write merges candidates as JSON. Never do that to another format.
     if (opts.write && [".arb", ".yaml", ".yml", ".properties"].includes(extname(paths.source).toLowerCase())) {
       throw new Error(`extract --write merges into JSON catalogs only; ${relative(cwd, paths.source) || paths.source} is not JSON. Run extract without --write and add the strings by hand.`);

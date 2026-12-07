@@ -84,7 +84,7 @@ describe("a [locale] directory in the files pattern", () => {
     };
     const examples = 'for example "lib/l10n/app_[locale].arb" or "locales/[locale]/common.json"';
     for (const [pattern, wildcard] of [["locales/[locale]/*.json", "*"], ["locales/[locale]/**/common.json", "*"], ["locales/*/common.json", "*"], ["locales/[locale]/common?.json", "?"], ["locales/*.json", "*"]]) {
-      const message = `"files" (${pattern}) contains a wildcard (${wildcard}). Several files per locale are not supported yet: name one file, with [locale] in the file name or as a directory name, ${examples}.`;
+      const message = `"files" (${pattern}) contains a wildcard (${wildcard}). Name the files with placeholders instead: [locale] in the file name or as a directory name, ${examples}, and for several files per locale [namespace] as the file name, as in "public/locales/[locale]/[namespace].json".`;
       assert.throws(() => config(pattern), { message });
       assert.throws(() => resolvePaths({ files: pattern }, dir), { message });
     }
@@ -504,7 +504,7 @@ test("the run stops on a pattern it cannot use, before anything is read", (t) =>
       else assert.match(result.stderr, message);
     }
   };
-  stops("locales/[locale]/*.json", `"files" (locales/[locale]/*.json) contains a wildcard (*). Several files per locale are not supported yet: name one file, with [locale] in the file name or as a directory name, ${examples}.`);
+  stops("locales/[locale]/*.json", `"files" (locales/[locale]/*.json) contains a wildcard (*). Name the files with placeholders instead: [locale] in the file name or as a directory name, ${examples}, and for several files per locale [namespace] as the file name, as in "public/locales/[locale]/[namespace].json".`);
   stops("locales/[locale]/../translation.json", '"files" (locales/[locale]/../translation.json) has ".." after [locale]. The path from the locale directory to the file must lead down into it, as in "locales/[locale]/common.json".');
   stops("locales/[locale]/[locale].json", /^\[translate\] "files" \(.*\[locale\]\.json\) has \[locale\] in a directory name and in the file name\. Use it once, in one of the two, for example "lib\/l10n\/app_\[locale\]\.arb" or "locales\/\[locale\]\/common\.json"\.\n$/);
   stops("[locale]/[locale]/translation.json", /^\[translate\] "files" \(.*translation\.json\) must contain \[locale\] exactly once: in the file name or as one directory name, /);
@@ -517,7 +517,7 @@ test("the run stops on a pattern it cannot use, before anything is read", (t) =>
   for (const command of ["add", "doctor"]) {
     const result = cli(p, command, "fr");
     assert.equal(result.status, 1);
-    assert.match(result.stdout + result.stderr, /contains a wildcard \(\*\)\. Several files per locale are not supported yet/);
+    assert.match(result.stdout + result.stderr, /contains a wildcard \(\*\)\. Name the files with placeholders instead: .* \[namespace\] as the file name/);
   }
   assert.deepEqual(p.requests(), []);
   assert.equal(p.exists("translate.lock"), false);

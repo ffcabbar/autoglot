@@ -60,7 +60,7 @@ import {
   setOwn,
 } from "./helpers.mjs";
 import { resolvePaths } from "./config.mjs";
-import { blockedMessage, catalogLayout, isForeignTarget, isLocaleName, noTargetsMessage } from "./catalogs.mjs";
+import { blockedMessage, catalogLayout, excludedNote, isForeignTarget, isLocaleName, leftoverLockNote, nestedDirectoriesNote, noTargetsMessage, orphansNote } from "./catalogs.mjs";
 import { CatalogError, SUPPORTED_EXTENSIONS, holdsJson, readCatalog } from "./formats/index.mjs";
 import { json as JSON_FORMAT } from "./formats/json.mjs";
 import { sameLocale } from "./formats/shared.mjs";
@@ -177,8 +177,9 @@ const FORMAT = CATALOGS.format;
 const CONFIG_PATH = __paths.configPath || resolvePath(args.config || "translate.config.json");
 const config = __paths.config || { namespaces: {} };
 // The catalog this run translates: its source file, lock file and targets.
-// See catalogContext().
-const MAIN = catalogContext(__paths, CATALOGS);
+// See catalogContext(). With several files per locale there is one per
+// namespace instead, made by runNamespaces().
+const MAIN = CATALOGS.namespaced ? null : catalogContext(__paths, CATALOGS);
 const SUMMARY_FILE = args["summary-path"]
   ? resolvePath(args["summary-path"])
   : join(tmpdir(), "translate-summary.md");
@@ -217,7 +218,8 @@ if ("import-languine" in args) {
   const src = typeof args["import-languine"] === "string"
     ? resolvePath(args["import-languine"])
     : resolvePath("languine.lock");
-  importLanguineLock(MAIN, src, { dryRun: Boolean(args["dry-run"]) });
+  if (MAIN) importLanguineLock(MAIN, src, { dryRun: Boolean(args["dry-run"]) });
+  else importLanguineNamespaces(src, { dryRun: Boolean(args["dry-run"]) });
   process.exit(0);
 }
 
@@ -276,7 +278,8 @@ const verbose = (...m) => { if (!QUIET) console.log(...m); };
 class Fatal extends Error {}
 
 try {
-  await run(MAIN);
+  if (MAIN) await run(MAIN);
+  else await runNamespaces();
 } catch (error) {
   if (!(error instanceof Fatal)) throw error;
   console.error(`[translate] ${error.message}`);
@@ -287,8 +290,17 @@ try {
 // Everything that belongs to one catalog: the source file, the lock file that
 // records its translations, and the layout that names its target files. A
 // run works on one of them; every rule of the run applies to it unchanged.
-function catalogContext(paths, layout) {
+function catalogContext(paths, layout, namespace = null) {
   return {
+    // The namespace with several files per locale, otherwise null.
+    namespace,
+    // How a target is named in progress lines and errors: its locale, or
+    // with several files per locale its locale and namespace (de/common).
+    label: (locale) => (namespace === null ? locale : `${locale}/${namespace}`),
+    // The width progress lines pad a label to.
+    width: 6,
+    // Whether messages that are the same for every catalog of a run print here.
+    first: true,
     layout,
     files: paths.files,
     sourceFile: paths.source,
@@ -350,7 +362,7 @@ function planCatalog(ctx) {
   }
   if (ctx.layout.allowlist) {
     const targetsListed = catalogs.filter((locale) => !ctx.layout.isSource(locale, ctx.sourceFile));
-    if (targetsListed.length < catalogs.length) {
+    if (targetsListed.length < catalogs.length && ctx.first) {
       console.warn(`[translate] "locales" in ${CONFIG_PATH} lists the source locale; it is ignored.`);
     }
     if (!targetsListed.length) {
@@ -535,11 +547,11 @@ function planCatalog(ctx) {
     ? `${unreadable.length} target ${unreadable.length === 1 ? "catalog" : "catalogs"} could not be read and ${unreadable.length === 1 ? "was" : "were"} left untouched: ${unreadable.join(", ")}. Fix the ${unreadable.length === 1 ? "file" : "files"} named above and run again.`
     : "";
 
-  console.log(`[translate] source: ${newDelta.length} new keys, ${changedDelta.length} modified (${newDelta.length + changedDelta.length} total delta)`);
+  console.log(`[translate] ${ctx.namespace ?? "source"}: ${newDelta.length} new keys, ${changedDelta.length} modified (${newDelta.length + changedDelta.length} total delta)`);
   // When the format looks to be what stopped translation, that is said
   // instead of suggesting `autoglot add`.
   const strandedNote = targets.length ? "" : strandedCatalogsNote(ctx, lock, source, sourceMeta);
-  if (targets.length === 0 && !strandedNote) {
+  if (targets.length === 0 && !strandedNote && ctx.namespace === null) {
     console.log(ctx.layout.legacyJson
       ? "[translate] No target locales found — drop a <locale>.json into messagesDir."
       : `[translate] No target locales found — add one with \`autoglot add <locale>\` (files are named ${ctx.layout.pattern} in ${displayPath(ctx.layout.dir)}).`);
@@ -648,6 +660,158 @@ async function run(ctx) {
   if (unreadable.length) throw new Fatal(unreadableNote);
 }
 
+// --- Several files per locale ---------------------------------------------
+// Every namespace is planned as a catalog of its own (planCatalog), with its
+// own lock file, before anything is sent. Then one queue translates them
+// all, and one summary covers them.
+async function runNamespaces() {
+  const layout = CATALOGS;
+  const { namespaces, excluded, nested } = namespaceSources(layout);
+  const leftover = leftoverLockNote({ layout, namespaces, cwd: CWD, configPath: __paths.config ? __paths.configPath : null, show: displayPath });
+  if (leftover) throw new Fatal(leftover);
+  if (excluded.length) console.log(`[translate] ${excludedNote(layout, excluded, displayPath)}`);
+  const nestedNote = nested.length ? nestedDirectoriesNote(nested, displayPath) : "";
+  if (nestedNote) console.warn(`[translate] ${nestedNote}`);
+  const unknownContext = Object.keys(config.namespaceContext ?? {}).filter((name) => !namespaces.includes(name));
+  if (unknownContext.length) {
+    console.warn(`[translate] "namespaceContext" in ${CONFIG_PATH} names ${unknownContext.join(", ")}, which ${unknownContext.length === 1 ? "is not a namespace" : "are not namespaces"}. With several files per locale its keys are namespaces, the file names in ${displayPath(layout.sourceDir)}: ${namespaces.join(", ")}.`);
+  }
+  let survey;
+  try {
+    survey = layout.survey(layout.readCatalogs(namespaces));
+  } catch (error) {
+    if (error.code) throw error;
+    throw new Fatal(error.message);
+  }
+  if (survey.orphans.length) console.log(`[translate] ${orphansNote(layout, survey.orphans, displayPath)}`);
+
+  const units = namespaces.map((ns, index) => planCatalog(namespaceContext(layout, ns, survey.targets, index === 0)));
+  const width = Math.max(6, ...units.flatMap(({ ctx, plans }) => plans.map(({ locale }) => ctx.label(locale).length)));
+  for (const { ctx } of units) ctx.width = width;
+  if (!units.some(({ targets, strandedNote }) => targets.length || strandedNote)) {
+    console.log(`[translate] No target locales found — add one with \`autoglot add <locale>\` (files are named ${layout.pattern} in ${displayPath(layout.dir)}).`);
+  }
+  const unreadable = units.flatMap(({ ctx, unreadable }) => unreadable.map((locale) => ctx.label(locale)));
+  const unreadableNote = unreadable.length
+    ? `${unreadable.length} target ${unreadable.length === 1 ? "catalog" : "catalogs"} could not be read and ${unreadable.length === 1 ? "was" : "were"} left untouched: ${unreadable.join(", ")}. Fix the ${unreadable.length === 1 ? "file" : "files"} named above and run again.`
+    : "";
+  const skippedFiles = units.flatMap(({ skippedFiles }) => skippedFiles);
+
+  if (ADOPT) {
+    for (const unit of units) {
+      const { ctx, plans, lock, sourceFlat, sourceHashes, sourceForLocale, notAdopted, skippedFiles, unreadable, discovered, selected, foreign, targets } = unit;
+      adoptExisting(ctx, {
+        plans, lock, sourceFlat, sourceHashes, sourceForLocale, notAdopted, skippedFiles, unreadable, unread: unit.sortOutUnselected(true),
+        notSelected: discovered.filter((locale) => !selected.has(locale) && !foreign.has(locale)),
+        unprocessed: new Set([...discovered, ...targets].filter((locale) => !foreign.has(locale))),
+        dryRun: Boolean(args["dry-run"]),
+      });
+    }
+    if (unreadable.length) throw new Fatal(unreadableNote);
+    return;
+  }
+
+  // A namespace with no lock file yet whose targets already hold translations:
+  // a run would translate all of them again and overwrite them.
+  const firstContact = units.filter(({ ctx, plans }) => !existsSync(ctx.lockFile) && plans.some(holdsTranslations));
+  const firstContactNames = firstContact.map(({ ctx }) => `${ctx.namespace} (${displayPath(ctx.lockFile)})`);
+  const firstContactFiles = firstContact.flatMap(({ ctx, plans }) => plans.filter(holdsTranslations).map(({ locale }) => ctx.label(locale)));
+  const firstContactReport = firstContact.length
+    ? `No lock file yet for ${listed(firstContactNames)}, but target files already hold translations (${firstContactFiles.join(", ")}). A run stops until \`npx autoglot --adopt\` records them as current, or until an empty lock file is created to translate them again.`
+    : "";
+
+  if (args.check) {
+    const checkSharedLock = args.locales === undefined;
+    let stale = false;
+    for (const { ctx, newDelta, changedDelta, removed, plans, unreadable, strandedNote } of units) {
+      const delta = [...newDelta, ...changedDelta];
+      if (checkSharedLock && delta.length) console.log(`[translate] Delta keys (${ctx.namespace}):`, delta.join(", "));
+      if (checkSharedLock && removed.length) console.log(`[translate] Removed source keys (${ctx.namespace}):`, removed.join(", "));
+      const pending = plans.filter(({ keysToTranslate, hasOrphans }) => keysToTranslate.length || hasOrphans);
+      if (pending.length > 0) console.log(`[translate] Locales needing updates (${ctx.namespace}):`, pending.map(({ locale }) => locale).join(", "));
+      if (strandedNote || unreadable.length || pending.length || (checkSharedLock && (delta.length || removed.length))) stale = true;
+    }
+    if (unreadable.length) console.log(`[translate] ${unreadableNote}`);
+    if (skippedFiles.length) console.log(`[translate] ${skippedNote(skippedFiles)}`);
+    if (firstContactReport) console.log(`[translate] ${firstContactReport}`);
+    if (skippedFiles.length && !units.some(({ plans }) => plans.length) && !unreadable.length) {
+      console.log("[translate] No target catalogs to check.");
+      return;
+    }
+    if (stale) process.exit(1);
+    console.log("[translate] All selected locales up to date.");
+    return;
+  }
+
+  const dryRun = Boolean(args["dry-run"]);
+  if (firstContact.length && !dryRun) {
+    throw new Fatal(`No lock file yet for ${listed(firstContactNames)}, but target files already hold translations (${firstContactFiles.join(", ")}): this run would translate every key again and overwrite them. Run \`npx autoglot --adopt\` first to record them as current, or create an empty lock file to translate them again. Nothing was sent or written.`);
+  }
+  if (firstContactReport) console.log(`[translate] ${firstContactReport}`);
+  const { perLocale, skipped, totalIn, totalOut, totalCost, endpointShown } = await translateUnits(units, dryRun);
+
+  const summary = renderSummary({
+    provider: PROVIDER.name === "anthropic" ? null : PROVIDER.label,
+    endpoint: PROVIDER.endpoint,
+    endpointInStdout: !endpointShown,
+    model: MODEL,
+    processed: perLocale.length,
+    skipped,
+    totalIn,
+    totalOut,
+    totalCost,
+    perLocale,
+    dryRun,
+    newKeys: units.reduce((sum, { newDelta }) => sum + newDelta.length, 0),
+    modifiedKeys: units.reduce((sum, { changedDelta }) => sum + changedDelta.length, 0),
+    skippedFiles,
+    warning: units.map(({ strandedNote }) => strandedNote).filter(Boolean).join(" "),
+    namespaces,
+    notes: [nestedNote, firstContactReport].filter(Boolean),
+  });
+  console.log("[translate] ──────────────────────────────────────");
+  console.log(summary.stdout);
+  if (STEP_SUMMARY && !dryRun) writeFileSync(STEP_SUMMARY, summary.markdown, { flag: "a" });
+  if (!dryRun || args["summary-path"]) writeFileSync(SUMMARY_FILE, summary.markdown);
+  if (unreadable.length) throw new Fatal(unreadableNote);
+}
+
+// The catalog of one namespace: what a config with "files" naming its file
+// (<dir>/[locale]/<ns><ext>) and "lockFile" naming its lock file resolves to.
+// `targets` are the locale directories that are targets (see survey()).
+function namespaceContext(layout, ns, targets, first) {
+  const paths = { ...__paths, source: layout.sourceFor(ns), lockFile: layout.lockFor(ns), files: join(layout.dir, "[locale]", `${ns}${layout.ext}`) };
+  return { ...catalogContext(paths, layout.layoutFor(ns, targets), ns), first };
+}
+
+// The namespaces of the source locale's directory, or a one-line error.
+function namespaceSources(layout) {
+  let found;
+  try {
+    found = layout.discover();
+  } catch (error) {
+    if (error.code) throw error;
+    throw new Fatal(error.message);
+  }
+  if (!found.exists) {
+    throw new Fatal(`Source directory not found: ${displayPath(layout.sourceDir)}. With "files" naming several files per locale, each ${layout.ext} file there is a namespace. Set "source" in ${CONFIG_PATH} (with [namespace] as the file name) or pass --source=<path>.`);
+  }
+  if (!found.namespaces.length) {
+    throw new Fatal(`No source catalogs in ${displayPath(layout.sourceDir)}: with "files" naming several files per locale, each ${layout.ext} file there is a namespace.`);
+  }
+  return found;
+}
+
+// Whether a planned target already holds a translation of a source message.
+function holdsTranslations({ allowedKeys, existingFlat }) {
+  return allowedKeys.some((key) => typeof existingFlat[key] === "string" && existingFlat[key].trim() !== "");
+}
+
+// "a", "a and b", "a, b and c".
+function listed(items) {
+  return items.length > 1 ? `${items.slice(0, -1).join(", ")} and ${items.at(-1)}` : items[0] ?? "";
+}
+
 // --- Translating -----------------------------------------------------------
 // Translates and writes the planned targets of one or more catalogs, then
 // saves each catalog's lock file. Returns the numbers for the summary.
@@ -691,31 +855,31 @@ async function translateUnits(units, dryRun) {
         const from = path.slice(0, -1).reduce((node, key) => node[key], existing);
         setOwn(path.slice(0, -1).reduce((node, key) => node[key], merged), leaf, from[leaf]);
       }
-      const text = serializeCatalog(merged, { meta: existingMeta, sourceMeta, locale });
+      const text = serializeCatalog(merged, { meta: existingMeta, sourceMeta, locale }, ctx.label(locale));
       // One directory per locale: a new locale gets its directory now.
       if (ctx.layout.localeDirs) mkdirSync(dirname(targetPath), { recursive: true });
       writeFileSync(targetPath, text);
     };
     if (keysToTranslate.length === 0) {
       if (!hasOrphans) {
-        verbose(`[translate] ${locale.padEnd(6)} → up to date (skipped)`);
+        verbose(`[translate] ${ctx.label(locale).padEnd(ctx.width)} → up to date (skipped)`);
         skipped++;
         return;
       }
       if (dryRun) {
-        verbose(`[translate] ${locale.padEnd(6)} → would remove orphan keys (dry-run)`);
-        perLocale.push({ locale, keys: 0, inTok: 0, outTok: 0, cost: 0 });
+        verbose(`[translate] ${ctx.label(locale).padEnd(ctx.width)} → would remove orphan keys (dry-run)`);
+        perLocale.push({ namespace: ctx.namespace, locale, keys: 0, inTok: 0, outTok: 0, cost: 0 });
         return;
       }
       save(mergeOrdered(filteredSource, existing, {}));
-      verbose(`[translate] ${locale.padEnd(6)} → removed orphan keys`);
-      perLocale.push({ locale, keys: 0, inTok: 0, outTok: 0, cost: 0 });
+      verbose(`[translate] ${ctx.label(locale).padEnd(ctx.width)} → removed orphan keys`);
+      perLocale.push({ namespace: ctx.namespace, locale, keys: 0, inTok: 0, outTok: 0, cost: 0 });
       return;
     }
 
     if (dryRun) {
-      verbose(`[translate] ${locale.padEnd(6)} → ${keysToTranslate.length} keys (dry-run)`);
-      perLocale.push({ locale, keys: keysToTranslate.length, inTok: 0, outTok: 0, cost: 0 });
+      verbose(`[translate] ${ctx.label(locale).padEnd(ctx.width)} → ${keysToTranslate.length} keys (dry-run)`);
+      perLocale.push({ namespace: ctx.namespace, locale, keys: keysToTranslate.length, inTok: 0, outTok: 0, cost: 0 });
       return;
     }
 
@@ -725,7 +889,7 @@ async function translateUnits(units, dryRun) {
     for (const [idx, keys] of chunks.entries()) {
       const payload = Object.fromEntries(keys.map((k) => [k, sourceFlat[k]]));
       if (chunks.length > 1) {
-        verbose(`[translate] ${locale.padEnd(6)} → chunk ${idx + 1}/${chunks.length} (${keys.length} keys)`);
+        verbose(`[translate] ${ctx.label(locale).padEnd(ctx.width)} → chunk ${idx + 1}/${chunks.length} (${keys.length} keys)`);
       }
       const { translations: t, usage } = await translate(ctx, locale, payload);
       for (const [key, value] of Object.entries(t)) setOwn(translations, key, value);
@@ -739,8 +903,8 @@ async function translateUnits(units, dryRun) {
     totalIn += usageIn;
     totalOut += usageOut;
     totalCost += cost;
-    perLocale.push({ locale, keys: keysToTranslate.length, inTok: usageIn, outTok: usageOut, cost });
-    verbose(`[translate] ${locale.padEnd(6)} → ${keysToTranslate.length} keys | in: ${usageIn} out: ${usageOut} | ${formatCost(cost, 5)}`);
+    perLocale.push({ namespace: ctx.namespace, locale, keys: keysToTranslate.length, inTok: usageIn, outTok: usageOut, cost });
+    verbose(`[translate] ${ctx.label(locale).padEnd(ctx.width)} → ${keysToTranslate.length} keys | in: ${usageIn} out: ${usageOut} | ${formatCost(cost, 5)}`);
   }
 
   // One queue for every catalog's targets: the first failure stops the
@@ -758,7 +922,7 @@ async function translateUnits(units, dryRun) {
   }))));
   // Sort perLocale alphabetically so the summary table is stable across runs
   // (parallel completion order would otherwise scramble it).
-  perLocale.sort((a, b) => a.locale.localeCompare(b.locale));
+  perLocale.sort((a, b) => (a.namespace ?? "").localeCompare(b.namespace ?? "") || a.locale.localeCompare(b.locale));
 
   // Each catalog saves its lock file with the targets it completed.
   for (const unit of dryRun ? [] : units) {
@@ -830,7 +994,8 @@ function adoptExisting(ctx, { plans, lock, sourceFlat, sourceHashes, sourceForLo
   const total = (field) => rows.reduce((sum, row) => sum + row[field], 0);
   const adopted = total("adopted");
 
-  say(`Adopting existing translations${dryRun ? " (dry-run)" : ""}: no provider request, no catalog file is written.`);
+  if (ctx.first) say(`Adopting existing translations${dryRun ? " (dry-run)" : ""}: no provider request, no catalog file is written.`);
+  if (ctx.namespace !== null) say(`Namespace ${ctx.namespace} (${lockName}):`);
   if (!hasHistory && rows.length) {
     say(`${lockName} ${existsSync(ctx.lockFile) ? "has no history" : "does not exist yet"}, so there is nothing to compare against: every translation found is accepted as a translation of the current source text.`);
   }
@@ -903,10 +1068,12 @@ async function translate(ctx, locale, payload, attempt = 1, rateAttempt = 0, usa
     if (ctx.layout.legacyJson) sourceLanguage = LOCALE_DISPLAY.of(basename(ctx.sourceFile, ".json"));
     else if (ctx.layout.sourceLocale) sourceLanguage = languageName(ctx, ctx.layout.sourceLocale);
   } catch { /* the source file can have a name other than a locale code */ }
-  const namespaces = new Set(Object.keys(payload).map((k) => k.split(".")[0]));
+  // With several files per locale, the namespace is the file's.
+  const namespaces = ctx.namespace === null ? new Set(Object.keys(payload).map((k) => k.split(".")[0])) : [ctx.namespace];
   const nsCtx = [...namespaces]
     .map((n) => `- ${n}: ${(hasOwnKey(config.namespaceContext, n) && config.namespaceContext[n]) || "application copy"}`)
     .join("\n");
+  const label = ctx.label(locale);
 
   const glossary = Array.isArray(config.glossary) && config.glossary.length
     ? ` Keep these product names verbatim: ${config.glossary.join(", ")}.`
@@ -935,14 +1102,14 @@ async function translate(ctx, locale, payload, attempt = 1, rateAttempt = 0, usa
       // No HTTP error to show: the network failed, the body was unreadable,
       // or the provider refused or blocked the request. None is worth a retry.
       const hint = error.body === "unreachable" && PROVIDER.def.unreachableHint ? ` ${PROVIDER.def.unreachableHint}` : "";
-      throw new Fatal(`${PROVIDER.label}: ${locale}: ${scrub(error.message)}${hint}`);
+      throw new Fatal(`${PROVIDER.label}: ${label}: ${scrub(error.message)}${hint}`);
     }
     if (error.status === 429 && !error.retryable) {
-      throw new Fatal(`${PROVIDER.label}: ${locale}: quota or billing limit reached (429). Waiting will not clear it. ${scrub(error.body)}`);
+      throw new Fatal(`${PROVIDER.label}: ${label}: quota or billing limit reached (429). Waiting will not clear it. ${scrub(error.body)}`);
     }
     if (error.status === 429 && rateAttempt < RATE_LIMIT_MAX_RETRIES) {
       const retryAfterSec = retryWait(error);
-      console.warn(`[translate] ${locale}: rate limited (429), sleeping ${retryAfterSec}s (retry ${rateAttempt + 1}/${RATE_LIMIT_MAX_RETRIES})`);
+      console.warn(`[translate] ${label}: rate limited (429), sleeping ${retryAfterSec}s (retry ${rateAttempt + 1}/${RATE_LIMIT_MAX_RETRIES})`);
       await sleep(retryAfterSec * 1000 + 500);
       return translate(ctx, locale, payload, attempt, rateAttempt + 1, usage);
     }
@@ -955,19 +1122,19 @@ async function translate(ctx, locale, payload, attempt = 1, rateAttempt = 0, usa
   // limit would cut it off again, so fail now instead of paying for a retry.
   if (reply.truncated) {
     const limit = PROVIDER.maxOutputTokens ? `the ${PROVIDER.maxOutputTokens}-token output limit` : "the model's output limit";
-    throw new Error(`${locale}: ${PROVIDER.label} stopped at ${limit} before finishing ${Object.keys(payload).length} keys. Nothing was written for this locale. Lower "chunkSize" (now ${CHUNK_SIZE}) or raise "maxOutputTokens" in translate.config.json.`);
+    throw new Error(`${label}: ${PROVIDER.label} stopped at ${limit} before finishing ${Object.keys(payload).length} keys. Nothing was written for this locale. Lower "chunkSize" (now ${CHUNK_SIZE}) or raise "maxOutputTokens" in translate.config.json.`);
   }
   if (!reply.translations) {
     // Anthropic wording is kept as it always was; other providers name themselves.
     const missing = PROVIDER.name === "anthropic" ? "tool_use block" : `emit_translations call from ${PROVIDER.label}`;
-    if (attempt >= 2) throw new Error(`${locale}: no ${missing} in response\nRaw:\n${scrub(reply.raw)}`);
-    console.warn(`[translate] ${locale} → missing ${missing}, retrying once`);
+    if (attempt >= 2) throw new Error(`${label}: no ${missing} in response\nRaw:\n${scrub(reply.raw)}`);
+    console.warn(`[translate] ${label} → missing ${missing}, retrying once`);
     return translate(ctx, locale, payload, attempt + 1, rateAttempt, usage);
   }
   const translations = reply.translations;
   // Validation errors name the provider too, except for Anthropic, whose
   // messages stay exactly as they were.
-  const where = PROVIDER.name === "anthropic" ? locale : `${locale} (${PROVIDER.label})`;
+  const where = PROVIDER.name === "anthropic" ? label : `${label} (${PROVIDER.label})`;
 
   for (const key of Object.keys(payload)) {
     if (!Object.hasOwn(translations, key) || typeof translations[key] !== "string") {
@@ -1057,7 +1224,7 @@ function readCatalogFile(p, locale) {
 
 // Writes are checked before they reach the disk: the text must read back as
 // exactly the messages it was made from, whatever a translation contains.
-function serializeCatalog(messages, options) {
+function serializeCatalog(messages, options, label = options.locale) {
   const text = FORMAT.serialize(messages, options);
   if (FORMAT.name === "json") return text;
   let back;
@@ -1067,7 +1234,7 @@ function serializeCatalog(messages, options) {
     if (!(error instanceof CatalogError)) throw error;
   }
   if (back !== JSON.stringify(Object.entries(flatten(messages)).sort())) {
-    throw new Fatal(`${options.locale}: the ${FORMAT.label} output did not read back as the translations it was written from. Nothing was written for this locale. Please report this at https://github.com/ffcabbar/autoglot/issues.`);
+    throw new Fatal(`${label}: the ${FORMAT.label} output did not read back as the translations it was written from. Nothing was written for this locale. Please report this at https://github.com/ffcabbar/autoglot/issues.`);
   }
   return text;
 }
@@ -1303,6 +1470,101 @@ function importLanguineLock(ctx, srcPath, { dryRun }) {
   }
 }
 
+// --import-languine with several files per locale: each entry of the
+// languine.lock "files:" list that is a namespace's source seeds that
+// namespace's lock file. All or nothing: nothing is written unless every lock
+// file can be, and no namespace may already have a lock file with history.
+function importLanguineNamespaces(srcPath, { dryRun }) {
+  const layout = CATALOGS;
+  const stop = (line) => {
+    console.error(`[translate] ${line}`);
+    process.exit(1);
+  };
+  if (FORMAT.name !== "json") stop(`--import-languine reads JSON catalogs only; ${displayPath(layout.sourceDir)}/${layout.pattern.split(/[\\/]/).pop()} is ${FORMAT.label}.`);
+  if (!existsSync(srcPath)) stop(`${srcPath} not found.`);
+  let languine;
+  try {
+    languine = readFileSync(srcPath, "utf8");
+  } catch (error) {
+    stop(error.code === "EISDIR" ? `${srcPath} is a directory, not a languine.lock file.` : `Could not read ${srcPath}: ${error.message}`);
+  }
+  let namespaces;
+  try {
+    ({ namespaces } = namespaceSources(layout));
+  } catch (error) {
+    if (!(error instanceof Fatal)) throw error;
+    stop(error.message);
+  }
+  const leftover = leftoverLockNote({ layout, namespaces, cwd: CWD, configPath: __paths.config ? __paths.configPath : null, show: displayPath });
+  if (leftover) stop(leftover);
+  // Languine writes paths relative to the lock's own directory. Fall back to
+  // the working directory only when nothing matches there, as for one file.
+  const all = parseLanguineLock(languine);
+  const matching = (base) => namespaces.map((ns) => ({ ns, files: all.filter(({ path }) => resolve(base, path) === layout.sourceFor(ns)) }));
+  let matched = matching(dirname(srcPath));
+  if (!matched.some(({ files }) => files.length)) matched = matching(CWD);
+  if (!matched.some(({ files }) => files.length)) stop(`No entry in ${srcPath} matches a namespace in ${layout.sourceDir}. Check --source or --config.`);
+  for (const { ns, files } of matched) {
+    if (files.length > 1) stop(`${files.length} entries in ${srcPath} match ${layout.sourceFor(ns)}: ${files.map(({ path }) => JSON.stringify(path)).join(", ")}. Keep one and run the import again.`);
+  }
+  const imports = [];
+  for (const { ns, files: [file] } of matched.filter(({ files }) => files.length)) {
+    let source;
+    try {
+      source = readJSON(layout.sourceFor(ns));
+    } catch (error) {
+      stop(`Could not read ${layout.sourceFor(ns)} as JSON: ${error.message}`);
+    }
+    if (!source || typeof source !== "object" || Array.isArray(source)) stop(`${layout.sourceFor(ns)} must contain a JSON object at its root.`);
+    const lockFile = layout.lockFor(ns);
+    imports.push({ ns, lockFile, source: layout.sourceFor(ns), unreadable: file.unreadable, ...mapLanguineHashes(source, file.entries), lockSource: relative(dirname(lockFile), layout.sourceFor(ns)).split(sep).join("/") });
+  }
+  // The import starts the history of every namespace: one that it does not
+  // seed must not have a lock file with history either.
+  const exists = (path) => {
+    try {
+      return lstatSync(path, { throwIfNoEntry: false }) !== undefined;
+    } catch {
+      return true;
+    }
+  };
+  const refusal = imports.map(({ lockFile }) => lockRefusal(lockFile)).find(Boolean) ??
+    namespaces.filter((ns) => !imports.some((entry) => entry.ns === ns) && exists(layout.lockFor(ns))).map((ns) => lockRefusal(layout.lockFor(ns))).find(Boolean) ?? null;
+  if (!dryRun) {
+    if (refusal) stop(refusal);
+    for (const { lockFile, hashes, lockSource } of imports) {
+      try {
+        mkdirSync(dirname(lockFile), { recursive: true });
+        writeFileSync(lockFile, dumpLockYaml({ version: 1, source: lockSource, hashes }));
+      } catch (error) {
+        if (!error.code) throw error;
+        stop(`Could not write ${lockFile}: ${error.message}`);
+      }
+    }
+  }
+  const examples = (keys) => {
+    const shown = keys.slice(0, 3).map((key) => JSON.stringify(key)).join(", ");
+    return keys.length > 3 ? `${shown} (+${keys.length - 3} more)` : shown;
+  };
+  const again = dryRun
+    ? "would be translated again on the first run after the import"
+    : "will be translated again on the next run";
+  for (const { ns, lockFile, source, hashes, arrays, stale, unreadable } of imports) {
+    console.log(dryRun
+      ? `[translate] Dry run, nothing written: would import ${Object.keys(hashes).length} hashes for ${ns} from ${srcPath} → ${lockFile}`
+      : `[translate] Imported ${Object.keys(hashes).length} hashes for ${ns} from ${srcPath} → ${lockFile}`);
+    if (arrays.length) console.log(`[translate] Not imported (${ns}): ${arrays.length} array entries (autoglot hashes a whole array as one value; those arrays ${again}): ${examples(arrays)}`);
+    if (unreadable) console.log(`[translate] Not imported (${ns}): ${unreadable} lines in ${srcPath} that could not be read (their keys ${again}).`);
+    if (stale.length) console.log(`[translate] Ignored (${ns}): ${stale.length} entries that match no key in ${source}: ${examples(stale)}`);
+  }
+  const unmatched = all.filter((file) => !matched.some(({ files }) => files.includes(file)));
+  if (unmatched.length) console.log(`[translate] Not imported: ${unmatched.length} ${unmatched.length === 1 ? "entry" : "entries"} of ${srcPath} that ${unmatched.length === 1 ? "is" : "are"} no namespace in ${layout.sourceDir}: ${examples(unmatched.map(({ path }) => path))}`);
+  const missing = namespaces.filter((ns) => !imports.some((entry) => entry.ns === ns));
+  if (missing.length) console.log(`[translate] No entry in ${srcPath} for ${listed(missing)}: no lock file is ${dryRun ? "imported" : "written"} for ${missing.length === 1 ? "it" : "them"}.`);
+  // A preview fails the way the import would.
+  if (refusal) stop(refusal);
+}
+
 // Why the import cannot write its lock file, as one line, or null. The import
 // and its dry run both ask, so a preview fails the way the import would.
 //
@@ -1411,18 +1673,22 @@ function skippedNote(files) {
   return `Not catalogs, left untouched: ${files.join(", ")} (${files.length} ${files.length === 1 ? "file" : "files"}; list your target locales in "locales" to include one).`;
 }
 
-function renderSummary({ provider, endpoint, endpointInStdout, model, processed, skipped, totalIn, totalOut, totalCost, perLocale, dryRun, newKeys, modifiedKeys, skippedFiles = [], warning = "" }) {
+// `namespaces` is given with several files per locale: then each row of the
+// table is one namespace file, and `notes` are more warnings for the markdown.
+function renderSummary({ provider, endpoint, endpointInStdout, model, processed, skipped, totalIn, totalOut, totalCost, perLocale, dryRun, newKeys, modifiedKeys, skippedFiles = [], warning = "", namespaces = null, notes = [] }) {
   const stdout = [
     ...(provider ? [`[translate] Provider: ${provider}`] : []),
     ...(endpoint && endpointInStdout ? [`[translate] Endpoint: ${endpoint}`] : []),
     `[translate] Model:    ${model}${dryRun ? " (dry-run)" : ""}`,
-    `[translate] Locales:  ${processed} processed, ${skipped} skipped`,
+    namespaces
+      ? `[translate] Files:    ${processed} processed, ${skipped} skipped (namespaces: ${namespaces.join(", ")})`
+      : `[translate] Locales:  ${processed} processed, ${skipped} skipped`,
     `[translate] Tokens:   ${totalIn.toLocaleString()} in / ${totalOut.toLocaleString()} out`,
     `[translate] Cost:     ${formatCost(totalCost, 4)}`,
     ...(skippedFiles.length ? [`[translate] ${skippedNote(skippedFiles)}`] : []),
   ].join("\n");
 
-  const rows = perLocale.map((r) => `| \`${r.locale}\` | ${r.keys} | ${r.inTok} | ${r.outTok} | ${formatCost(r.cost, 5)} |`).join("\n");
+  const rows = perLocale.map((r) => `|${namespaces ? ` \`${r.namespace}\` |` : ""} \`${r.locale}\` | ${r.keys} | ${r.inTok} | ${r.outTok} | ${formatCost(r.cost, 5)} |`).join("\n");
   const markdown = [
     "## Translation run summary",
     "",
@@ -1431,15 +1697,19 @@ function renderSummary({ provider, endpoint, endpointInStdout, model, processed,
     ...(provider ? [`- **Provider:** ${provider}`] : []),
     ...(endpoint ? [`- **Endpoint:** ${endpoint}`] : []),
     `- **Model:** \`${model}\`${dryRun ? " (dry-run)" : ""}`,
-    `- **Locales:** ${processed} processed, ${skipped} skipped (up to date)`,
+    ...(namespaces ? [`- **Namespaces:** ${namespaces.join(", ")}`] : []),
+    namespaces
+      ? `- **Files:** ${processed} processed, ${skipped} skipped (up to date)`
+      : `- **Locales:** ${processed} processed, ${skipped} skipped (up to date)`,
     `- **Tokens:** ${totalIn.toLocaleString()} in / ${totalOut.toLocaleString()} out`,
     `- **Cost:** ${formatCost(totalCost, 4)}`,
     ...(skippedFiles.length ? [`- **Skipped:** ${skippedNote(skippedFiles)}`] : []),
     ...(warning ? [`- **Warning:** ${warning}`] : []),
+    ...notes.map((note) => `- **Warning:** ${note}`),
     "",
-    "| Locale | Keys | Input tokens | Output tokens | Cost |",
-    "|---|---|---|---|---|",
-    rows || "| _none_ | | | | |",
+    ...(namespaces
+      ? ["| Namespace | Locale | Keys | Input tokens | Output tokens | Cost |", "|---|---|---|---|---|---|", rows || "| _none_ | | | | | |"]
+      : ["| Locale | Keys | Input tokens | Output tokens | Cost |", "|---|---|---|---|---|", rows || "| _none_ | | | | |"]),
     "",
   ].join("\n");
 
