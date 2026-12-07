@@ -83,7 +83,7 @@ describe("a [locale] directory in the files pattern", () => {
       return resolvePaths({}, dir);
     };
     const examples = 'for example "lib/l10n/app_[locale].arb" or "locales/[locale]/common.json"';
-    for (const [pattern, wildcard] of [["locales/[locale]/*.json", "*"], ["locales/[locale]/**/common.json", "*"], ["locales/*/common.json", "*"], ["locales/[locale]/common?.json", "?"], ["lib/*/app_[locale].arb", "*"]]) {
+    for (const [pattern, wildcard] of [["locales/[locale]/*.json", "*"], ["locales/[locale]/**/common.json", "*"], ["locales/*/common.json", "*"], ["locales/[locale]/common?.json", "?"], ["locales/*.json", "*"]]) {
       const message = `"files" (${pattern}) contains a wildcard (${wildcard}). Several files per locale are not supported yet: name one file, with [locale] in the file name or as a directory name, ${examples}.`;
       assert.throws(() => config(pattern), { message });
       assert.throws(() => resolvePaths({ files: pattern }, dir), { message });
@@ -92,6 +92,8 @@ describe("a [locale] directory in the files pattern", () => {
       message: '"files" (locales/[locale]/../common.json) has ".." after [locale]. The path from the locale directory to the file must lead down into it, as in "locales/[locale]/common.json".',
     });
     assert.throws(() => resolvePaths({ files: "locales/[locale]/sub/../../x.json" }, dir), /has "\.\." after \[locale\]/);
+    // A pattern with [locale] in the file name is read as it always was: "*" is a character there.
+    assert.equal(config("lib/*/app_[locale].arb").files, join(dir, "lib", "*", "app_[locale].arb"));
     // Before [locale], ".." is resolved against the config's directory, as for a file name pattern.
     const outside = config("../shared/locales/[locale]/common.json");
     assert.equal(outside.source, join(dirname(dir), "shared", "locales", "en", "common.json"));

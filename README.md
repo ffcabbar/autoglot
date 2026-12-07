@@ -401,7 +401,7 @@ next-i18next with a single namespace:
 The same works for every format, for example `config/locales/[locale]/main.yml` (the Rails locale root of each file is its directory's locale) or `l10n/[locale]/app.arb` (each file's `@@locale` is its directory's locale). Several files per locale (`public/locales/[locale]/*.json`, one per namespace) are not supported yet: give one file name. To translate more namespaces, run autoglot once per namespace, each with its own config file and lock file.
 
 - `[locale]` must appear exactly once: in the file name, or as one whole directory name. A pattern with `[locale]` twice, in a directory name and the file name, or as part of a directory name (`values-[locale]`) is refused.
-- `*` and `?` are refused: a pattern names one file per locale, not a glob.
+- A pattern with `[locale]` as a directory name, or with no `[locale]`, is refused when it contains `*` or `?` (`locales/[locale]/*.json`): it names one file per locale, not a glob.
 - `..` before `[locale]` is resolved like any other path (against the config file's directory). `..` after `[locale]` is refused.
 - Without `source`, the source file is the pattern with `en` as the locale (`locales/en/translation.json`). Set `source` when it is another file, for example Java's `messages.properties`.
 - `files` together with a `messagesDir` that names another directory, or a `source` with another extension, is an error. With one directory per locale, `messagesDir` may only name the directory that holds the locale directories. autoglot never picks one of two contradicting settings.

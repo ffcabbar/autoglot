@@ -129,13 +129,15 @@ const PATTERN_EXAMPLES = `for example "lib/l10n/app_${LOCALE_PLACEHOLDER}.arb" o
 // Checks a "files" pattern as it was written, before it is resolved to a
 // full path: resolving would remove a ".." after [locale], and the directory
 // the project is in may hold any character. Throws a one-line error.
+// A pattern with [locale] in the file name is read as it always was, with
+// "*" and "?" taken literally.
 export function checkPatternText(pattern) {
   if (typeof pattern !== "string" || !pattern) return;
+  const segments = pattern.split(sep === "\\" ? /[\\/]/ : "/");
   const wildcard = /[*?]/.exec(pattern);
-  if (wildcard) {
+  if (wildcard && !segments[segments.length - 1].includes(LOCALE_PLACEHOLDER)) {
     throw new Error(`"files" (${pattern}) contains a wildcard (${wildcard[0]}). Several files per locale are not supported yet: name one file, with ${LOCALE_PLACEHOLDER} in the file name or as a directory name, ${PATTERN_EXAMPLES}.`);
   }
-  const segments = pattern.split(sep === "\\" ? /[\\/]/ : "/");
   const at = segments.findIndex((segment) => segment.includes(LOCALE_PLACEHOLDER));
   if (at !== -1 && segments.slice(at + 1).includes("..")) {
     throw new Error(`"files" (${pattern}) has ".." after ${LOCALE_PLACEHOLDER}. The path from the locale directory to the file must lead down into it, as in "locales/${LOCALE_PLACEHOLDER}/common.json".`);
