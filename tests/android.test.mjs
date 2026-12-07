@@ -224,7 +224,11 @@ describe("Android strings.xml: reading", () => {
     refuses(file("<string-array name=\"a\">\n<item>it's</item></string-array>"), at(3, "item 0 of <string-array name=\"a\">: an unescaped apostrophe (write \\' or put the text in double quotes; aapt2 refuses it)"));
     refuses(file("<string name=\"a\">\\u12</string>"), at(2, "<string name=\"a\">: the escape \\u12 (write \\u and four hex digits)"));
     refuses(file("<string name=\"a\">\\uZZZZ</string>"), at(2, "<string name=\"a\">: the escape \\uZZZZ (write \\u and four hex digits)"));
-    refuses(file("<string name=\"a\">\\ud83d\\ude00</string>"), at(2, "<string name=\"a\">: the escape \\ud83d, half of a surrogate pair, which aapt2 drops (write the character itself)"));
+    // aapt2 compiles nothing for these, a valid pair included (the aapt2 CI job checks it).
+    refuses(file("<string name=\"a\">\\ud83d\\ude00</string>"), at(2, "<string name=\"a\">: the escapes \\ud83d\\ude00, a surrogate pair, which aapt2 drops: the app shows nothing for them (write 😀 itself)"));
+    refuses(file("<string name=\"a\" translatable=\"false\">\\uD83E\\uDDD8</string>"), at(2, "<string name=\"a\">: the escapes \\uD83E\\uDDD8, a surrogate pair, which aapt2 drops: the app shows nothing for them (write 🧘 itself)"));
+    refuses(file("<string name=\"a\">x\\uD83Ey</string>"), at(2, "<string name=\"a\">: the escape \\uD83E, half of a surrogate pair, which aapt2 drops (write the character itself)"));
+    refuses(file("<string name=\"a\">x\\uDDD8y</string>"), at(2, "<string name=\"a\">: the escape \\uDDD8, half of a surrogate pair, which aapt2 drops (write the character itself)"));
     refuses(file("<string name=\"a\">ends with \\</string>"), at(2, "<string name=\"a\">: a backslash at the end of the text (write \\\\ for a backslash)"));
     refuses(file("<string name=\"a\" product=\"tablet\">x</string>"), at(2, "<string name=\"a\"> has product=\"tablet\" (product variants are not supported)"));
     refuses(file("<string name=\"a\" translatable=\"no\">x</string>"), at(2, "<string name=\"a\"> has translatable=\"no\" (write true or false)"));

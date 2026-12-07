@@ -356,22 +356,32 @@ for (const [what, [body, expected]] of Object.entries(REFUSED)) {
   if (theirs.ok) fail(`${what}: aapt2 compiles it, but autoglot refuses it as aapt2 would (${mine})`);
   else if (mine !== null && expected.test(mine)) console.log(`ok refused by both: ${what}`);
 }
-// \u escapes of UTF-16 surrogates, and the other escapes autoglot refuses:
-// what aapt2 compiles for each, printed as code points.
-const PROBES = {
-  "a pair of \\u surrogates (🧘)": "x\\uD83E\\uDDD8y",
-  "a high surrogate alone": "x\\uD83Ey",
-  "a low surrogate alone": "x\\uDDD8y",
-  "\\u with two digits at the end": "x\\u41",
-  "a backslash at the end": "x\\",
-};
-const probe = aapt2({ "values/strings.xml": file(Object.values(PROBES).map((inner, i) => `    <string name="p${i}">${inner}</string>`).join("\n")) }, { legacy: true });
+// \u escapes autoglot refuses with a claim about what aapt2 makes of them:
+// each must compile to exactly that ("drops": no character at all, a valid
+// surrogate pair included).
+const PROBES = [
+  ["a pair of \\u surrogates (🧘), which aapt2 drops", "x\\uD83E\\uDDD8y", "xy", /the escapes \\uD83E\\uDDD8, a surrogate pair, which aapt2 drops/],
+  ["a high surrogate alone, which aapt2 drops", "x\\uD83Ey", "xy", /the escape \\uD83E, half of a surrogate pair, which aapt2 drops/],
+  ["a low surrogate alone, which aapt2 drops", "x\\uDDD8y", "xy", /the escape \\uDDD8, half of a surrogate pair, which aapt2 drops/],
+  ["\\u with two digits at the end, which aapt2 reads as a character", "x\\u41", "xA", /the escape \\u41 \(write \\u and four hex digits\)/],
+  ["a backslash at the end, which aapt2 drops", "x\\", "x", /a backslash at the end of the text/],
+];
+const probe = aapt2({ "values/strings.xml": file(PROBES.map(([, inner], i) => `    <string name="p${i}">${inner}</string>`).join("\n")) }, { legacy: true });
 const codepoints = (value) => [...value].map((c) => `U+${c.codePointAt(0).toString(16).toUpperCase().padStart(4, "0")}`).join(" ");
-if (!probe.ok) console.log(`probe: aapt2 refuses the file:\n${probe.log}`);
+if (!probe.ok) fail(`probes: aapt2 refuses the file:\n${probe.log}`);
 else {
-  Object.keys(PROBES).forEach((what, i) => {
+  PROBES.forEach(([what, inner, compiled, refusal], i) => {
     const entry = probe.table.find((e) => e.name === `p${i}`);
-    console.log(`probe: ${what}: aapt2 compiles ${entry ? `${JSON.stringify(entry.value.text)} (${codepoints(entry.value.text ?? "")})` : "nothing"}`);
+    const theirs = entry?.value.text;
+    let mine = null;
+    try {
+      android.parse(file(`    <string name="a">${inner}</string>`), { file: "f" });
+    } catch (error) {
+      mine = error.message;
+    }
+    if (theirs !== compiled) fail(`${what}: aapt2 compiles ${JSON.stringify(theirs)} (${codepoints(theirs ?? "")}), not ${JSON.stringify(compiled)}`);
+    else if (mine === null || !refusal.test(mine)) fail(`${what}: autoglot ${mine === null ? "reads it" : `refuses it with another reason: ${mine}`}`);
+    else console.log(`ok ${what}: aapt2 compiles ${JSON.stringify(theirs)} (${codepoints(theirs)}), and autoglot refuses it saying so`);
   });
 }
 
@@ -379,7 +389,7 @@ else {
 const STRICTER = {
   "\\u with fewer than four digits at the end": "    <string name=\"a\">x\\u41</string>",
   "a backslash that ends the text": "    <string name=\"a\">x\\</string>",
-  "\\u naming half of a surrogate pair": "    <string name=\"a\">\\ud83d\\ude00</string>",
+  "\\u escapes of a surrogate pair": "    <string name=\"a\">\\ud83d\\ude00</string>",
   "a quoted part that runs into an <xliff:g>": "    <string name=\"a\">\"a <xliff:g>b</xliff:g>\"</string>",
   "product variants": "    <string name=\"a\" product=\"tablet\">x</string>\n    <string name=\"a\" product=\"default\">y</string>",
   "an element of another namespace": "    <string name=\"a\" xmlns:o=\"urn:o\">x <o:b>y</o:b></string>",

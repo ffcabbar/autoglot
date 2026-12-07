@@ -397,7 +397,14 @@ function appendText(value, state, bad) {
         const digits = value.slice(i + 1, i + 5);
         if (!/^[0-9A-Fa-f]{4}$/.test(digits)) bad(`the escape \\u${digits.replace(/[^0-9A-Za-z][\s\S]*$/, "")} (write \\u and four hex digits)`);
         const code = parseInt(digits, 16);
-        if (code >= 0xd800 && code <= 0xdfff) bad(`the escape \\u${digits}, half of a surrogate pair, which aapt2 drops (write the character itself)`);
+        // aapt2 compiles no character for a \u escape of a surrogate, and
+        // none for a pair of them either: "\uD83E\uDDD8" is "" in the app.
+        if (code >= 0xdc00 && code <= 0xdfff) bad(`the escape \\u${digits}, half of a surrogate pair, which aapt2 drops (write the character itself)`);
+        if (code >= 0xd800 && code <= 0xdbff) {
+          const low = /^\\u([dD][c-fC-F][0-9A-Fa-f]{2})/.exec(value.slice(i + 5))?.[1];
+          if (low) bad(`the escapes \\u${digits}\\u${low}, a surrogate pair, which aapt2 drops: the app shows nothing for them (write ${String.fromCharCode(code, parseInt(low, 16))} itself)`);
+          bad(`the escape \\u${digits}, half of a surrogate pair, which aapt2 drops (write the character itself)`);
+        }
         out += String.fromCharCode(code);
         i += 4;
       } else if (/[\ud800-\udbff]/.test(e) && /[\udc00-\udfff]/.test(value[i + 1] ?? "")) out += e + value[++i];
