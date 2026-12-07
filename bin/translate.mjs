@@ -176,10 +176,9 @@ try {
 const FORMAT = CATALOGS.format;
 const CONFIG_PATH = __paths.configPath || resolvePath(args.config || "translate.config.json");
 const config = __paths.config || { namespaces: {} };
-const SOURCE_FILE = __paths.source;
-const MESSAGES_DIR = __paths.messagesDir;
-const LOCK_FILE = __paths.lockFile;
-const LOCK_SOURCE = relative(dirname(LOCK_FILE), SOURCE_FILE).split(sep).join("/");
+// The catalog this run translates: its source file, lock file and targets.
+// See catalogContext().
+const MAIN = catalogContext(__paths, CATALOGS);
 const SUMMARY_FILE = args["summary-path"]
   ? resolvePath(args["summary-path"])
   : join(tmpdir(), "translate-summary.md");
@@ -218,7 +217,7 @@ if ("import-languine" in args) {
   const src = typeof args["import-languine"] === "string"
     ? resolvePath(args["import-languine"])
     : resolvePath("languine.lock");
-  importLanguineLock(src, { dryRun: Boolean(args["dry-run"]) });
+  importLanguineLock(MAIN, src, { dryRun: Boolean(args["dry-run"]) });
   process.exit(0);
 }
 
@@ -277,62 +276,78 @@ const verbose = (...m) => { if (!QUIET) console.log(...m); };
 class Fatal extends Error {}
 
 try {
-  await run();
+  await run(MAIN);
 } catch (error) {
   if (!(error instanceof Fatal)) throw error;
   console.error(`[translate] ${error.message}`);
   process.exit(1);
 }
 
+// --- Catalog context -----------------------------------------------------
+// Everything that belongs to one catalog: the source file, the lock file that
+// records its translations, and the layout that names its target files. A
+// run works on one of them; every rule of the run applies to it unchanged.
+function catalogContext(paths, layout) {
+  return {
+    layout,
+    files: paths.files,
+    sourceFile: paths.source,
+    messagesDir: paths.messagesDir,
+    lockFile: paths.lockFile,
+    // The source path written into the lock file, relative to it.
+    lockSource: relative(dirname(paths.lockFile), paths.source).split(sep).join("/"),
+  };
+}
+
 // --- Main -----------------------------------------------------------------
-async function run() {
-  if (!existsSync(SOURCE_FILE)) {
-    console.error(`[translate] Source file not found: ${SOURCE_FILE}`);
+async function run(ctx) {
+  if (!existsSync(ctx.sourceFile)) {
+    console.error(`[translate] Source file not found: ${ctx.sourceFile}`);
     console.error(`[translate] Set "source" in ${CONFIG_PATH} or pass --source=<path>.`);
     process.exit(1);
   }
 
   // Since 0.6.0 the extension chooses the format. A JSON source named
   // en.properties would otherwise be read as lines of junk keys.
-  if (FORMAT.name !== "json" && holdsJson(FORMAT, readFileSync(SOURCE_FILE, "utf8"))) {
-    const ext = extname(SOURCE_FILE);
-    const rename = __paths.files
-      ? `Rename it to ${basename(SOURCE_FILE, ext)}.json and change the extension in "files" to .json`
-      : `Rename it to ${basename(SOURCE_FILE, ext)}.json (or set "source" to a .json file)`;
+  if (FORMAT.name !== "json" && holdsJson(FORMAT, readFileSync(ctx.sourceFile, "utf8"))) {
+    const ext = extname(ctx.sourceFile);
+    const rename = ctx.files
+      ? `Rename it to ${basename(ctx.sourceFile, ext)}.json and change the extension in "files" to .json`
+      : `Rename it to ${basename(ctx.sourceFile, ext)}.json (or set "source" to a .json file)`;
     const rewrite = FORMAT.name === "yaml" ? ", or rewrite it as block-style YAML" : "";
-    throw new Fatal(`${displayPath(SOURCE_FILE)} contains JSON, but its ${ext} extension makes autoglot read it as ${FORMAT.label}. ${rename}${rewrite}. Nothing was written.`);
+    throw new Fatal(`${displayPath(ctx.sourceFile)} contains JSON, but its ${ext} extension makes autoglot read it as ${FORMAT.label}. ${rename}${rewrite}. Nothing was written.`);
   }
   let source, sourceMeta;
   try {
-    ({ messages: source, meta: sourceMeta } = readCatalogFile(SOURCE_FILE, CATALOGS.sourceLocale));
+    ({ messages: source, meta: sourceMeta } = readCatalogFile(ctx.sourceFile, ctx.layout.sourceLocale));
   } catch (error) {
     // Nothing is translated or written from a source that cannot be read.
     if (error instanceof CatalogError) throw new Fatal(error.message);
     // Adoption reports a JSON source that does not parse in one line too.
-    if (ADOPT && error instanceof SyntaxError) throw new Fatal(`${displayPath(SOURCE_FILE)}: ${error.message}`);
-    if (CATALOGS.unknownExtension && error instanceof SyntaxError) {
-      console.error(`[translate] ${SOURCE_FILE} was read as JSON because its file extension names no supported format (${SUPPORTED_EXTENSIONS.join(", ")}).`);
+    if (ADOPT && error instanceof SyntaxError) throw new Fatal(`${displayPath(ctx.sourceFile)}: ${error.message}`);
+    if (ctx.layout.unknownExtension && error instanceof SyntaxError) {
+      console.error(`[translate] ${ctx.sourceFile} was read as JSON because its file extension names no supported format (${SUPPORTED_EXTENSIONS.join(", ")}).`);
     }
     throw error;
   }
   const sourceFlat = flatten(source);
-  const lock = loadLock();
-  const sourceFile = statSync(SOURCE_FILE, { bigint: true });
-  const catalogPath = CATALOGS.pathFor;
+  const lock = loadLock(ctx);
+  const sourceFile = statSync(ctx.sourceFile, { bigint: true });
+  const catalogPath = ctx.layout.pathFor;
   const isSourceAlias = (path) => {
     const candidate = statSync(path, { bigint: true, throwIfNoEntry: false });
     return candidate?.dev === sourceFile.dev && candidate.ino === sourceFile.ino;
   };
   let catalogs;
   try {
-    catalogs = CATALOGS.list();
+    catalogs = ctx.layout.list();
   } catch (error) {
     // Two files for one locale: a complete one-line explanation.
-    if (error.code || CATALOGS.legacyJson) throw error;
+    if (error.code || ctx.layout.legacyJson) throw error;
     throw new Fatal(error.message);
   }
-  if (CATALOGS.allowlist) {
-    const targetsListed = catalogs.filter((locale) => !CATALOGS.isSource(locale, SOURCE_FILE));
+  if (ctx.layout.allowlist) {
+    const targetsListed = catalogs.filter((locale) => !ctx.layout.isSource(locale, ctx.sourceFile));
     if (targetsListed.length < catalogs.length) {
       console.warn(`[translate] "locales" in ${CONFIG_PATH} lists the source locale; it is ignored.`);
     }
@@ -341,7 +356,7 @@ async function run() {
     }
   }
   const discovered = catalogs.filter((locale) => {
-    if (CATALOGS.isSource(locale, SOURCE_FILE)) return false;
+    if (ctx.layout.isSource(locale, ctx.sourceFile)) return false;
     try {
       return !isSourceAlias(catalogPath(locale));
     } catch (error) {
@@ -364,9 +379,9 @@ async function run() {
     // pt-BR and pt_BR name the same catalog: the one whose file exists, or
     // for a new file the spelling this format's tools use.
     let locale = asked;
-    if (args.locales !== undefined && !CATALOGS.legacyJson && /^[^\\/]+$/.test(asked)) {
+    if (args.locales !== undefined && !ctx.layout.legacyJson && /^[^\\/]+$/.test(asked)) {
       try {
-        locale = CATALOGS.resolveName(asked);
+        locale = ctx.layout.resolveName(asked);
       } catch (error) {
         if (error.code) throw error;
         throw new Fatal(error.message);
@@ -375,25 +390,25 @@ async function run() {
     let validLocale = true;
     try {
       // Flutter and Java write pt_BR; JSON catalogs keep the strict check.
-      Intl.getCanonicalLocales(CATALOGS.legacyJson ? locale : locale.replaceAll("_", "-"));
+      Intl.getCanonicalLocales(ctx.layout.legacyJson ? locale : locale.replaceAll("_", "-"));
     } catch {
       validLocale = false;
     }
     // With a "locales" list in the config, only what it lists can be selected.
-    if (CATALOGS.allowlist && !CATALOGS.allowlist(locale)) {
+    if (ctx.layout.allowlist && !ctx.layout.allowlist(locale)) {
       console.error(`[translate] Target locale '${asked}' is not in "locales" in ${CONFIG_PATH}. Add it there to translate it.`);
       process.exit(1);
     }
     // Otherwise, outside the JSON default layout, a catalog name must be a
     // locale, so --locales=models can never select models.yml for rewriting.
-    if (!CATALOGS.legacyJson && !CATALOGS.allowlist && !isLocaleName(locale)) validLocale = false;
+    if (!ctx.layout.legacyJson && !ctx.layout.allowlist && !isLocaleName(locale)) validLocale = false;
     const path = catalogPath(locale);
     // A file where the locale's directory belongs is not the source, and some
     // Node versions throw for a path under a file; the plan reports it. With
     // one directory per locale, the source's own locale directory is refused
     // also when the source file is kept outside the pattern.
-    if (!validLocale || path.toLowerCase() === SOURCE_FILE.toLowerCase() || (CATALOGS.localeDirs && CATALOGS.isSource(locale, SOURCE_FILE)) ||
-      (!CATALOGS.blockedPath(locale) && isSourceAlias(path))) {
+    if (!validLocale || path.toLowerCase() === ctx.sourceFile.toLowerCase() || (ctx.layout.localeDirs && ctx.layout.isSource(locale, ctx.sourceFile)) ||
+      (!ctx.layout.blockedPath(locale) && isSourceAlias(path))) {
       console.error(`[translate] Invalid target locale '${asked}'. Use a locale code different from the source locale file.`);
       process.exit(1);
     }
@@ -463,7 +478,7 @@ async function run() {
     // One directory per locale: a file where the locale's directory belongs,
     // a link there to nothing, or a directory where the catalog file belongs
     // is reported and left alone, before anything is paid for.
-    const blocked = CATALOGS.blockedPath(locale);
+    const blocked = ctx.layout.blockedPath(locale);
     if (blocked) {
       console.error(`[translate] ${blockedMessage(blocked, targetPath, displayPath)}`);
       unreadable.push(locale);
@@ -476,7 +491,7 @@ async function run() {
           throw new CatalogError(`${displayPath(targetPath)}: expected an object of messages at the root of the file`);
         }
         // A discovered file whose content is not this catalog is not a target.
-        if (!CATALOGS.legacyJson && !CATALOGS.allowlist && isForeignTarget({ format: FORMAT, locale, target: { messages: existing, meta: existingMeta }, source: { messages: source, meta: sourceMeta }, lock })) {
+        if (!ctx.layout.legacyJson && !ctx.layout.allowlist && isForeignTarget({ format: FORMAT, locale, target: { messages: existing, meta: existingMeta }, source: { messages: source, meta: sourceMeta }, lock })) {
           if (args.locales !== undefined) {
             console.error(`[translate] Fewer than half of the keys in ${displayPath(targetPath)} are keys of the source catalog, so it is not treated as a translation of it. If it is one, add "locales": [..., "${locale}"] to ${CONFIG_PATH}.`);
             process.exit(1);
@@ -521,11 +536,11 @@ async function run() {
   console.log(`[translate] source: ${newDelta.length} new keys, ${changedDelta.length} modified (${newDelta.length + changedDelta.length} total delta)`);
   // When the format looks to be what stopped translation, that is said
   // instead of suggesting `autoglot add`.
-  const strandedNote = targets.length ? "" : strandedCatalogsNote(lock, source, sourceMeta);
+  const strandedNote = targets.length ? "" : strandedCatalogsNote(ctx, lock, source, sourceMeta);
   if (targets.length === 0 && !strandedNote) {
-    console.log(CATALOGS.legacyJson
+    console.log(ctx.layout.legacyJson
       ? "[translate] No target locales found — drop a <locale>.json into messagesDir."
-      : `[translate] No target locales found — add one with \`autoglot add <locale>\` (files are named ${CATALOGS.pattern} in ${displayPath(CATALOGS.dir)}).`);
+      : `[translate] No target locales found — add one with \`autoglot add <locale>\` (files are named ${ctx.layout.pattern} in ${displayPath(ctx.layout.dir)}).`);
   }
   if (strandedNote) console.log(`[translate] ${strandedNote}`);
 
@@ -533,7 +548,7 @@ async function run() {
     // The files --locales leaves out are sorted out as for a run, also for a
     // dry run, whose plan must be the one an adoption carries out.
     const unread = sortOutUnselected(true);
-    adoptExisting({
+    adoptExisting(ctx, {
       plans, lock, sourceFlat, sourceHashes, sourceForLocale, notAdopted, skippedFiles, unreadable, unread,
       notSelected: discovered.filter((locale) => !selected.has(locale) && !foreign.has(locale)),
       unprocessed: new Set([...discovered, ...targets].filter((locale) => !foreign.has(locale))),
@@ -577,8 +592,8 @@ async function run() {
   // recorded: a neighbour joins `foreign`, and a file that cannot be judged
   // for any reason counts as unread. Returns the unread locales.
   function sortOutUnselected(classify) {
-    const unread = new Set(CATALOGS.legacyJson ? [] : unreadable);
-    if (classify && !CATALOGS.legacyJson && !CATALOGS.allowlist) {
+    const unread = new Set(ctx.layout.legacyJson ? [] : unreadable);
+    if (classify && !ctx.layout.legacyJson && !ctx.layout.allowlist) {
       for (const locale of discovered) {
         if (selected.has(locale)) continue;
         try {
@@ -610,7 +625,7 @@ async function run() {
     }
   }
 
-  if (!dryRun && targets.length) mkdirSync(MESSAGES_DIR, { recursive: true });
+  if (!dryRun && targets.length) mkdirSync(ctx.messagesDir, { recursive: true });
 
   // Per-locale work runs in parallel up to LOCALE_CONCURRENCY. Each locale
   // writes its own file, so there's no contention. Aggregation into
@@ -629,7 +644,7 @@ async function run() {
       }
       const text = serializeCatalog(merged, { meta: existingMeta, sourceMeta, locale });
       // One directory per locale: a new locale gets its directory now.
-      if (CATALOGS.localeDirs) mkdirSync(dirname(targetPath), { recursive: true });
+      if (ctx.layout.localeDirs) mkdirSync(dirname(targetPath), { recursive: true });
       writeFileSync(targetPath, text);
     };
     if (keysToTranslate.length === 0) {
@@ -663,7 +678,7 @@ async function run() {
       if (chunks.length > 1) {
         verbose(`[translate] ${locale.padEnd(6)} → chunk ${idx + 1}/${chunks.length} (${keys.length} keys)`);
       }
-      const { translations: t, usage } = await translate(locale, payload);
+      const { translations: t, usage } = await translate(ctx, locale, payload);
       for (const [key, value] of Object.entries(t)) setOwn(translations, key, value);
       usageIn += usage.input_tokens;
       usageOut += usage.output_tokens;
@@ -701,8 +716,8 @@ async function run() {
       try {
         // A run that found no target it could read has no reason to forget a
         // hash: its source may be the wrong file, or read in the wrong format.
-        if (!saveLock(lock, sourceForLocale, sourceHashes, removed, completed, unprocessed, { keepHistory: !plans.length, unread })) {
-          console.log(`[translate] ${displayPath(LOCK_FILE)} left unchanged: this run found no target catalog it could read, and saving the lock would drop the hashes it records for keys the source does not have.`);
+        if (!saveLock(ctx, lock, sourceForLocale, sourceHashes, removed, completed, unprocessed, { keepHistory: !plans.length, unread })) {
+          console.log(`[translate] ${displayPath(ctx.lockFile)} left unchanged: this run found no target catalog it could read, and saving the lock would drop the hashes it records for keys the source does not have.`);
         }
       } catch (error) {
         if (!failure) throw error;
@@ -742,9 +757,9 @@ async function run() {
 // reads the catalogs and writes the lock file through saveLock(), the same
 // way a run does: a locale is saved as completed, except for the keys it has
 // to keep pending. No provider is called and no catalog file is written.
-function adoptExisting({ plans, lock, sourceFlat, sourceHashes, sourceForLocale, unprocessed, notSelected, notAdopted, skippedFiles, unreadable, unread, dryRun }) {
+function adoptExisting(ctx, { plans, lock, sourceFlat, sourceHashes, sourceForLocale, unprocessed, notSelected, notAdopted, skippedFiles, unreadable, unread, dryRun }) {
   const say = (line) => console.log(`[translate] ${line}`);
-  const lockName = displayPath(LOCK_FILE);
+  const lockName = displayPath(ctx.lockFile);
   const hasHistory = Object.keys(lock.hashes).length > 0 || Object.keys(lock.localeHashes ?? {}).length > 0;
   const includeChanged = args["include-changed"] === true;
   const count = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
@@ -786,7 +801,7 @@ function adoptExisting({ plans, lock, sourceFlat, sourceHashes, sourceForLocale,
 
   say(`Adopting existing translations${dryRun ? " (dry-run)" : ""}: no provider request, no catalog file is written.`);
   if (!hasHistory && rows.length) {
-    say(`${lockName} ${existsSync(LOCK_FILE) ? "has no history" : "does not exist yet"}, so there is nothing to compare against: every translation found is accepted as a translation of the current source text.`);
+    say(`${lockName} ${existsSync(ctx.lockFile) ? "has no history" : "does not exist yet"}, so there is nothing to compare against: every translation found is accepted as a translation of the current source text.`);
   }
   if (rows.length) {
     const columns = [["locale", "locale"], ["adopted", "adopted"], ["current", "already current"], ["missing", "missing"], ["empty", "empty"], ["changed", "source changed"], ["targetOnly", "target-only"]];
@@ -804,7 +819,7 @@ function adoptExisting({ plans, lock, sourceFlat, sourceHashes, sourceForLocale,
     say(`Would adopt ${count(adopted, "translation")} in ${count(rows.filter((row) => row.adopted).length, "locale")} (dry-run: ${lockName} was not written).`);
   } else {
     const completed = new Map(rows.map(({ locale, keys }) => [locale, keys]));
-    saveLock(lock, sourceForLocale, sourceHashes, [], completed, new Set([...unprocessed].filter((locale) => !completed.has(locale))), { held, unread });
+    saveLock(ctx, lock, sourceForLocale, sourceHashes, [], completed, new Set([...unprocessed].filter((locale) => !completed.has(locale))), { held, unread });
     say(`Adopted ${count(adopted, "translation")} in ${count(rows.filter((row) => row.adopted).length, "locale")} → ${lockName}`);
   }
 
@@ -821,7 +836,7 @@ function adoptExisting({ plans, lock, sourceFlat, sourceHashes, sourceForLocale,
     say(`${count(total("identical"), "adopted value")} ${total("identical") === 1 ? "is" : "are"} identical to the source text (${perLocale(rows, "identical")}). autoglot cannot tell an untranslated copy from a translation; adopted keys are not sent again until their source text changes.`);
   }
   for (const { file, locale, total: keys, extra } of notAdopted) {
-    say(`Not adopted: ${file} (see the warning above). If it is a translation of ${displayPath(SOURCE_FILE)}, add "locales": [..., "${locale}"] to ${displayPath(CONFIG_PATH)} and run --adopt again. Be aware that the next run then removes the ${extra} of its ${count(keys, "message")} that the source catalog does not have.`);
+    say(`Not adopted: ${file} (see the warning above). If it is a translation of ${displayPath(ctx.sourceFile)}, add "locales": [..., "${locale}"] to ${displayPath(CONFIG_PATH)} and run --adopt again. Be aware that the next run then removes the ${extra} of its ${count(keys, "message")} that the source catalog does not have.`);
   }
   if (notSelected.length) say(`Not selected, not adopted: ${notSelected.join(", ")}.`);
 
@@ -850,12 +865,12 @@ function adoptExisting({ plans, lock, sourceFlat, sourceHashes, sourceForLocale,
 // Lithuanian translation closing a quoted word with ASCII " instead of U+201D).
 // A reply without a usable call is retried once and then fails; prose is never
 // scraped for translations.
-async function translate(locale, payload, attempt = 1, rateAttempt = 0, usage = { input_tokens: 0, output_tokens: 0 }) {
-  const localeName = languageName(locale);
+async function translate(ctx, locale, payload, attempt = 1, rateAttempt = 0, usage = { input_tokens: 0, output_tokens: 0 }) {
+  const localeName = languageName(ctx, locale);
   let sourceLanguage = "the source language";
   try {
-    if (CATALOGS.legacyJson) sourceLanguage = LOCALE_DISPLAY.of(basename(SOURCE_FILE, ".json"));
-    else if (CATALOGS.sourceLocale) sourceLanguage = languageName(CATALOGS.sourceLocale);
+    if (ctx.layout.legacyJson) sourceLanguage = LOCALE_DISPLAY.of(basename(ctx.sourceFile, ".json"));
+    else if (ctx.layout.sourceLocale) sourceLanguage = languageName(ctx, ctx.layout.sourceLocale);
   } catch { /* the source file can have a name other than a locale code */ }
   const namespaces = new Set(Object.keys(payload).map((k) => k.split(".")[0]));
   const nsCtx = [...namespaces]
@@ -898,7 +913,7 @@ async function translate(locale, payload, attempt = 1, rateAttempt = 0, usage = 
       const retryAfterSec = retryWait(error);
       console.warn(`[translate] ${locale}: rate limited (429), sleeping ${retryAfterSec}s (retry ${rateAttempt + 1}/${RATE_LIMIT_MAX_RETRIES})`);
       await sleep(retryAfterSec * 1000 + 500);
-      return translate(locale, payload, attempt, rateAttempt + 1, usage);
+      return translate(ctx, locale, payload, attempt, rateAttempt + 1, usage);
     }
     throw new Error(`${PROVIDER.label} API ${error.status}: ${scrub(error.body)}`);
   }
@@ -916,7 +931,7 @@ async function translate(locale, payload, attempt = 1, rateAttempt = 0, usage = 
     const missing = PROVIDER.name === "anthropic" ? "tool_use block" : `emit_translations call from ${PROVIDER.label}`;
     if (attempt >= 2) throw new Error(`${locale}: no ${missing} in response\nRaw:\n${scrub(reply.raw)}`);
     console.warn(`[translate] ${locale} → missing ${missing}, retrying once`);
-    return translate(locale, payload, attempt + 1, rateAttempt, usage);
+    return translate(ctx, locale, payload, attempt + 1, rateAttempt, usage);
   }
   const translations = reply.translations;
   // Validation errors name the provider too, except for Anthropic, whose
@@ -925,7 +940,7 @@ async function translate(locale, payload, attempt = 1, rateAttempt = 0, usage = 
 
   for (const key of Object.keys(payload)) {
     if (!Object.hasOwn(translations, key) || typeof translations[key] !== "string") {
-      if (attempt < 2) return translate(locale, payload, attempt + 1, rateAttempt, usage);
+      if (attempt < 2) return translate(ctx, locale, payload, attempt + 1, rateAttempt, usage);
       throw new Error(`${where}: model omitted a translation for '${key}'`);
     }
     const srcSets = placeholdersOf(payload[key]);
@@ -934,17 +949,17 @@ async function translate(locale, payload, attempt = 1, rateAttempt = 0, usage = 
     const [outP] = outSets;
     if (!srcSets.some((a) => outSets.some((b) => setsEqual(a, b)))) {
       if (attempt >= 2) throw new Error(`${where}: placeholder mismatch on '${key}'. source=[${[...srcP].join(",")}] got=[${[...outP].join(",")}]`);
-      return translate(locale, payload, attempt + 1, rateAttempt, usage);
+      return translate(ctx, locale, payload, attempt + 1, rateAttempt, usage);
     }
     // An empty string for real text is a dropped translation, not a translation.
     if (!ALLOW_EMPTY && typeof payload[key] === "string" && payload[key].trim() !== "" && translations[key].trim() === "") {
-      if (attempt < 2) return translate(locale, payload, attempt + 1, rateAttempt, usage);
+      if (attempt < 2) return translate(ctx, locale, payload, attempt + 1, rateAttempt, usage);
       throw new Error(`${where}: empty translation for '${key}'. Set "allowEmptyTranslations": true in translate.config.json if empty targets are intended.`);
     }
     const sourceBreaks = String(payload[key]).match(/\n/g)?.length ?? 0;
     const translatedBreaks = translations[key].match(/\n/g)?.length ?? 0;
     if (sourceBreaks > 0 && sourceBreaks !== translatedBreaks) {
-      if (attempt < 2) return translate(locale, payload, attempt + 1, rateAttempt, usage);
+      if (attempt < 2) return translate(ctx, locale, payload, attempt + 1, rateAttempt, usage);
       throw new Error(`${where}: newline mismatch on '${key}'`);
     }
   }
@@ -1032,8 +1047,8 @@ function placeholdersOf(value) {
   return FORMAT.placeholderSets?.(value) ?? [extractPlaceholders(value)];
 }
 
-function languageName(locale) {
-  if (CATALOGS.legacyJson) return LOCALE_DISPLAY.of(locale) || locale;
+function languageName(ctx, locale) {
+  if (ctx.layout.legacyJson) return LOCALE_DISPLAY.of(locale) || locale;
   try {
     return LOCALE_DISPLAY.of(locale.replaceAll("_", "-")) || locale;
   } catch {
@@ -1041,9 +1056,9 @@ function languageName(locale) {
   }
 }
 
-function loadLock() {
-  if (!existsSync(LOCK_FILE)) return { version: 1, source: LOCK_SOURCE, hashes: {} };
-  return parseLockYaml(readFileSync(LOCK_FILE, "utf8"), LOCK_SOURCE);
+function loadLock(ctx) {
+  if (!existsSync(ctx.lockFile)) return { version: 1, source: ctx.lockSource, hashes: {} };
+  return parseLockYaml(readFileSync(ctx.lockFile, "utf8"), ctx.lockSource);
 }
 
 function recordedHash(lock, locale, key) {
@@ -1084,7 +1099,7 @@ function normalizeLocaleHashes(lock, resolveCatalogLocale, conflicts = []) {
 // the keys that do not move to the current source hash: they stay at their
 // recorded hash and hold the shared hash back, as for a locale left out.
 // `inFile` names the keys its target file holds.
-function saveLock(lock, sourceForLocale, sourceHashes, removed, completed, unprocessed, { keepHistory = false, unread = new Set(), held = null } = {}) {
+function saveLock(ctx, lock, sourceForLocale, sourceHashes, removed, completed, unprocessed, { keepHistory = false, unread = new Set(), held = null } = {}) {
   // Keep the v1 shared hash until every applicable locale has caught up.
   const pending = new Set();
   for (const locale of unprocessed) {
@@ -1148,10 +1163,10 @@ function saveLock(lock, sourceForLocale, sourceHashes, removed, completed, unpro
     return h !== (Object.hasOwn(hashes, key) ? hashes[key] : null);
   }
 
-  const next = { ...lock, source: LOCK_SOURCE, hashes, localeHashes };
+  const next = { ...lock, source: ctx.lockSource, hashes, localeHashes };
   if (keepHistory && forgetsHistory(lock, next)) return false;
-  mkdirSync(dirname(LOCK_FILE), { recursive: true });
-  writeFileSync(LOCK_FILE, dumpLockYaml(next));
+  mkdirSync(dirname(ctx.lockFile), { recursive: true });
+  writeFileSync(ctx.lockFile, dumpLockYaml(next));
   return true;
 }
 
@@ -1166,9 +1181,9 @@ function forgetsHistory(lock, next) {
 // loadConfig moved to ./config.mjs (shared with add/doctor; resolves
 // config-relative paths so monorepo invocations work from any subdir).
 
-function importLanguineLock(srcPath, { dryRun }) {
+function importLanguineLock(ctx, srcPath, { dryRun }) {
   if (FORMAT.name !== "json") {
-    console.error(`[translate] --import-languine reads JSON catalogs only; ${SOURCE_FILE} is ${FORMAT.label}.`);
+    console.error(`[translate] --import-languine reads JSON catalogs only; ${ctx.sourceFile} is ${FORMAT.label}.`);
     process.exit(1);
   }
   if (!existsSync(srcPath)) {
@@ -1186,53 +1201,53 @@ function importLanguineLock(srcPath, { dryRun }) {
     process.exit(1);
   }
   const all = parseLanguineLock(languine);
-  const matching = (base) => all.filter(({ path }) => resolve(base, path) === SOURCE_FILE);
+  const matching = (base) => all.filter(({ path }) => resolve(base, path) === ctx.sourceFile);
   let files = matching(dirname(srcPath));
   if (!files.length) files = matching(CWD);
   if (!files.length) {
-    console.error(`[translate] No entry in ${srcPath} matches ${SOURCE_FILE}. Check --source or --config.`);
+    console.error(`[translate] No entry in ${srcPath} matches ${ctx.sourceFile}. Check --source or --config.`);
     process.exit(1);
   }
   if (files.length > 1) {
-    console.error(`[translate] ${files.length} entries in ${srcPath} match ${SOURCE_FILE}: ${files.map(({ path }) => JSON.stringify(path)).join(", ")}. Keep one and run the import again.`);
+    console.error(`[translate] ${files.length} entries in ${srcPath} match ${ctx.sourceFile}: ${files.map(({ path }) => JSON.stringify(path)).join(", ")}. Keep one and run the import again.`);
     process.exit(1);
   }
-  if (!existsSync(SOURCE_FILE)) {
-    console.error(`[translate] Source file not found: ${SOURCE_FILE}`);
+  if (!existsSync(ctx.sourceFile)) {
+    console.error(`[translate] Source file not found: ${ctx.sourceFile}`);
     process.exit(1);
   }
   let source;
   try {
-    source = readJSON(SOURCE_FILE);
+    source = readJSON(ctx.sourceFile);
   } catch (error) {
-    console.error(`[translate] Could not read ${SOURCE_FILE} as JSON: ${error.message}`);
+    console.error(`[translate] Could not read ${ctx.sourceFile} as JSON: ${error.message}`);
     process.exit(1);
   }
   if (!source || typeof source !== "object" || Array.isArray(source)) {
-    console.error(`[translate] ${SOURCE_FILE} must contain a JSON object at its root.`);
+    console.error(`[translate] ${ctx.sourceFile} must contain a JSON object at its root.`);
     process.exit(1);
   }
   const [{ entries, unreadable }] = files;
   const { hashes, arrays, stale } = mapLanguineHashes(source, entries);
-  const refusal = lockRefusal();
+  const refusal = lockRefusal(ctx.lockFile);
   if (!dryRun) {
     if (refusal) {
       console.error(`[translate] ${refusal}`);
       process.exit(1);
     }
-    const lock = { version: 1, source: LOCK_SOURCE, hashes };
+    const lock = { version: 1, source: ctx.lockSource, hashes };
     try {
-      mkdirSync(dirname(LOCK_FILE), { recursive: true });
-      writeFileSync(LOCK_FILE, dumpLockYaml(lock));
+      mkdirSync(dirname(ctx.lockFile), { recursive: true });
+      writeFileSync(ctx.lockFile, dumpLockYaml(lock));
     } catch (error) {
       if (!error.code) throw error;
-      console.error(`[translate] Could not write ${LOCK_FILE}: ${error.message}`);
+      console.error(`[translate] Could not write ${ctx.lockFile}: ${error.message}`);
       process.exit(1);
     }
   }
   console.log(dryRun
-    ? `[translate] Dry run, nothing written: would import ${Object.keys(hashes).length} hashes from ${srcPath} → ${LOCK_FILE}`
-    : `[translate] Imported ${Object.keys(hashes).length} hashes from ${srcPath} → ${LOCK_FILE}`);
+    ? `[translate] Dry run, nothing written: would import ${Object.keys(hashes).length} hashes from ${srcPath} → ${ctx.lockFile}`
+    : `[translate] Imported ${Object.keys(hashes).length} hashes from ${srcPath} → ${ctx.lockFile}`);
   // Say what was left out so the next run's cost is not a surprise.
   const examples = (keys) => {
     const shown = keys.slice(0, 3).map((key) => JSON.stringify(key)).join(", ");
@@ -1248,7 +1263,7 @@ function importLanguineLock(srcPath, { dryRun }) {
     console.log(`[translate] Not imported: ${unreadable} lines in ${srcPath} that could not be read (their keys ${again}).`);
   }
   if (stale.length) {
-    console.log(`[translate] Ignored: ${stale.length} entries that match no key in ${SOURCE_FILE}: ${examples(stale)}`);
+    console.log(`[translate] Ignored: ${stale.length} entries that match no key in ${ctx.sourceFile}: ${examples(stale)}`);
   }
   // A preview fails the way the import would.
   if (refusal) {
@@ -1263,41 +1278,41 @@ function importLanguineLock(srcPath, { dryRun }) {
 // The import writes a whole new lock. Replacing one that records history
 // (shared hashes for keys Languine lacks, per-locale overrides) would send
 // those keys to the provider again, so only a missing or empty lock is written.
-function lockRefusal() {
+function lockRefusal(lockFile) {
   const again = "then run the import again.";
   let entry;
   try {
-    entry = lstatSync(LOCK_FILE);
+    entry = lstatSync(lockFile);
   } catch (error) {
-    if (error.code !== "ENOENT" && error.code !== "ENOTDIR") return `${LOCK_FILE} could not be checked (${error.code}). Fix its permissions or pass another --lock-file, ${again}`;
+    if (error.code !== "ENOENT" && error.code !== "ENOTDIR") return `${lockFile} could not be checked (${error.code}). Fix its permissions or pass another --lock-file, ${again}`;
   }
   if (entry) {
     let text;
     try {
-      text = readFileSync(LOCK_FILE, "utf8");
+      text = readFileSync(lockFile, "utf8");
     } catch (error) {
-      if (error.code === "EISDIR") return `${LOCK_FILE} is a directory, not a lock file. Move it, or pass --lock-file=<path to a file>, ${again}`;
-      if (error.code === "ENOENT" && entry.isSymbolicLink()) return `${LOCK_FILE} is a symbolic link to ${readlinkSync(LOCK_FILE)}, which does not exist. Remove the link or create the file it points to, ${again}`;
-      return `${LOCK_FILE} exists but could not be read (${error.code}), so the import cannot tell whether it records translation history. Fix its permissions or move it, ${again}`;
+      if (error.code === "EISDIR") return `${lockFile} is a directory, not a lock file. Move it, or pass --lock-file=<path to a file>, ${again}`;
+      if (error.code === "ENOENT" && entry.isSymbolicLink()) return `${lockFile} is a symbolic link to ${readlinkSync(lockFile)}, which does not exist. Remove the link or create the file it points to, ${again}`;
+      return `${lockFile} exists but could not be read (${error.code}), so the import cannot tell whether it records translation history. Fix its permissions or move it, ${again}`;
     }
     // An empty or whitespace-only lock records nothing, so the import may replace it.
-    if (text.trim() !== "") return `${LOCK_FILE} already exists and the import would replace the translation history it records. Move or delete it, ${again}`;
-    return writable(LOCK_FILE) ? null : `${LOCK_FILE} is not writable. Fix its permissions or move it, ${again}`;
+    if (text.trim() !== "") return `${lockFile} already exists and the import would replace the translation history it records. Move or delete it, ${again}`;
+    return writable(lockFile) ? null : `${lockFile} is not writable. Fix its permissions or move it, ${again}`;
   }
   // A new file: the nearest directory on its path that exists must be one
   // autoglot can create the rest in.
-  for (let dir = dirname(LOCK_FILE); ; dir = dirname(dir)) {
+  for (let dir = dirname(lockFile); ; dir = dirname(dir)) {
     let found;
     try {
       found = statSync(dir);
     } catch (error) {
-      if (error.code !== "ENOENT" && error.code !== "ENOTDIR") return `${LOCK_FILE} cannot be created: ${dir} could not be checked (${error.code}). Fix its permissions or pass another --lock-file, ${again}`;
-      if (error.code === "ENOENT" && lstatSync(dir, { throwIfNoEntry: false })) return `${LOCK_FILE} cannot be created: ${dir} is a symbolic link to ${readlinkSync(dir)}, which does not exist. Remove the link or create the directory it points to, ${again}`;
+      if (error.code !== "ENOENT" && error.code !== "ENOTDIR") return `${lockFile} cannot be created: ${dir} could not be checked (${error.code}). Fix its permissions or pass another --lock-file, ${again}`;
+      if (error.code === "ENOENT" && lstatSync(dir, { throwIfNoEntry: false })) return `${lockFile} cannot be created: ${dir} is a symbolic link to ${readlinkSync(dir)}, which does not exist. Remove the link or create the directory it points to, ${again}`;
       if (dirname(dir) === dir) return null;
       continue;
     }
-    if (!found.isDirectory()) return `${LOCK_FILE} cannot be created: ${dir} is a file, not a directory. Pass --lock-file=<path> in a directory, ${again}`;
-    return writable(dir) ? null : `${LOCK_FILE} cannot be created: ${dir} is not writable. Fix its permissions or pass another --lock-file, ${again}`;
+    if (!found.isDirectory()) return `${lockFile} cannot be created: ${dir} is a file, not a directory. Pass --lock-file=<path> in a directory, ${again}`;
+    return writable(dir) ? null : `${lockFile} cannot be created: ${dir} is not writable. Fix its permissions or pass another --lock-file, ${again}`;
   }
 }
 
@@ -1319,9 +1334,9 @@ function writable(path) {
 // source, by the rule that decides which discovered files are targets; the
 // source locale's own JSON file never does. A new project has neither.
 // Returns one line, or "".
-function strandedCatalogsNote(lock, source, sourceMeta) {
+function strandedCatalogsNote(ctx, lock, source, sourceMeta) {
   if (FORMAT.name === "json") return "";
-  const { dir, prefix, pattern, sourceLocale } = CATALOGS;
+  const { dir, prefix, pattern, sourceLocale } = ctx.layout;
   const isTranslation = (name, locale) => {
     if (!isLocaleName(locale) || (sourceLocale && sameLocale(locale, sourceLocale))) return false;
     try {
@@ -1334,28 +1349,28 @@ function strandedCatalogsNote(lock, source, sourceMeta) {
   };
   // 0.5.0 wrote JSON next to the source only as one file per locale in one
   // directory, so with one directory per locale there is no such file.
-  const json = (existsSync(dir) && !CATALOGS.localeDirs ? readdirSync(dir) : [])
+  const json = (existsSync(dir) && !ctx.layout.localeDirs ? readdirSync(dir) : [])
     .filter((name) => name.startsWith(prefix) && name.endsWith(".json") && isTranslation(name, name.slice(prefix.length, -".json".length)))
     .sort()
     .map((name) => displayPath(join(dir, name)));
-  const history = Object.keys(lock.localeHashes ?? {}).filter((locale) => !existsSync(CATALOGS.pathFor(locale))).sort();
+  const history = Object.keys(lock.localeHashes ?? {}).filter((locale) => !existsSync(ctx.layout.pathFor(locale))).sort();
   if (!json.length && !history.length) return "";
   const and = (items) => (items.length > 1 ? `${items.slice(0, -1).join(", ")} and ${items.at(-1)}` : items[0]);
   const found = [
     ...(json.length ? [`${and(json)} ${json.length === 1 ? "is a JSON translation" : "are JSON translations"} of the source`] : []),
-    ...(history.length ? [`${displayPath(LOCK_FILE)} records translations for ${and(history)}, which ${history.length === 1 ? "has" : "have"} no ${pattern} file`] : []),
+    ...(history.length ? [`${displayPath(ctx.lockFile)} records translations for ${and(history)}, which ${history.length === 1 ? "has" : "have"} no ${pattern} file`] : []),
   ];
-  const ext = extname(SOURCE_FILE);
-  const stem = basename(SOURCE_FILE, ext);
+  const ext = extname(ctx.sourceFile);
+  const stem = basename(ctx.sourceFile, ext);
   const lines = [
     `No ${pattern} target found, but ${found.join(", and ")}.`,
     `Only ${pattern} files are targets: the source file's extension (${ext}) chooses the format.`,
   ];
   if (json.length) {
     // With a JSON twin next to the source, renaming it is no way out.
-    lines.push(existsSync(join(dirname(SOURCE_FILE), `${stem}.json`))
-      ? `Convert ${json.length === 1 ? "that file" : "those files"} to ${ext} to translate ${json.length === 1 ? "it" : "them"} from ${displayPath(SOURCE_FILE)}.`
-      : `If ${displayPath(SOURCE_FILE)} holds JSON, rename it to ${stem}.json${__paths.files ? ' and change the extension in "files" to .json' : ""}; otherwise convert ${json.length === 1 ? "that file" : "those files"} to ${ext}.`);
+    lines.push(existsSync(join(dirname(ctx.sourceFile), `${stem}.json`))
+      ? `Convert ${json.length === 1 ? "that file" : "those files"} to ${ext} to translate ${json.length === 1 ? "it" : "them"} from ${displayPath(ctx.sourceFile)}.`
+      : `If ${displayPath(ctx.sourceFile)} holds JSON, rename it to ${stem}.json${ctx.files ? ' and change the extension in "files" to .json' : ""}; otherwise convert ${json.length === 1 ? "that file" : "those files"} to ${ext}.`);
   }
   return lines.join(" ");
 }
