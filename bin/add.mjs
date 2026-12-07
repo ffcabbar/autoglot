@@ -2,7 +2,8 @@
 //
 // Creates an empty target catalog in the project's format and naming
 // (messages/<locale>.json by default; with one directory per locale, the
-// directory and the file in it). The next run populates it.
+// directory and the file in it; with several files per locale, the
+// directory and one file per namespace). The next run populates it.
 // Idempotent: if the file already exists, we leave it alone.
 
 import { writeFileSync, existsSync, mkdirSync } from "node:fs";
@@ -35,6 +36,7 @@ export async function run(argv = []) {
   if (!paths.config) {
     warn("translate.config.json not found — using default messages/ dir. Run `autoglot init` first if this is a new project.");
   }
+  if (layout.namespaced) return addNamespaces(layout, positional, cwd);
 
   if (!existsSync(paths.source)) {
     err(`Source file ${relative(cwd, paths.source) || paths.source} not found. Run \`autoglot init\` first.`);
@@ -97,6 +99,84 @@ export async function run(argv = []) {
       warn(`"${code}" is not in "locales" in translate.config.json. Add it there, or autoglot will not translate this file.`);
     }
     added++;
+  }
+
+  step("Next");
+  if (added > 0) {
+    info(`Push to a branch — autoglot will populate ${added} new file${added === 1 ? "" : "s"} on the next run.`);
+  } else if (already > 0) {
+    info("Nothing to do. All requested locales already exist.");
+  }
+}
+
+// Several files per locale: the locale's directory, with an empty file for
+// every namespace of the source, each shaped after its namespace's source.
+// Files that exist are left alone.
+function addNamespaces(layout, positional, cwd) {
+  const show = (path) => relative(cwd, path) || path;
+  let namespaces;
+  try {
+    ({ namespaces } = layout.discover());
+  } catch (e) {
+    err(e.message);
+    process.exit(1);
+  }
+  if (!namespaces.length) {
+    err(`No source catalogs in ${show(layout.sourceDir)}: each ${layout.ext} file there is a namespace. Run \`autoglot init\` first.`);
+    process.exit(1);
+  }
+  const metas = new Map();
+  for (const ns of namespaces) {
+    try {
+      metas.set(ns, readCatalog(layout.format, layout.sourceFor(ns), { file: show(layout.sourceFor(ns)), locale: layout.sourceLocale }).meta);
+    } catch (e) {
+      err(e.message);
+      process.exit(1);
+    }
+  }
+
+  let added = 0;
+  let already = 0;
+  for (const given of positional) {
+    let code = given;
+    try {
+      if (/^[^\\/]+$/.test(given)) code = layout.resolveName(given);
+    } catch (e) {
+      err(e.message);
+      process.exit(1);
+    }
+    if (!(isLocaleName(code) || layout.allowlist?.(code))) {
+      warn(`"${code}" doesn't look like an ISO locale code. Skipping.`);
+      continue;
+    }
+    if (layout.isSource(code)) {
+      warn(`"${code}" is the source locale. Skipping.`);
+      continue;
+    }
+    // Nothing is created for a locale while one of its files cannot be.
+    const files = namespaces.map((ns) => ({ ns, catalog: layout.layoutFor(ns) })).map(({ ns, catalog }) => ({ ns, path: catalog.pathFor(code), blocked: catalog.blockedPath(code) }));
+    for (const { path, blocked } of files) {
+      if (blocked) {
+        err(blockedMessage(blocked, path, show, "created"));
+        process.exit(1);
+      }
+    }
+    let created = 0;
+    for (const { ns, path } of files) {
+      if (existsSync(path)) {
+        info(`${show(path)} already exists — leaving it alone.`);
+        already++;
+        continue;
+      }
+      mkdirSync(dirname(path), { recursive: true });
+      writeFileSync(path, layout.format.serialize({}, { meta: null, sourceMeta: metas.get(ns), locale: code }));
+      ok(show(path));
+      added++;
+      created++;
+    }
+    if (created && layout.allowlist && !layout.allowlist(code)) {
+      warn(`"${code}" is not in "locales" in translate.config.json. Add it there, or autoglot will not translate these files.`);
+    }
   }
 
   step("Next");

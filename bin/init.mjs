@@ -12,7 +12,7 @@
 import { readFileSync, writeFileSync, existsSync, mkdirSync, lstatSync, realpathSync } from "node:fs";
 import { basename, join, dirname, relative, sep, isAbsolute } from "node:path";
 import { createHash } from "node:crypto";
-import { adoptHint, catalogLayout, isLocaleName, unadoptedTargets } from "./catalogs.mjs";
+import { adoptHint, catalogLayout, isLocaleName, namespaceAdoptHints, unadoptedTargets } from "./catalogs.mjs";
 import { findRepoRoot, resolvePaths } from "./config.mjs";
 import { readCatalog } from "./formats/index.mjs";
 import { spawnSync } from "node:child_process";
@@ -333,7 +333,36 @@ export async function run(argv = []) {
   step("Plan");
   const filesToWrite = [];
 
-  if (scaffoldCatalogs && !layout.legacyJson) {
+  if (scaffoldCatalogs && layout.namespaced) {
+    // Several files per locale: an empty file per namespace of the source in
+    // each target locale's directory, shaped after that namespace's source.
+    let namespaces = [];
+    try {
+      ({ namespaces } = layout.discover());
+      if (!namespaces.length) warn(`No source catalogs in ${relative(cwd, layout.sourceDir) || layout.sourceDir}. Create your ${layout.format.label} source catalogs (one file per namespace), then run \`autoglot add <locale>\`.`);
+    } catch (error) {
+      warn(`${error.message} Fix the source catalogs, then run \`autoglot add <locale>\`.`);
+    }
+    const metas = [];
+    for (const ns of namespaces) {
+      try {
+        metas.push([ns, readCatalog(layout.format, layout.sourceFor(ns), { file: relative(cwd, layout.sourceFor(ns)) || layout.sourceFor(ns), locale: layout.sourceLocale }).meta]);
+      } catch (error) {
+        warn(`${error.message} Fix the source catalog, then run \`autoglot add <locale>\`.`);
+        metas.length = 0;
+        break;
+      }
+    }
+    for (const loc of targetLocales) {
+      for (const [ns, sourceMeta] of metas) {
+        filesToWrite.push({
+          baseDir: root,
+          path: checkoutPath(root, layout.layoutFor(ns).pathFor(loc)),
+          content: layout.format.serialize({}, { meta: null, sourceMeta, locale: loc }),
+        });
+      }
+    }
+  } else if (scaffoldCatalogs && !layout.legacyJson) {
     // Other formats: init never invents a source catalog. It adds the empty
     // target files, shaped after the source the project already has.
     let sourceMeta;
@@ -386,7 +415,7 @@ export async function run(argv = []) {
   } else if (workflowPathsSupported) {
     workflow = workflowFor(root, appDir, {
       sourcePath, targetDir, customCatalogs,
-      ...(layout.legacyJson ? {} : layout.localeDirs ? { catalogRest: layout.rest.join("/") } : { catalogPrefix: layout.prefix, catalogSuffix: layout.suffix }),
+      ...(layout.legacyJson ? {} : layout.namespaced ? { namespaceExt: layout.ext } : layout.localeDirs ? { catalogRest: layout.rest.join("/") } : { catalogPrefix: layout.prefix, catalogSuffix: layout.suffix }),
       ...workflowKey(provider, opts.baseUrl),
     });
     filesToWrite.push(workflow);
@@ -519,7 +548,9 @@ export async function run(argv = []) {
   // Translations that were here before autoglot: record them before the first run.
   let unadopted = [];
   try {
-    if (existsSync(source)) {
+    if (layout.namespaced) {
+      for (const { ns, locales } of namespaceAdoptHints(layout)) numbered.push(`Namespace ${ns}: ${adoptHint(locales)}`);
+    } else if (existsSync(source)) {
       unadopted = unadoptedTargets({
         layout, lockFile, sourcePath: source,
         source: readCatalog(layout.format, source, { file: relative(cwd, source) || source, locale: layout.sourceLocale }),

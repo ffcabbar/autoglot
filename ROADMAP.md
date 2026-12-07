@@ -26,7 +26,7 @@ Public plan for what's shipped, what's queued, and what we deliberately won't bu
 
 ## Next
 
-- [ ] Several files per locale (one per namespace: `locales/de/common.json` and `locales/de/footer.json`)
+- [x] Several files per locale (one per namespace: `locales/de/common.json` and `locales/de/footer.json`) — `"files": "public/locales/[locale]/[namespace].json"`, one lock file per namespace (unreleased)
 - [ ] More formats: PO, `.strings` / `.xcstrings`, Android XML
 - [ ] Built-in prices for non-Anthropic models (today: set `pricing` in the config)
 - [ ] Provider-fallback chain

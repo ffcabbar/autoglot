@@ -46,10 +46,18 @@ function run(command, args) {
 if (process.argv[2] === "stage") {
   // Stage the lock file and every catalog the layout names (any format),
   // except the source. Same resolver as the translation run itself.
-  let paths, layout;
+  let paths, layout, namespaced = null;
   try {
     paths = resolvePaths(overrides);
     layout = catalogLayout(paths);
+    // Several files per locale: every namespace lock file that exists (git
+    // refuses a path that is not there) and every namespace file the run
+    // treats as a target catalog, in real locale directories other than the
+    // source's: the helper the run uses to find them.
+    if (layout.namespaced) {
+      const { namespaces } = layout.discover();
+      namespaced = [...namespaces.map(layout.lockFor).filter(present), ...layout.catalogFiles(layout.readCatalogs(namespaces), { real: true })];
+    }
   } catch (error) {
     // The translation step stopped on the same settings, wrote nothing and
     // already said why: there is nothing to stage and nothing to add.
@@ -59,6 +67,10 @@ if (process.argv[2] === "stage") {
     process.exit(1);
   }
   const { source, messagesDir, lockFile } = paths;
+  if (namespaced) {
+    if (namespaced.length) run("git", ["--literal-pathspecs", "add", "--", ...namespaced]);
+    process.exit(0);
+  }
   const files = !existsSync(messagesDir) ? []
     : layout.localeDirs
       // One directory per locale: the catalog file in each directory named

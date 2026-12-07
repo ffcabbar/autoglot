@@ -326,9 +326,9 @@ See [`examples/providers`](https://github.com/ffcabbar/autoglot/tree/main/exampl
 |---|---|---|
 | `source` | `messages/en.json` | Path to your source-of-truth locale file. Its extension picks the [file format](#file-formats). |
 | `messagesDir` | `messages` | Where the other `<locale>.json` files live. |
-| `files` | none | Catalog path pattern with one `[locale]`, in the file name (`lib/l10n/app_[locale].arb`) or as a directory name (`public/locales/[locale]/common.json`). Replaces `messagesDir`. See [File names](#file-names). |
+| `files` | none | Catalog path pattern with one `[locale]`, in the file name (`lib/l10n/app_[locale].arb`) or as a directory name (`public/locales/[locale]/common.json`). For several files per locale, `[namespace]` as the file name (`public/locales/[locale]/[namespace].json`). Replaces `messagesDir`. See [File names](#file-names). |
 | `locales` | none | The exact list of target locales, such as `["de", "fr", "pt-BR"]`. Without it, target files are found by name. See [File names](#file-names). |
-| `lockFile` | `translate.lock` | Where to store md5 fingerprints. Commit it. |
+| `lockFile` | `translate.lock` | Where to store md5 fingerprints. Commit it. The default `translate.lock` is in the working directory. With several files per locale there is one per namespace, by default `translate.[namespace].lock` in the config file's directory (the working directory without a config file). |
 | `provider` | `anthropic` | Which [provider](#providers) translates. |
 | `model` | `claude-haiku-4-5` | Model id. The default applies to Anthropic only; other providers need one. |
 | `baseUrl` | the provider's endpoint | API base URL. Required for `openai-compatible`. |
@@ -339,8 +339,8 @@ See [`examples/providers`](https://github.com/ffcabbar/autoglot/tree/main/exampl
 | `allowInsecureHttp` | `false` | Allow sending an API key over plain `http` to a host other than this machine. |
 | `allowEmptyTranslations` | `false` | Accept an empty string as the translation of non-empty source text. By default that is retried once and then rejected. |
 | `glossary` | `[]` | Product/brand names the model must keep verbatim. |
-| `namespaceContext` | `{}` | Hint the model about each top-level namespace. Improves quality. |
-| `namespaces` | `{}` | Map namespaces to their target locale lists. Other namespaces go to all target locales. |
+| `namespaceContext` | `{}` | Hint the model about each top-level namespace (with several files per locale, each namespace file). Improves quality. |
+| `namespaces` | `{}` | Map namespaces to their target locale lists. Other namespaces go to all target locales. Not supported with several files per locale yet. |
 
 ## File formats
 
@@ -355,7 +355,7 @@ A JSON catalog named `.properties`, `.yaml` or `.yml` is not read as JSON: the r
 | YAML (Rails, i18next) | `.yaml`, `.yml` | String values of nested mappings; lists of strings, item by item | Source structure, key order and key spelling; the Rails locale root, rewritten to the target locale; values that are not text | A documented subset, see below. Comments are not copied. |
 | Java properties | `.properties` | Every value | Source key order | Read and written as UTF-8. Comments are not copied. |
 
-Not supported: gettext PO, Apple `.strings` / `.stringsdict` / `.xcstrings`, Android XML, XLIFF, Markdown. Each locale has exactly one catalog file, either all in one directory (`messages/de.json`) or one directory per locale (`locales/de/translation.json`, see [File names](#file-names)). Several files per locale, such as one per i18next namespace (`locales/de/common.json` and `locales/de/footer.json` together), are not supported yet.
+Not supported: gettext PO, Apple `.strings` / `.stringsdict` / `.xcstrings`, Android XML, XLIFF, Markdown. A locale has one catalog file, either all in one directory (`messages/de.json`) or one directory per locale (`locales/de/translation.json`), or several files in its own directory, one per i18next namespace (`locales/de/common.json` and `locales/de/footer.json`): see [File names](#file-names).
 
 Rules that hold for every format:
 
@@ -398,11 +398,11 @@ next-i18next with a single namespace:
 { "files": "public/locales/[locale]/common.json" }
 ```
 
-The same works for every format, for example `config/locales/[locale]/main.yml` (the Rails locale root of each file is its directory's locale) or `l10n/[locale]/app.arb` (each file's `@@locale` is its directory's locale). Several files per locale (`public/locales/[locale]/*.json`, one per namespace) are not supported yet: give one file name. To translate more namespaces, run autoglot once per namespace, each with its own config file and lock file. A second namespace's file must exist in each target locale directory before it is found there: create it with `autoglot add <locale>` under that config, or list the locales in its `"locales"`.
+The same works for every format, for example `config/locales/[locale]/main.yml` (the Rails locale root of each file is its directory's locale) or `l10n/[locale]/app.arb` (each file's `@@locale` is its directory's locale). For several files per locale (next-i18next with more than one namespace), see [Several files per locale](#several-files-per-locale).
 
 - `[locale]` must appear exactly once: in the file name, or as one whole directory name. A pattern with `[locale]` twice, in a directory name and the file name, or as part of a directory name (`values-[locale]`) is refused.
-- `[namespace]` is reserved for several files per locale, which a later version adds: in `files`, `source`, `messagesDir` or `lockFile` (and `--files`, `--source`, `--messages-dir`, `--lock-file` and the Action inputs) it is refused with a one-line error before anything is sent or written. Other bracketed names, such as Next.js's `app/[lang]/dictionaries/[locale].json`, and `[Namespace]` in another letter case, are ordinary names.
-- A pattern with `[locale]` as a directory name, or with no `[locale]`, is refused when it contains `*` or `?` (`locales/[locale]/*.json`): it names one file per locale, not a glob.
+- `[namespace]` has one place: the whole file name directly inside the `[locale]` directory (`public/locales/[locale]/[namespace].json`), with `source` and `lockFile` following it (see [Several files per locale](#several-files-per-locale)). Anywhere else in `files`, `source`, `messagesDir` or `lockFile` (and `--files`, `--source`, `--messages-dir`, `--lock-file` and the Action inputs) it is refused with a one-line error before anything is sent or written. Other bracketed names, such as Next.js's `app/[lang]/dictionaries/[locale].json`, and `[Namespace]` in another letter case, are ordinary names.
+- A pattern with `[locale]` as a directory name, or with no `[locale]`, is refused when it contains `*` or `?` (`locales/[locale]/*.json`): it names files with placeholders, not a glob. For one file per namespace, write `[namespace]` where the `*` was.
 - `..` before `[locale]` is resolved like any other path: against the config file's directory for `"files"` in the config, and against the working directory for `--files` and the Action's `files` input. `..` after `[locale]` is refused, and so is a pattern that ends with the `[locale]` directory (`locales/[locale]/`) instead of a file name.
 - Without `source`, the source file is the pattern with `en` as the locale (`locales/en/translation.json`). Set `source` when it is another file, for example Java's `messages.properties`.
 - A `source` outside the pattern that ends in the same locale directory and file name (`shared/locales/en/common.json` for `locales/[locale]/common.json`) keeps `locales/en/common.json` from ever being a target, as a file with the source's file name is not in the other layouts, and names the source language in the prompt when `locales/en/` exists. A source in a folder that only happens to be named like a language code (`src/common.json`) names none. A `source` with another file name (`src/en.json`) protects nothing: a `locales/en/common.json` next to it would be translated like any target, as before. List your targets in `"locales"` in that case.
@@ -422,7 +422,43 @@ Which files are targets:
 
 `autoglot add <locale>` creates an empty target with the right name and shape (`de: {}` for Rails, `"@@locale": "de"` for ARB), and with one directory per locale the directory too. `add` and `init` accept both `pt-BR` and `pt_BR` for these formats and write the spelling each ecosystem uses: `app_pt_BR.arb` and `messages_pt_BR.properties` with an underscore, `pt-BR.yml` with a hyphen. `autoglot doctor` prints the detected format and pattern. `autoglot init` scaffolds starter catalogs for JSON only; for another format or a `files` pattern, write `translate.config.json` by hand, then run `autoglot add <locale>`. Running `init` on such a project adds the empty targets (in their own directories, with one directory per locale) and a workflow that triggers on your catalog files (`public/locales/*/common.json`). `--import-languine` and `autoglot extract --write` work with JSON catalogs only.
 
-Runnable examples: [`examples/flutter-arb`](https://github.com/ffcabbar/autoglot/tree/main/examples/flutter-arb), [`examples/rails-yaml`](https://github.com/ffcabbar/autoglot/tree/main/examples/rails-yaml) and, for one directory per locale, [`examples/i18next-dirs`](https://github.com/ffcabbar/autoglot/tree/main/examples/i18next-dirs).
+Runnable examples: [`examples/flutter-arb`](https://github.com/ffcabbar/autoglot/tree/main/examples/flutter-arb), [`examples/rails-yaml`](https://github.com/ffcabbar/autoglot/tree/main/examples/rails-yaml), for one directory per locale [`examples/i18next-dirs`](https://github.com/ffcabbar/autoglot/tree/main/examples/i18next-dirs), and for several files per locale [`examples/next-i18next`](https://github.com/ffcabbar/autoglot/tree/main/examples/next-i18next).
+
+### Several files per locale
+
+next-i18next, and i18next with a file backend, keep one file per namespace in each locale's directory: `public/locales/en/common.json`, `public/locales/en/home.json`, `public/locales/de/common.json`, … Write `[namespace]` as the file name:
+
+```json
+{ "files": "public/locales/[locale]/[namespace].json" }
+```
+
+Every file with the pattern's extension directly in the source locale's directory (`public/locales/en/`) is a namespace, and each namespace is translated as a catalog of its own: the rules above apply to `public/locales/[locale]/common.json`, then to `public/locales/[locale]/home.json`, and so on. Each namespace has its own lock file, `translate.common.lock`, `translate.home.lock`, next to the config file. Each is exactly the lock file a run of that namespace on its own writes, in the same format as `translate.lock`. Every namespace is planned before the first request is sent, all files share one queue of requests, and one summary covers them, with a row per namespace and locale. When a request fails, the files already translated are written and recorded in their namespace's lock file, as for one file per locale.
+
+- `source` is left out for `en`, or written with `[namespace]` for another source locale: `"source": "public/locales/en-US/[namespace].json"`. A `source` that names one file, or a path outside the pattern, is refused.
+- `lockFile` is left out for `translate.[namespace].lock`, or must hold `[namespace]` once, in its file name: `"lockFile": "locks/[namespace].lock"`. A lock file without `[namespace]` is refused.
+- `messagesDir` and the `"namespaces"` key (which limits top-level keys of one file to some locales) are refused with this pattern. `namespaceContext` keys name namespaces, so the prompt says which file a key comes from; a key that names no namespace is reported.
+- Left out of the namespaces, and reported once per run: dotfiles, files with another extension, and the files i18next tools write next to a catalog, `<namespace>.missing.json` (i18next-fs-backend's `addPath`) and `<namespace>_old.json` when `<namespace>.json` exists (i18next-parser's `createOldCatalogs`). Two namespaces whose names differ only in letter case stop the run.
+- A locale directory is a target when one of its namespace files is a translation of that namespace (the rule for files found by name, applied to each file against its namespace's source and lock file; an empty file always counts), when a namespace's lock file records translations for its locale, when `"locales"` lists it, or when `--locales` or `autoglot add` names it. In a target directory, a namespace file that is missing is created by the run, and `--check` counts it as pending. This differs from running each namespace on its own, where only a directory that holds that namespace's file is found. A directory that holds only files that are not translations is not a target and nothing is created in it.
+- In a target directory, a namespace file whose keys are mostly not the source's is skipped with a warning and never written or staged. A file that no namespace has (`de/legacy.json` with no `en/legacy.json`) is reported and left alone; it is not pending and not staged. A lock file of a namespace that no longer exists is left alone, and `autoglot doctor` names it.
+- Two spellings of one locale (`pt_BR/` and `pt-BR/`) that both hold a namespace file stop the run. A new locale directory is spelled as for one directory per locale, and every namespace of a locale goes into the same directory.
+- `--check`, `--dry-run`, `--locales`, `--adopt` (one lock file per namespace) and `--import-languine` work across namespaces. The import maps each `files:` entry of `languine.lock` that is a namespace's source to that namespace's lock file and reports the entries it did not use; it writes nothing when any namespace already has a lock file that is not empty. `autoglot add <locale>` creates the directory with an empty file per namespace, in each format's shape, and leaves existing files alone. `autoglot doctor` lists the namespaces, checks each lock file and names what the run leaves alone. `autoglot init` with such a config scaffolds an empty file per namespace for each target locale and a workflow that triggers on `public/locales/*/*.json`. The Action stages every namespace lock file that exists and every namespace file the run treats as a target.
+- Not supported yet: `[namespace]` in the file name next to `[locale]` (`locales/[namespace].[locale].json`), and namespaces in subdirectories of a locale directory (`en/admin/users.json`), which are not translated: the run, its summary and `doctor` print a warning. `autoglot extract` does not work with several files per locale.
+
+**First run with several files per locale.** A target file that holds translations its namespace's lock file records nothing of stops the run before anything is sent, because the run would translate every key again and overwrite them. That is the case when the namespace has no lock file yet, and for every locale that `--adopt` left out (`--adopt --locales=de` records `de` only, and a target it could not read is not recorded). Every target counts, also one that `--locales` leaves out. Run `npx autoglot --adopt` first (see [Adopting existing translations](#adopting-existing-translations)); it records each namespace in its own lock file. To translate a namespace from scratch instead, create its lock file empty (`touch translate.home.lock`). `--check` and `--dry-run` report the files this applies to. A lock file with history covers what it records: a new locale directory with translations of recorded messages keeps them, and a key added to the source is sent to every locale, as with one file per locale.
+
+**A flag cannot switch the config.** `--files` (or the Action's `files` input) without `[namespace]` over a config whose `"files"` has it, or the other way round, stops every command with a one-line error: the run would not read the other mode's lock files and would send every key again. When you change `"files"` in the config, remove a `files:` input from the workflow.
+
+**Coming from one namespace with 0.8** (`"files": "public/locales/[locale]/common.json"`): rename the lock file for that namespace, then change `files` (and drop a `files:` input from the workflow, see above). A `translate.lock` left in place next to the config file or in the working directory that records that namespace stops the run, `--check`, `--dry-run`, `--adopt` and `--import-languine` with a one-line error, before anything is sent, and the error gives the command:
+
+```bash
+git mv translate.lock translate.common.lock
+```
+
+The next run sends nothing for `common`. A namespace whose files already hold translations still needs `--adopt` once. A `translate.lock` that records another file, such as the lock file of another app at the root of a monorepo, is left alone; next to the config file it is named in one line.
+
+**Coming from one config file per namespace** (the workaround before this version, with a lock file per config): point `lockFile` at the names you used, such as `"lockFile": "translate.[namespace].lock"` for `translate.common.lock` and `translate.home.lock`, or `"lockFile": "locks/[namespace].lock"`, then delete the per-namespace config files. The lock files are read as they are. One thing changes: a target directory that lacks a namespace's file now gets it, translated on the next run (before, a namespace's config only found the directories that held its file). Run `npx autoglot --dry-run` first to see which files that adds and what they cost.
+
+Runnable example: [`examples/next-i18next`](https://github.com/ffcabbar/autoglot/tree/main/examples/next-i18next).
 
 ### ARB
 
@@ -553,6 +589,8 @@ What to know before you run it:
 - An existing lock keeps everything it records. Without `--include-changed`, `--adopt` only adds to it. A value outside a locale's `namespaces` stays in its file, so it keeps the hash the lock recorded for it. Running `--adopt` twice changes nothing the second time.
 - `--adopt --locales=de` adopts German only. The other locales stay pending until they are adopted or translated.
 
+With several files per locale, `--adopt` reads each namespace's files and writes its own lock file (`translate.common.lock`, `translate.home.lock`), and its output has a table per namespace. A target holding translations that its namespace's lock file does not record stops a translation run until it is adopted, also a locale that `--adopt --locales=…` left out (see [Several files per locale](#several-files-per-locale)).
+
 `autoglot doctor` and `autoglot init` point here when they find translated targets and a lock file with no history.
 
 ## Migrating from Languine
@@ -564,7 +602,7 @@ npx autoglot --dry-run
 
 `languine.lock` sits next to `languine.json`. The importer reads the entry for your source JSON catalog and ignores entries for other files. It prints the entries it did not carry over. Any key it could not match to your source catalog appears as new and is re-translated, and array values are re-translated on the first run because Languine hashes each array item while autoglot hashes the whole array as one value.
 
-To preview the import first, add `--dry-run`: `npx autoglot --import-languine=languine.lock --dry-run` prints the same report (how many hashes it would import, what it would leave out and the lock file it would write) and writes nothing. The import only creates a lock file. If the lock file (`translate.lock` by default) already exists and is not empty, the import and its preview stop with an error and leave it untouched, because replacing it would drop the history it records and the next run would translate those keys again. Move or delete it, then run the import again. They also stop with an error when the lock file cannot be written: its path is a directory, a symbolic link to a file that does not exist, under a regular file, or not writable. `--import-languine` cannot be combined with `--check` or `--locales`.
+To preview the import first, add `--dry-run`: `npx autoglot --import-languine=languine.lock --dry-run` prints the same report (how many hashes it would import, what it would leave out and the lock file it would write) and writes nothing. The import only creates a lock file. If the lock file (`translate.lock` by default) already exists and is not empty, the import and its preview stop with an error and leave it untouched, because replacing it would drop the history it records and the next run would translate those keys again. Move or delete it, then run the import again. They also stop with an error when the lock file cannot be written: its path is a directory, a symbolic link to a file that does not exist, under a regular file, or not writable. `--import-languine` cannot be combined with `--check` or `--locales`. With several files per locale, each `files:` entry of `languine.lock` that is a namespace's source file seeds that namespace's lock file; the entries for other files are reported, and nothing is written if any namespace already has a lock file that is not empty.
 
 After the import, keep your existing locale files and run `npx autoglot --dry-run`, the second command above, before replacing the Languine workflow. It previews the first translation run, writes nothing, and prints how many keys each locale would get. To see key names, run `npx autoglot --check`, which lists the new or changed source keys and the locales that need updates, and exits with status `1` while anything is pending.
 
@@ -604,7 +642,7 @@ ICU syntax (`{count, plural, one {# day} other {# days}}`) is preserved by the s
 <details>
 <summary><strong>Which file formats are supported?</strong></summary>
 
-JSON, Flutter ARB, YAML (Rails and i18next style) and Java `.properties`, one file per locale: all in one directory, or one directory per locale (`locales/de/translation.json`). See [File formats](#file-formats) for what each one translates and keeps, and for the YAML subset. PO, Apple `.strings` / `.xcstrings`, Android XML and several files per locale (namespaces) are not supported yet.
+JSON, Flutter ARB, YAML (Rails and i18next style) and Java `.properties`: one file per locale, all in one directory or one directory per locale (`locales/de/translation.json`), or several files per locale, one per namespace (`locales/de/common.json`, `locales/de/home.json`). See [File formats](#file-formats) for what each one translates and keeps, and for the YAML subset. PO, Apple `.strings` / `.xcstrings` and Android XML are not supported yet.
 
 </details>
 
@@ -643,7 +681,7 @@ Add them to `glossary` in `translate.config.json`. They'll be passed to the mode
 - [x] File formats — ARB, YAML and Java `.properties` next to JSON, with a `[locale]` file name pattern
 - [x] Adopt existing translations into the lock without translating them again (`--adopt`, 0.7.0)
 - [x] One directory per locale with one catalog file each (`locales/[locale]/translation.json`, 0.8.0)
-- [ ] Several files per locale (one per namespace, `locales/[locale]/*.json`)
+- [x] Several files per locale, one per namespace (`public/locales/[locale]/[namespace].json`)
 - [ ] More formats — PO, `.strings` / `.xcstrings`, Android XML
 - [ ] Provider-fallback chain
 

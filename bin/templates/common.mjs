@@ -11,19 +11,26 @@ export function workflow(opts = {}) {
     catalogPrefix = "", catalogSuffix = ".json",
     // With one directory per locale, the path from a locale directory to its
     // catalog file, joined with "/": "common.json" for locales/de/common.json.
-    catalogRest = null } = opts;
+    catalogRest = null,
+    // With several files per locale (one per namespace), the extension of
+    // the files in each locale directory: ".json" for locales/de/*.json.
+    namespaceExt = null } = opts;
   const config = appDir ? `${appDir}/translate.config.json` : "translate.config.json";
   // Escape GitHub's glob operators in the literal part of each path filter.
   const pattern = (path) => path.replace(/[\\*?+![\]]/g, "\\$&");
   const targetPrefix = targetDir ? `${targetDir}/` : "";
-  const coveredByGlob = (name) => catalogRest !== null
+  const coveredByGlob = (name) => namespaceExt !== null ? true
+    : catalogRest !== null
     ? name.indexOf("/") > 0 && name.slice(name.indexOf("/") + 1) === catalogRest
     : !name.includes("/") && name.length > catalogPrefix.length + catalogSuffix.length &&
       name.startsWith(catalogPrefix) && name.endsWith(catalogSuffix);
   const paths = appDir || customCatalogs
     ? [
       // "*" in a GitHub path filter stops at "/": one locale directory deep.
-      catalogRest !== null
+      // The source locale's files are in one of those directories too.
+      namespaceExt !== null
+        ? `${pattern(targetPrefix)}*/*${pattern(namespaceExt)}`
+        : catalogRest !== null
         ? `${pattern(targetPrefix)}*/${pattern(catalogRest)}`
         : `${pattern(targetPrefix)}${pattern(catalogPrefix)}*${pattern(catalogSuffix)}`,
       ...(sourcePath.startsWith(targetPrefix) && coveredByGlob(sourcePath.slice(targetPrefix.length))

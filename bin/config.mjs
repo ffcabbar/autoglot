@@ -10,8 +10,8 @@
 // `autoglot doctor` works from any subdirectory of a monorepo.
 
 import { readFileSync, existsSync, statSync } from "node:fs";
-import { resolve, isAbsolute, dirname, extname, join } from "node:path";
-import { LOCALE_PLACEHOLDER, checkNamespaceToken, checkPatternText, parseLocaleList, parsePattern } from "./catalogs.mjs";
+import { resolve, isAbsolute, dirname, extname, join, basename } from "node:path";
+import { LOCALE_PLACEHOLDER, NAMESPACE_PLACEHOLDER, checkNamespacePattern, checkNamespaceToken, checkPatternText, parseLocaleList, parsePattern } from "./catalogs.mjs";
 
 /**
  * Walk up from `cwd` looking for `translate.config.json`. Returns the
@@ -124,13 +124,35 @@ export function resolvePaths(args, cwd = process.cwd()) {
 
   const config = configPath ? loadConfig(configPath) : null;
 
-  // [namespace] is reserved for several files per locale, which a later
-  // version adds. Refused wherever it is written, also in a config value a
-  // flag overrides, before any other check and before anything is read.
-  for (const [setting, value] of [
-    ["--files", args.files], ["--source", args.source], ["--messages-dir", args["messages-dir"]], ["--lock-file", args["lock-file"]],
-    ['"files"', config?.__rawFiles], ['"source"', config?.__rawSource], ['"messagesDir"', config?.__rawMessagesDir], ['"lockFile"', config?.__rawLockFile],
-  ]) checkNamespaceToken(setting, value);
+  // [namespace] as the file name in "files" means several files per locale
+  // (one per namespace). Anywhere else, or with "files" naming one file per
+  // locale, it is refused before any other check and before anything is
+  // read. Checked in the values as written: the directory the project is in
+  // may hold any name.
+  const raw = (field) => config?.[`__raw${field[0].toUpperCase()}${field.slice(1)}`];
+  const setting = (flag, field) => (args[flag] ? [`--${flag}`, args[flag]] : [`"${field}"`, raw(field)]);
+  const [filesSetting, rawFiles] = setting("files", "files");
+  const namespaced = checkNamespacePattern(filesSetting, typeof rawFiles === "string" ? rawFiles : undefined);
+  // The config's own "files" is checked also when --files replaces it, and a
+  // flag cannot switch a config between one file per locale and several: the
+  // lock files of the one are not read by the other, so every key would be
+  // sent again and every translation overwritten.
+  if (args.files && typeof args.files === "string" && typeof raw("files") === "string") {
+    const configured = checkNamespacePattern('"files"', raw("files"));
+    if (configured && !namespaced) {
+      throw new Error(`--files (${args.files}) names one file per locale, but "files" in ${configPath} (${raw("files")}) names one file per namespace, each with its own lock file, which a run with --files would not read: every key would be sent again. Remove --files (in the Action, the files input), or change "files" in the config.`);
+    }
+    if (namespaced && !configured) {
+      throw new Error(`--files (${args.files}) names one file per namespace, but "files" in ${configPath} (${raw("files")}) names one file per locale, whose lock file a run with --files would not read: every key would be sent again. Change "files" in the config instead, and remove --files (in the Action, the files input).`);
+    }
+  }
+  if (namespaced) return namespacePaths(args, cwd, configPath, config, filesSetting, rawFiles, setting, raw);
+  // Refused also in a config value that a flag overrides: the config is
+  // written for several files per locale.
+  for (const [flag, field] of [["source", "source"], ["messages-dir", "messagesDir"], ["lock-file", "lockFile"]]) {
+    checkNamespaceToken(`--${flag}`, args[flag]);
+    checkNamespaceToken(`"${field}"`, raw(field));
+  }
 
   const source = args.source
     ? resolveAgainst(cwd, args.source)
@@ -182,6 +204,63 @@ export function resolvePaths(args, cwd = process.cwd()) {
       : resolve(cwd, "translate.lock");
 
   return { cwd, configPath, config, source, messagesDir, lockFile, files: null, locales };
+}
+
+// Several files per locale: "files" is <dir>/[locale]/[namespace]<ext>. The
+// source is the pattern with the source locale as its directory (en unless
+// "source" names another one, with [namespace] as the file name), and each
+// namespace has its own lock file, translate.[namespace].lock next to the
+// config file unless "lockFile" names another one with [namespace] in its
+// file name. `messagesDir` and the "namespaces" key do not apply: refused.
+// Returns what resolvePaths() returns, with `source` and `lockFile` holding
+// [namespace] and `namespaced: true`.
+function namespacePaths(args, cwd, configPath, config, filesSetting, rawFiles, setting, raw) {
+  const files = args.files ? resolveAgainst(cwd, args.files) : config.files;
+  for (const [dirSetting, rawDir] of [["--messages-dir", args["messages-dir"]], ['"messagesDir"', raw("messagesDir")]]) {
+    if (rawDir) throw new Error(`${dirSetting} (${rawDir}) cannot be used with several files per locale. Remove it: with ${filesSetting} (${rawFiles}) the directory is the pattern's.`);
+  }
+  const sections = config?.namespaces;
+  if (sections && (typeof sections !== "object" || Array.isArray(sections) || Object.keys(sections).length)) {
+    throw new Error(`"namespaces" in ${configPath} is not supported with several files per locale yet: it limits top-level keys of one catalog file to some locales. Remove it to translate every namespace into every target locale.`);
+  }
+  checkPatternText(rawFiles);
+  const pattern = parsePattern(files);
+  const ext = extname(files);
+
+  const [sourceSetting, rawSource] = setting("source", "source");
+  let source = join(pattern.dir, "en", basename(files));
+  if (rawSource) {
+    const given = args.source ? resolveAgainst(cwd, args.source) : config.source;
+    if (extname(given).toLowerCase() !== ext.toLowerCase()) {
+      throw new Error(`"source" (${given}) and "files" (${files}) have different file extensions. Source and target catalogs must be the same format.`);
+    }
+    if (!rawSource.includes(NAMESPACE_PLACEHOLDER)) {
+      throw new Error(`${sourceSetting} (${rawSource}) names one file, but ${filesSetting} (${rawFiles}) names one file per namespace. Leave "source" out for the en directory, or write it with ${NAMESPACE_PLACEHOLDER} as the file name for another source locale, as in "public/locales/en-US/${NAMESPACE_PLACEHOLDER}${ext}".`);
+    }
+    const localeDir = basename(dirname(given));
+    if (rawSource.split(NAMESPACE_PLACEHOLDER).length > 2 || basename(given) !== basename(files) || resolve(dirname(dirname(given))) !== resolve(pattern.dir) ||
+      localeDir.includes(LOCALE_PLACEHOLDER) || localeDir.includes(NAMESPACE_PLACEHOLDER)) {
+      throw new Error(`${sourceSetting} (${rawSource}) is not in ${filesSetting} (${rawFiles}). With several files per locale, "source" is the pattern with the source locale's directory in place of ${LOCALE_PLACEHOLDER}, as in "public/locales/en-US/${NAMESPACE_PLACEHOLDER}${ext}", or left out for en.`);
+    }
+    source = given;
+  }
+
+  const [lockSetting, rawLock] = setting("lock-file", "lockFile");
+  let lockFile = join(config ? dirname(resolve(configPath)) : cwd, `translate.${NAMESPACE_PLACEHOLDER}.lock`);
+  if (rawLock) {
+    if (!rawLock.includes(NAMESPACE_PLACEHOLDER)) {
+      throw new Error(`${lockSetting} (${rawLock}) names one lock file, but ${filesSetting} (${rawFiles}) names one file per namespace, and each namespace has its own lock file. Put ${NAMESPACE_PLACEHOLDER} in its file name, as in "translate.${NAMESPACE_PLACEHOLDER}.lock", or leave it out for that name.`);
+    }
+    const name = rawLock.split(/[\\/]/).pop();
+    if (rawLock.split(NAMESPACE_PLACEHOLDER).length > 2 || !name.includes(NAMESPACE_PLACEHOLDER)) {
+      throw new Error(`${lockSetting} (${rawLock}) must contain ${NAMESPACE_PLACEHOLDER} once, in the file name, as in "translate.${NAMESPACE_PLACEHOLDER}.lock".`);
+    }
+    lockFile = args["lock-file"] ? resolveAgainst(cwd, args["lock-file"]) : config.lockFile;
+  }
+  return {
+    cwd, configPath, config, source, messagesDir: pattern.dir, lockFile, files,
+    locales: parseLocaleList(config?.locales), namespaced: true,
+  };
 }
 
 /**

@@ -1,0 +1,7 @@
+{
+  "hero": {
+    "title": "Ship your app in every language",
+    "cta": "Start free trial"
+  },
+  "greeting": "Hello, {{name}}!"
+}
