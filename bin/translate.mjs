@@ -388,7 +388,9 @@ async function run() {
     // locale, so --locales=models can never select models.yml for rewriting.
     if (!CATALOGS.legacyJson && !CATALOGS.allowlist && !isLocaleName(locale)) validLocale = false;
     const path = catalogPath(locale);
-    if (!validLocale || path.toLowerCase() === SOURCE_FILE.toLowerCase() || isSourceAlias(path)) {
+    // A file where the locale's directory belongs is not the source, and some
+    // Node versions throw for a path under a file; the plan reports it.
+    if (!validLocale || path.toLowerCase() === SOURCE_FILE.toLowerCase() || (!CATALOGS.blockedPath(locale) && isSourceAlias(path))) {
       console.error(`[translate] Invalid target locale '${asked}'. Use a locale code different from the source locale file.`);
       process.exit(1);
     }

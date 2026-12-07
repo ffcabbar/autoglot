@@ -326,10 +326,21 @@ test('JSON: with "locales", exactly the listed directories are targets, created 
 
 test("JSON: a file where a listed locale's directory belongs is reported and left alone", (t) => {
   const p = i18next(t, { "translate.config.json": { files: "locales/[locale]/translation.json", locales: ["de", "ja"] }, "locales/ja": "notes\n" });
+  const blocked = new RegExp(`^\\[translate\\] ${escape(shown("locales/ja"))} is a file, not a directory, so ${escape(shown("locales/ja/translation.json"))} cannot be written\\. Move it out of the way and run again\\.$`, "m");
   const result = failed(p.run([], { replies: [{ tag: "T" }] }));
-  assert.match(result.stderr, new RegExp(`^\\[translate\\] ${escape(shown("locales/ja"))} is a file, not a directory, so ${escape(shown("locales/ja/translation.json"))} cannot be written\\. Move it out of the way and run again\\.$`, "m"));
+  assert.match(result.stderr, blocked);
   assert.match(result.stderr, /1 target catalog could not be read and was left untouched: ja\./);
   assert.deepEqual(Object.keys(sent(p)), ["de"]);
+  // Selected by name, with and without a list of locales: the same one line, and no request.
+  for (const config of [{ locales: ["de", "ja"] }, {}]) {
+    p.write("translate.config.json", JSON.stringify({ files: "locales/[locale]/translation.json", ...config }));
+    for (const args of [["--locales=ja"], ["--locales=ja", "--check"], ["--locales=ja", "--dry-run"]]) {
+      const selected = failed(p.run(args, { replies: [] }));
+      assert.match(selected.stderr, blocked);
+      assert.doesNotMatch(selected.stderr, /\n\s+at /);
+    }
+  }
+  assert.deepEqual(p.requests(), []);
   assert.equal(p.read("locales/ja"), "notes\n");
   const added = cli(p, "add", "ja");
   assert.equal(added.status, 1, added.stdout + added.stderr);
