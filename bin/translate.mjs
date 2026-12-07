@@ -299,8 +299,10 @@ function catalogContext(paths, layout) {
   };
 }
 
-// --- Main -----------------------------------------------------------------
-async function run(ctx) {
+// --- Planning -------------------------------------------------------------
+// Reads the source and lock file of a catalog, finds its targets and plans
+// what each one needs. Sends nothing and writes nothing.
+function planCatalog(ctx) {
   if (!existsSync(ctx.sourceFile)) {
     console.error(`[translate] Source file not found: ${ctx.sourceFile}`);
     console.error(`[translate] Set "source" in ${CONFIG_PATH} or pass --source=<path>.`);
@@ -544,6 +546,45 @@ async function run(ctx) {
   }
   if (strandedNote) console.log(`[translate] ${strandedNote}`);
 
+  // Outside the JSON default layout, a target whose file could not be read
+  // may not be a catalog at all: it gets no lock history it did not have.
+  // A --locales run does not translate the other discovered files. One that
+  // is a neighbour, not a catalog, must get no lock history either: with
+  // history, every later run would take it for a target and rewrite it. When
+  // `classify` is set they are sorted out, before anything is paid for or
+  // recorded: a neighbour joins `foreign`, and a file that cannot be judged
+  // for any reason counts as unread. Returns the unread locales.
+  function sortOutUnselected(classify) {
+    const unread = new Set(ctx.layout.legacyJson ? [] : unreadable);
+    if (classify && !ctx.layout.legacyJson && !ctx.layout.allowlist) {
+      for (const locale of discovered) {
+        if (selected.has(locale)) continue;
+        try {
+          const target = readCatalogFile(catalogPath(locale), locale);
+          if (isForeignTarget({ format: FORMAT, locale, target, source: { messages: source, meta: sourceMeta }, lock })) foreign.add(locale);
+          else FORMAT.checkTarget?.({ meta: target.meta, sourceMeta, locale }, { file: displayPath(catalogPath(locale)) });
+        } catch {
+          unread.add(locale);
+        }
+      }
+    }
+    return unread;
+  }
+
+  return {
+    ctx, source, sourceMeta, sourceFlat, lock, discovered, selected, targets, foreign, sourceForLocale, sourceHashes,
+    newDelta, changedDelta, removed, unreadable, skippedFiles, notAdopted, plans, unreadableNote, strandedNote, sortOutUnselected,
+  };
+}
+
+// --- Main -----------------------------------------------------------------
+async function run(ctx) {
+  const unit = planCatalog(ctx);
+  const {
+    lock, sourceFlat, sourceHashes, sourceForLocale, notAdopted, skippedFiles, unreadable, discovered, selected, foreign, targets,
+    newDelta, changedDelta, removed, plans, unreadableNote, strandedNote, sortOutUnselected,
+  } = unit;
+
   if (ADOPT) {
     // The files --locales leaves out are sorted out as for a run, also for a
     // dry run, whose plan must be the one an adoption carries out.
@@ -581,36 +622,44 @@ async function run(ctx) {
   }
 
   const dryRun = Boolean(args["dry-run"]);
-  const unread = sortOutUnselected(!dryRun);
+  const { perLocale, skipped, totalIn, totalOut, totalCost, endpointShown } = await translateUnits([unit], dryRun);
 
-  // Outside the JSON default layout, a target whose file could not be read
-  // may not be a catalog at all: it gets no lock history it did not have.
-  // A --locales run does not translate the other discovered files. One that
-  // is a neighbour, not a catalog, must get no lock history either: with
-  // history, every later run would take it for a target and rewrite it. When
-  // `classify` is set they are sorted out, before anything is paid for or
-  // recorded: a neighbour joins `foreign`, and a file that cannot be judged
-  // for any reason counts as unread. Returns the unread locales.
-  function sortOutUnselected(classify) {
-    const unread = new Set(ctx.layout.legacyJson ? [] : unreadable);
-    if (classify && !ctx.layout.legacyJson && !ctx.layout.allowlist) {
-      for (const locale of discovered) {
-        if (selected.has(locale)) continue;
-        try {
-          const target = readCatalogFile(catalogPath(locale), locale);
-          if (isForeignTarget({ format: FORMAT, locale, target, source: { messages: source, meta: sourceMeta }, lock })) foreign.add(locale);
-          else FORMAT.checkTarget?.({ meta: target.meta, sourceMeta, locale }, { file: displayPath(catalogPath(locale)) });
-        } catch {
-          unread.add(locale);
-        }
-      }
-    }
-    return unread;
-  }
+  const summary = renderSummary({
+    provider: PROVIDER.name === "anthropic" ? null : PROVIDER.label,
+    endpoint: PROVIDER.endpoint,
+    endpointInStdout: !endpointShown,
+    model: MODEL,
+    processed: perLocale.length,
+    skipped,
+    totalIn,
+    totalOut,
+    totalCost,
+    perLocale,
+    dryRun,
+    newKeys: newDelta.length,
+    modifiedKeys: changedDelta.length,
+    skippedFiles,
+    warning: strandedNote,
+  });
+  console.log("[translate] ──────────────────────────────────────");
+  console.log(summary.stdout);
+  if (STEP_SUMMARY && !dryRun) writeFileSync(STEP_SUMMARY, summary.markdown, { flag: "a" });
+  if (!dryRun || args["summary-path"]) writeFileSync(SUMMARY_FILE, summary.markdown);
+  if (unreadable.length) throw new Fatal(unreadableNote);
+}
+
+// --- Translating -----------------------------------------------------------
+// Translates and writes the planned targets of one or more catalogs, then
+// saves each catalog's lock file. Returns the numbers for the summary.
+async function translateUnits(units, dryRun) {
+  // A target that is not translated must get no lock history it did not
+  // have; see sortOutUnselected().
+  for (const unit of units) unit.unread = unit.sortOutUnselected(!dryRun);
+
   // The endpoint is printed once on stdout: before the first request when
   // there is one, otherwise with the summary. The markdown always has it.
   let endpointShown = false;
-  if (!dryRun && plans.some(({ keysToTranslate }) => keysToTranslate.length)) {
+  if (!dryRun && units.some(({ plans }) => plans.some(({ keysToTranslate }) => keysToTranslate.length))) {
     try {
       API_KEY = requireApiKey(PROVIDER);
     } catch (err) {
@@ -625,7 +674,7 @@ async function run(ctx) {
     }
   }
 
-  if (!dryRun && targets.length) mkdirSync(ctx.messagesDir, { recursive: true });
+  for (const { ctx, targets } of units) if (!dryRun && targets.length) mkdirSync(ctx.messagesDir, { recursive: true });
 
   // Per-locale work runs in parallel up to LOCALE_CONCURRENCY. Each locale
   // writes its own file, so there's no contention. Aggregation into
@@ -635,7 +684,7 @@ async function run(ctx) {
   let totalIn = 0, totalOut = 0, totalCost = 0, skipped = 0;
   const limit = pLimit(LOCALE_CONCURRENCY);
 
-  async function processLocale({ locale, targetPath, existing, existingMeta, filteredSource, keysToTranslate, hasOrphans, kept }) {
+  async function processLocale({ ctx, sourceFlat, sourceMeta }, { locale, targetPath, existing, existingMeta, filteredSource, keysToTranslate, hasOrphans, kept }) {
     const save = (merged) => {
       for (const path of kept) {
         const leaf = path[path.length - 1];
@@ -694,23 +743,27 @@ async function run(ctx) {
     verbose(`[translate] ${locale.padEnd(6)} → ${keysToTranslate.length} keys | in: ${usageIn} out: ${usageOut} | ${formatCost(cost, 5)}`);
   }
 
+  // One queue for every catalog's targets: the first failure stops the
+  // scheduling of all of them, and the ones in flight finish.
   let failure;
-  const results = await Promise.all(plans.map((plan) => limit(async () => {
+  const results = await Promise.all(units.flatMap((unit) => unit.plans.map((plan) => limit(async () => {
     if (failure) return;
     try {
-      await processLocale(plan);
-      return [plan.locale, plan.allowedKeys];
+      await processLocale(unit, plan);
+      return [unit, plan.locale, plan.allowedKeys];
     } catch (reason) {
       // Set this before the limiter frees the slot for the next locale.
       failure ??= { reason };
     }
-  })));
+  }))));
   // Sort perLocale alphabetically so the summary table is stable across runs
   // (parallel completion order would otherwise scramble it).
   perLocale.sort((a, b) => a.locale.localeCompare(b.locale));
 
-  if (!dryRun) {
-    const completed = new Map(results.filter(Boolean));
+  // Each catalog saves its lock file with the targets it completed.
+  for (const unit of dryRun ? [] : units) {
+    const { ctx, lock, discovered, targets, foreign, plans, sourceForLocale, sourceHashes, removed, unread } = unit;
+    const completed = new Map(results.filter((result) => result?.[0] === unit).map(([, locale, keys]) => [locale, keys]));
     if (!failure || completed.size) {
       const unprocessed = new Set([...discovered, ...targets].filter((locale) => !completed.has(locale) && !foreign.has(locale)));
       try {
@@ -726,29 +779,7 @@ async function run(ctx) {
     }
   }
   if (failure) throw failure.reason;
-
-  const summary = renderSummary({
-    provider: PROVIDER.name === "anthropic" ? null : PROVIDER.label,
-    endpoint: PROVIDER.endpoint,
-    endpointInStdout: !endpointShown,
-    model: MODEL,
-    processed: perLocale.length,
-    skipped,
-    totalIn,
-    totalOut,
-    totalCost,
-    perLocale,
-    dryRun,
-    newKeys: newDelta.length,
-    modifiedKeys: changedDelta.length,
-    skippedFiles,
-    warning: strandedNote,
-  });
-  console.log("[translate] ──────────────────────────────────────");
-  console.log(summary.stdout);
-  if (STEP_SUMMARY && !dryRun) writeFileSync(STEP_SUMMARY, summary.markdown, { flag: "a" });
-  if (!dryRun || args["summary-path"]) writeFileSync(SUMMARY_FILE, summary.markdown);
-  if (unreadable.length) throw new Fatal(unreadableNote);
+  return { perLocale, skipped, totalIn, totalOut, totalCost, endpointShown };
 }
 
 // --- Adopting existing translations (--adopt) ------------------------------
