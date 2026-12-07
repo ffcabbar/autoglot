@@ -51,7 +51,7 @@
 import { hasOwnKey, setOwn } from "../helpers.mjs";
 import { canonicalLocale, qualifierLocale } from "./android-locale.mjs";
 import { fail } from "./shared.mjs";
-import { attribute, escapeAttribute, escapeText, parseXml } from "./xml.mjs";
+import { XMLNS_NAMESPACE, attribute, escapeAttribute, escapeText, parseXml } from "./xml.mjs";
 
 export const XLIFF_NAMESPACE = "urn:oasis:names:tc:xliff:document:1.2";
 export const TOOLS_NAMESPACE = "http://schemas.android.com/tools";
@@ -137,7 +137,7 @@ function parse(text, ctx = {}) {
     if (element === "string") {
       const formatted = flag(node, "formatted", what);
       const value = readValue(node, text, ctx, lineAt, what);
-      const entry = { ...base, type: "string", key: null, tag, tagPrefixes: tagPrefixes(node), selfClosing: node.selfClosing, translatable };
+      const entry = { ...base, type: "string", key: null, tag, tagPrefixes: tagPrefixes(node), selfClosing: node.selfClosing, translatable, value };
       if (translatable && !value.reference) {
         entry.key = name;
         claim(name, { ...value, formatted }, what, node);
@@ -153,7 +153,7 @@ function parse(text, ctx = {}) {
         const value = readValue(child, text, ctx, lineAt, itemWhat);
         const item = {
           key: null, line: line(child), indent: indentOf(text, child.start), tag: opening(lf(text.slice(child.start, child.openEnd))),
-          selfClosing: child.selfClosing, raw: lf(text.slice(child.start, child.end)), prefixes: outsidePrefixes(child),
+          selfClosing: child.selfClosing, raw: lf(text.slice(child.start, child.end)), prefixes: outsidePrefixes(child), value,
         };
         if (translatable && !value.reference) {
           item.key = `${name}.${index}`;
@@ -174,7 +174,7 @@ function parse(text, ctx = {}) {
         if (items.some((item) => item.quantity === quantity)) bad(child, `a second <item quantity="${quantity}"> in ${what}`);
         const itemWhat = `<item quantity="${quantity}"> of ${what}`;
         const value = readValue(child, text, ctx, lineAt, itemWhat);
-        items.push({ quantity, line: line(child), reference: value.reference, view: value.reference ? null : value.view, tokens: value.tokens ?? [], inner: lf(text.slice(child.openEnd, child.closeStart)) });
+        items.push({ quantity, line: line(child), reference: value.reference, view: value.reference ? null : value.view, tokens: value.tokens ?? [], inner: lf(text.slice(child.openEnd, child.closeStart)), value });
       }
       const entry = { ...base, type: "plurals", translatable, items };
       entries.push(entry);
@@ -253,9 +253,11 @@ function outsidePrefixes(element, inner = false) {
 // --- reading a value -------------------------------------------------------
 // The content of a <string> or <item> as aapt2 reads it. Returns
 //   { reference: true } for a resource reference, else
-//   { reference: false, view, tokens, inner, prefixes, line }
+//   { reference: false, view, tokens, inner, prefixes, line, compiled }
 // where `view` is the text with inline markup as tokens, `tokens` the
-// markup of the value ({ text, span, ... }), `inner` the content as written.
+// markup of the value ({ text, span, ... }), `inner` the content as written
+// and `compiled` what aapt2 compiles: { text, spans } (see the aapt2 job in
+// .github/workflows/ci.yml, which compares the two).
 function readValue(node, text, ctx, lineAt, what) {
   const bad = (at, problem) => fail(ctx, lineAt(at.start), `${what}: ${problem}`);
   // The content as FlattenXmlSubtree sees it: text (not split by comments),
@@ -281,9 +283,11 @@ function readValue(node, text, ctx, lineAt, what) {
       }
       if (child.ns === "") {
         spanned = true;
-        seq.push({ t: "edge", reset: true, token: inToken ? null : { text: lf(text.slice(child.start, child.openEnd)), span: true } });
+        // aapt2 names a span by its tag and attributes: "a;href=https://…".
+        const tag = [child.name, ...child.attrs.filter((attr) => attr.ns !== XMLNS_NAMESPACE).map((attr) => `${attr.local}=${attr.value}`)].join(";");
+        seq.push({ t: "edge", reset: true, open: tag, token: inToken ? null : { text: lf(text.slice(child.start, child.openEnd)), span: true } });
         walk(child, inToken);
-        seq.push({ t: "edge", reset: true, token: inToken || child.selfClosing ? null : { text: lf(text.slice(child.closeStart, child.end)), span: true } });
+        seq.push({ t: "edge", reset: true, close: true, token: inToken || child.selfClosing ? null : { text: lf(text.slice(child.closeStart, child.end)), span: true } });
       } else if (child.ns === XLIFF_NAMESPACE && child.local === "g") {
         if (inToken) bad(child, "an <xliff:g> inside another <xliff:g> (aapt2 refuses it)");
         const inside = innerText(child);
@@ -313,9 +317,15 @@ function readValue(node, text, ctx, lineAt, what) {
   const state = { quote: false, space: false };
   const parts = [];
   let run = "";
+  // What aapt2 compiles: the whole text, untranslatable parts included, and
+  // its spans as { tag, first, last } in UTF-16 units (StringBuilder).
+  let compiled = "";
+  const spans = [];
+  const open = [];
   for (const item of seq) {
     if (item.t === "text") {
       const out = appendText(item.value, state, (problem) => bad(node, problem));
+      compiled += out;
       if (item.own) run += out;
       continue;
     }
@@ -324,6 +334,11 @@ function readValue(node, text, ctx, lineAt, what) {
       state.quote = false;
       state.space = false;
     }
+    if (item.open !== undefined) {
+      open.push(spans.length);
+      spans.push({ tag: item.open, first: compiled.length, last: compiled.length - 1 });
+    }
+    if (item.close) spans[open.pop()].last = compiled.length - 1;
     if (item.token) {
       if (run) parts.push({ text: run });
       run = "";
@@ -344,7 +359,7 @@ function readValue(node, text, ctx, lineAt, what) {
     bad(node, `its text contains ${clash.text}, which is also markup in it (write the text differently)`);
   }
   return {
-    reference: false, view, tokens, line: lineAt(node.start),
+    reference: false, view, tokens, line: lineAt(node.start), compiled: { text: compiled, spans },
     inner: node.selfClosing ? "" : lf(text.slice(node.openEnd, node.closeStart)),
     prefixes: outsidePrefixes(node, true),
   };
@@ -672,15 +687,48 @@ export function placeholderSets(value, context = {}) {
   return strong ? [all] : [all, marks];
 }
 
+// util::VerifyJavaStringFormat, which aapt2 runs on every formatted string:
+// false for more than one argument when any of them has no number ("%s of
+// %d"), an error unless aapt2 runs with --legacy.
+function javaFormatOk(text) {
+  let args = 0;
+  let nonpositional = false;
+  for (let i = 0; i < text.length; i++) {
+    if (text[i] !== "%" || i + 1 >= text.length) continue;
+    i++;
+    if (text[i] === "%" || text[i] === "n") continue;
+    args++;
+    const digits = /^[0-9]*/.exec(text.slice(i))[0].length;
+    if (digits) {
+      i += digits;
+      if (i < text.length && text[i] !== "$") nonpositional = true;
+    } else if (text[i] === "<") {
+      nonpositional = true;
+      i++;
+      if (text[i] === "$") i++;
+    } else nonpositional = true;
+    while (i < text.length && /[-#+ ,(0-9]/.test(text[i])) i++;
+    // A conversion of Time.format(), not String.format(): not checked.
+    if (i < text.length && "DFKMWZkmwyz".includes(text[i])) return true;
+  }
+  return !(args > 1 && nonpositional);
+}
+
 // translate.mjs asks this in place of placeholderSets, with the message's
 // key and the source file's meta: null when the translation keeps the
 // placeholders, else what each side holds.
 function checkPlaceholders(source, translation, context = {}) {
   const from = placeholderSets(source, context);
   const to = placeholderSets(translation, context);
-  if (from.some((a) => to.some((b) => a.size === b.size && [...a].every((item) => b.has(item))))) return null;
   const shown = (set) => [...set].map((item) => item.replace(/ #\d+$/, "")).join(",");
-  return `source=[${shown(from[0])}] got=[${shown(to[0])}]`;
+  if (!from.some((a) => to.some((b) => a.size === b.size && [...a].every((item) => b.has(item))))) return `source=[${shown(from[0])}] got=[${shown(to[0])}]`;
+  // %1$s and %2$d written as %s and %d: the same arguments, but aapt2 refuses
+  // the string.
+  const formatted = context.sourceMeta?.views?.get(context.key)?.formatted !== false;
+  if (formatted && javaFormatOk(source) && !javaFormatOk(translation)) {
+    return `source=[${shown(from[0])}] got=[${shown(to[0])}] (aapt2 refuses several placeholders without numbers: write %1$s, %2$d)`;
+  }
+  return null;
 }
 
 // <plurals> of the source that a run leaves alone, for one line in the run,

@@ -1,0 +1,18 @@
+# Temporary: runs the aapt2 comparison on pushes to this branch while it is
+# developed. Removed before the pull request.
+name: aapt2-dev
+on:
+  push:
+    branches: [claude/android-xml]
+permissions:
+  contents: read
+jobs:
+  aapt2:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+      - run: ls "$ANDROID_HOME/build-tools" "$ANDROID_HOME/platforms"
+      - run: node .github/scripts/aapt2-check.mjs "$RUNNER_TEMP/aapt2-check"

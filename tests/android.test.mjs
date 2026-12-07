@@ -481,6 +481,11 @@ describe("Android placeholders", () => {
 
   test("printf conversions keep their numbers and types; they may be reordered", () => {
     assert.ok(passes("Hello, %1$s! You have %2$d new messages.", "Du hast %2$d neue Nachrichten, %1$s!"));
+    // aapt2 refuses several placeholders without numbers: a translation may not introduce them.
+    assert.equal(android.checkPlaceholders("%1$s of %2$d", "%s von %d"), "source=[%1$s,%2$d] got=[%1$s,%2$d] (aapt2 refuses several placeholders without numbers: write %1$s, %2$d)");
+    assert.ok(passes("%s of %d", "%s von %d"));
+    assert.ok(passes("%1$s", "%s"));
+    assert.ok(passes("%1$tY %s", "%s %1$tY"));
     assert.ok(passes("%s has %d", "%1$s hat %2$d"));
     assert.ok(!passes("%d of %d", "%d"));
     assert.ok(!passes("%s has %d", "%d hat %s"));
@@ -521,6 +526,12 @@ describe("Android placeholders", () => {
     assert.ok(!passes(source.messages.cdata, "Gras et %1$s", context("cdata")));
     assert.ok(passes("Hi {name}", "Salut {name}"));
     assert.ok(!passes("Hi {name}", "Salut {nom}"));
+  });
+
+  test("a mismatch names what each side holds", () => {
+    assert.equal(android.checkPlaceholders(source.messages.styled, "Touchez Enregistrer", context("styled")), "source=[<b>,</b>,<i>,</i>] got=[]");
+    assert.equal(android.checkPlaceholders("%1$s and %1$s", "%1$s"), "source=[%1$s,%1$s] got=[%1$s]");
+    assert.equal(android.checkPlaceholders(source.messages.not_formatted, "%s von %s", context("not_formatted")), null);
   });
 
   test("formatted=\"false\" turns the printf check off, given the key", () => {
