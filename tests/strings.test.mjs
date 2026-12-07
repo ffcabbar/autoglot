@@ -201,6 +201,8 @@ describe(".strings encodings", () => {
     refuses(Buffer.from([0xff, 0xfe, 0x41, 0x00, 0x42]), "x.strings: not valid UTF-16 (little endian, as its byte order mark says)");
     refuses(Buffer.from([0xff, 0xfe, 0x00, 0xd8, 0x41, 0x00]), "x.strings: not valid UTF-16 (little endian, as its byte order mark says)");
     refuses(Buffer.from([0xfe, 0xff, 0xd8, 0x00]), "x.strings: not valid UTF-16 (big endian, as its byte order mark says)");
+    // What Xcode compiles into a built app.
+    refuses(Buffer.concat([Buffer.from("bplist00"), Buffer.from([0xd1, 0x01, 0x02, 0x51, 0x61, 0x51, 0x62, 0x08])]), "x.strings: a binary property list, as Xcode writes .strings files into a built app. autoglot reads the text .strings files of your project");
   });
 
   test("readCatalog keeps the encoding in meta, and catalogBytes writes in it; other formats are unchanged", (t) => {

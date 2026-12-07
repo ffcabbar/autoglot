@@ -264,6 +264,8 @@ function decode(bytes, ctx) {
   };
   if (bytes[0] === 0xff && bytes[1] === 0xfe) return utf16("utf-16le");
   if (bytes[0] === 0xfe && bytes[1] === 0xff) return utf16("utf-16be");
+  // Xcode compiles .strings files into binary property lists in a built app.
+  if (bytes.subarray(0, 6).toString("latin1") === "bplist") fail(ctx, 0, "a binary property list, as Xcode writes .strings files into a built app. autoglot reads the text .strings files of your project");
   // UTF-16 text without a byte order mark can be valid UTF-8 when it is all
   // ASCII, with a NUL byte in every other place.
   if (bytes.includes(0)) fail(ctx, 0, "holds NUL bytes, as UTF-16 without a byte order mark does. Xcode reads UTF-8, or UTF-16 with a byte order mark: save the file as UTF-8");
