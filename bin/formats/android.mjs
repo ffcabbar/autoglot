@@ -94,11 +94,13 @@ function read(text, ctx) {
     setOwn(messages, key, value.view);
     views.set(key, value);
   };
+  // ResourceUtils::ParseBool.
   const flag = (node, name, what) => {
     const attr = attribute(node, name);
     if (!attr) return true;
-    if (/^true$/i.test(attr.value)) return true;
-    if (/^false$/i.test(attr.value)) return false;
+    const value = attr.value.replace(/^[ \t\n\r]+|[ \t\n\r]+$/g, "");
+    if (/^(?:true|TRUE|True)$/.test(value)) return true;
+    if (/^(?:false|FALSE|False)$/.test(value)) return false;
     return bad(node, `${what} has ${name}="${attr.value}" (write true or false)`);
   };
 
@@ -143,7 +145,7 @@ function read(text, ctx) {
     if (element === "string") {
       const formatted = flag(node, "formatted", what);
       const value = readValue(node, text, ctx, lineAt, what);
-      const entry = { ...base, type: "string", key: null, tag, selfClosing: node.selfClosing, translatable };
+      const entry = { ...base, type: "string", key: null, tag, tagPrefixes: tagPrefixes(node), selfClosing: node.selfClosing, translatable };
       if (translatable && !value.reference) {
         entry.key = name;
         claim(name, { ...value, formatted }, what, node);
@@ -159,7 +161,7 @@ function read(text, ctx) {
         const value = readValue(child, text, ctx, lineAt, itemWhat);
         const item = {
           key: null, line: line(child), indent: indentOf(text, child.start), tag: opening(lf(text.slice(child.start, child.openEnd))),
-          selfClosing: child.selfClosing, raw: lf(text.slice(child.start, child.end)),
+          selfClosing: child.selfClosing, raw: lf(text.slice(child.start, child.end)), prefixes: outsidePrefixes(child),
         };
         if (translatable && !value.reference) {
           item.key = `${name}.${index}`;
@@ -167,7 +169,9 @@ function read(text, ctx) {
         }
         items.push(item);
       }
-      entries.push({ ...base, type: "string-array", tag, translatable, items, keys: items.filter((item) => item.key !== null).map((item) => item.key) });
+      const prefixes = tagPrefixes(node);
+      for (const child of node.children) if (child.type === "element") for (const [prefix, uri] of tagPrefixes(child)) if (!prefixes.has(prefix)) prefixes.set(prefix, uri);
+      entries.push({ ...base, type: "string-array", tag, tagPrefixes: prefixes, translatable, items, keys: items.filter((item) => item.key !== null).map((item) => item.key) });
     } else {
       const items = [];
       for (const child of node.children) {
@@ -185,8 +189,9 @@ function read(text, ctx) {
       plurals.push(entry);
     }
   }
+  const strings = new Set(entries.filter((entry) => entry.type === "string").map((entry) => entry.name));
   for (const entry of plurals) {
-    if (entries.some((other) => other.type === "string" && other.name === entry.name)) {
+    if (strings.has(entry.name)) {
       fail(ctx, entry.line, `the name "${entry.name}" is used by a <string> and a <plurals> (rename one of them: autoglot keys both by the name)`);
     }
   }
@@ -222,6 +227,16 @@ function indentOf(text, at) {
   const start = Math.max(text.lastIndexOf("\n", at - 1), text.lastIndexOf("\r", at - 1)) + 1;
   const lead = text.slice(start, at);
   return /^[ \t]*$/.test(lead) ? lead : null;
+}
+
+// The namespace prefixes an element's start tag uses and does not declare
+// itself, with the URI each one stands for.
+function tagPrefixes(element) {
+  const out = new Map();
+  for (const { prefix, ns } of [element, ...element.attrs]) {
+    if (prefix && prefix !== "xml" && prefix !== "xmlns" && !element.declares.has(prefix)) out.set(prefix, ns);
+  }
+  return out;
 }
 
 // The namespace prefixes that `element` (or with `inner`, only its content)
@@ -459,8 +474,9 @@ export function splitByTokens(value, tokens) {
 }
 
 // Characters written as \uXXXX: controls, no-break and other Unicode spaces,
-// direction marks and the byte order mark, so they stay visible in review.
-const ESCAPED = /[\x00-\x08\x0b-\x1f\x7f-\xa0\u1680\u2000-\u200b\u200e\u200f\u2028-\u202f\u205f-\u2064\u2066-\u2069\u3000\ufeff]/;
+// direction marks and the byte order mark, so they stay visible in review,
+// and U+FFFE and U+FFFF, which XML cannot hold.
+const ESCAPED = /[\x00-\x08\x0b-\x1f\x7f-\xa0\u1680\u2000-\u200b\u200e\u200f\u2028-\u202f\u205f-\u2064\u2066-\u2069\u3000\ufeff\ufffe\uffff]/;
 
 // The content of a <string> or <item> that aapt2 reads as `value`, with
 // `tokens` (the source's markup) written as they are. A space is written
@@ -520,7 +536,9 @@ function serialize(messages, { meta, sourceMeta } = {}) {
       need(mine.prefixes);
       return mine.inner;
     }
-    return writeValue(String(messages[key]), source.views.get(key)?.tokens ?? []);
+    const theirs = source.views.get(key);
+    if (theirs) need(theirs.prefixes);
+    return writeValue(String(messages[key]), theirs?.tokens ?? []);
   };
   const element = (entry, inner, name) => (inner === "" && entry.selfClosing ? entry.raw : `${entry.tag}${inner}</${name}>`);
 
@@ -528,10 +546,11 @@ function serialize(messages, { meta, sourceMeta } = {}) {
   const keptPlurals = new Set();
   for (const entry of source.entries) {
     if (entry.type === "string" && entry.key !== null && hasOwnKey(messages, entry.key)) {
-      need(entry.prefixes);
+      need(entry.tagPrefixes);
       write(entry, element(entry, content(entry.key), "string"));
     } else if (entry.type === "string-array" && entry.keys.length && entry.keys.every((key) => hasOwnKey(messages, key))) {
-      need(entry.prefixes);
+      need(entry.tagPrefixes);
+      for (const item of entry.items) if (item.key === null) need(item.prefixes);
       const indent = entry.indent ?? "    ";
       const items = entry.items.map((item) => `\n${item.indent ?? `${indent}    `}${item.key === null ? item.raw : element(item, content(item.key), "item")}`);
       write(entry, `${entry.tag}${items.join("")}\n${indent}</string-array>`);
@@ -558,7 +577,7 @@ function serialize(messages, { meta, sourceMeta } = {}) {
 // A source to follow when there is none: every message a <string>.
 function looseMeta(messages) {
   const entries = Object.keys(messages).map((key) => ({
-    type: "string", key, name: key, tag: `<string name="${escapeAttribute(key)}">`, selfClosing: false, indent: "    ", blank: false, prefixes: new Map(),
+    type: "string", key, name: key, tag: `<string name="${escapeAttribute(key)}">`, selfClosing: false, indent: "    ", blank: false, tagPrefixes: new Map(),
   }));
   return { entries, views: new Map(), newRootTag: "<resources>", rootDeclares: new Map() };
 }

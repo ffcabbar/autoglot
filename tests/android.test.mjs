@@ -1,0 +1,572 @@
+import assert from "node:assert/strict";
+import { describe, test } from "node:test";
+import { isForeignTarget } from "../bin/catalogs.mjs";
+import { android, isReference, writeValue } from "../bin/formats/android.mjs";
+import { canonicalLocale, localeQualifier, qualifierLocale, sameAndroidLocale } from "../bin/formats/android-locale.mjs";
+import { CatalogError, checkKeys } from "../bin/formats/index.mjs";
+import { dumpLockYaml, flatten, mergeOrdered, parseLockYaml, setsEqual } from "../bin/helpers.mjs";
+import { ADVERSARIAL, rng } from "./fixtures/seeded.mjs";
+
+const XLIFF = 'xmlns:xliff="urn:oasis:names:tc:xliff:document:1.2"';
+
+// The source file of the examples. Inline, so that no checkout can change
+// its line breaks.
+const SOURCE = `<?xml version="1.0" encoding="utf-8"?>
+<resources xmlns:tools="http://schemas.android.com/tools"
+    ${XLIFF}
+    tools:locale="en">
+    <!-- The brand name is never translated. -->
+    <string name="app_name" translatable="false">MyApp</string>
+    <string name="welcome">Welcome to MyApp!</string>
+    <!-- %1$s is the user name, %2$d the number of new messages. -->
+    <string name="greeting">Hello, %1$s! You have %2$d new messages.</string>
+    <string name="apostrophe">Don\\'t lose your work</string>
+    <string name="quoted">Tap \\"Save\\" to continue</string>
+    <string name="newline">First line\\nSecond line</string>
+    <string name="at_start">\\@username is taken</string>
+    <string name="question_start">\\?Unknown command</string>
+    <string name="entities">Terms &amp; Conditions &lt;v2&gt;</string>
+    <string name="cdata"><![CDATA[<b>Bold</b> and <i>%1$s</i>]]></string>
+    <string name="styled">Tap <b>Save</b> to keep <i>your</i> changes</string>
+    <string name="download">Download <xliff:g id="size" example="5 MB">%1$s</xliff:g> now</string>
+    <string name="percent">100%% done</string>
+    <string name="not_formatted" formatted="false">50% off for %s users</string>
+    <string name="spaces">"  Indented   text "</string>
+    <string name="unicode">Caf\\u00e9</string>
+    <string name="settings.title">Settings</string>
+    <string name="alias">@string/welcome</string>
+    <string name="empty"/>
+
+    <plurals name="items">
+        <item quantity="one">%d item</item>
+        <item quantity="other">%d items</item>
+    </plurals>
+    <string-array name="planets">
+        <item>Mercury</item>
+        <item>@string/welcome</item>
+        <item>Venus</item>
+    </string-array>
+    <string-array name="codes" translatable="false">
+        <item>en</item>
+    </string-array>
+    <dimen name="margin">16dp</dimen>
+    <string name="ellipsis">Loading…</string>
+</resources>
+`;
+
+const read = (text, file = "values/strings.xml") => android.parse(text, { file });
+const source = read(SOURCE);
+const one = (inner, extra = "") => {
+  const { messages } = read(`<resources ${XLIFF}${extra}><string name="k">${inner}</string></resources>`, "f.xml");
+  return Object.hasOwn(messages, "k") ? messages.k : null;
+};
+
+function refuses(fn, message) {
+  assert.throws(fn, (error) => {
+    assert.ok(error instanceof CatalogError, `expected a CatalogError, got ${error.stack}`);
+    assert.equal(error.message, message);
+    assert.ok(!error.message.includes("\n"), "one line");
+    return true;
+  });
+}
+
+// What translate.mjs checks before it writes a file (serializeCatalog).
+function readsBack(text, messages) {
+  const back = flatten(android.parse(text, { file: "output" }).messages);
+  assert.deepEqual(Object.entries(back).sort(), Object.entries(flatten(messages)).sort());
+}
+
+describe("Android strings.xml: reading", () => {
+  test("each string of a source file as the model sees it", () => {
+    assert.deepEqual(source.messages, {
+      welcome: "Welcome to MyApp!",
+      greeting: "Hello, %1$s! You have %2$d new messages.",
+      apostrophe: "Don't lose your work",
+      quoted: 'Tap "Save" to continue',
+      newline: "First line\nSecond line",
+      at_start: "@username is taken",
+      question_start: "?Unknown command",
+      entities: "Terms & Conditions <v2>",
+      cdata: "<b>Bold</b> and <i>%1$s</i>",
+      styled: "Tap <b>Save</b> to keep <i>your</i> changes",
+      download: 'Download <xliff:g id="size" example="5 MB">%1$s</xliff:g> now',
+      percent: "100%% done",
+      not_formatted: "50% off for %s users",
+      spaces: "  Indented   text ",
+      unicode: "Café",
+      "settings.title": "Settings",
+      empty: "",
+      "planets.0": "Mercury",
+      "planets.2": "Venus",
+      ellipsis: "Loading…",
+    });
+    // Keys are flat: a dot in a name is part of the name, as in the lock.
+    checkKeys(source.messages, { file: "values/strings.xml" });
+    assert.deepEqual(source.meta.views.get("styled").tokens.map((token) => token.text), ["<b>", "</b>", "<i>", "</i>"]);
+    assert.deepEqual(source.meta.views.get("download").tokens.map((token) => token.text), ['<xliff:g id="size" example="5 MB">%1$s</xliff:g>']);
+    assert.deepEqual(source.meta.views.get("cdata").tokens, []);
+    assert.equal(source.meta.views.get("not_formatted").formatted, false);
+    assert.equal(source.meta.views.get("greeting").formatted, true);
+  });
+
+  test("every resource has a key for allKeys; untranslatable ones, references and other types are not messages", () => {
+    assert.deepEqual(android.allKeys(source.meta), [
+      "app_name", "welcome", "greeting", "apostrophe", "quoted", "newline", "at_start", "question_start", "entities", "cdata", "styled", "download",
+      "percent", "not_formatted", "spaces", "unicode", "settings.title", "alias", "empty", "items", "planets.0", "planets.1", "planets.2", "codes.0", "margin", "ellipsis",
+    ]);
+    const types = Object.fromEntries(source.meta.entries.map((entry) => [entry.name, entry.type]));
+    assert.equal(types.margin, "other");
+    assert.equal(types.items, "plurals");
+    assert.equal(source.meta.entries.find((entry) => entry.name === "app_name").key, null);
+    assert.equal(source.meta.entries.find((entry) => entry.name === "alias").key, null);
+    assert.deepEqual(source.meta.entries.find((entry) => entry.name === "planets").keys, ["planets.0", "planets.2"]);
+    assert.deepEqual(source.meta.entries.find((entry) => entry.name === "codes").keys, []);
+  });
+
+  test("the source language comes from tools:locale", () => {
+    assert.equal(android.sourceLocale(source.meta), "en");
+    const locale = (value) => android.sourceLocale(read(`<resources xmlns:tools="http://schemas.android.com/tools" tools:locale="${value}"/>`).meta);
+    assert.equal(locale("pt-rBR"), "pt-BR");
+    assert.equal(locale("pt-BR"), "pt-BR");
+    assert.equal(locale("b+sr+Latn"), "sr-Latn");
+    assert.equal(locale("iw"), "he");
+    assert.equal(locale("not a locale"), null);
+    assert.equal(android.sourceLocale(read("<resources/>").meta), null);
+    // Another prefix for the tools namespace works; another namespace does not.
+    assert.equal(android.sourceLocale(read('<resources xmlns:t="http://schemas.android.com/tools" t:locale="de"/>').meta), "de");
+    assert.equal(android.sourceLocale(read('<resources xmlns:t="urn:other" t:locale="de"/>').meta), null);
+  });
+
+  test("text is read with aapt2's rules", () => {
+    const cases = [
+      // white space collapses outside "…"; the ends are trimmed without styling
+      ["  a \n\t  b  ", "a b"],
+      ['"  a   b  "', "  a   b  "],
+      ['say "a  b" twice', "say a  b twice"],
+      ["\\u0020x\\u0020", " x "],
+      // only ASCII white space collapses or is trimmed
+      ["&#160;nbsp&#160;", "\u00a0nbsp\u00a0"],
+      ["a\u00a0\u00a0b", "a\u00a0\u00a0b"],
+      // escapes
+      ["Don\\'t \\\"q\\\" back\\\\slash", "Don't \"q\" back\\slash"],
+      ["tab\\there\\nline", "tab\there\nline"],
+      ["\\@x \\?y \\#z", "@x ?y #z"],
+      ["\\u00e9t\\u00E9", "été"],
+      ["a\\qb", "aqb"],
+      ["😀 \\😀", "😀 😀"],
+      // CDATA is text, read with the same rules
+      ['<![CDATA[<b>x</b> "q"]]>', "<b>x</b> q"],
+      ["<![CDATA[ a ]]> <![CDATA[ b ]]>", "a b"],
+      // comments are left out and do not split the text
+      ["a<!-- c -->b", "ab"],
+      ["a <!-- c --> b", "a b"],
+      // with styling, nothing is trimmed and the state starts again at each tag (aapt2's own example)
+      ["This <b> is </b> spaced", "This <b> is </b> spaced"],
+      ["  <b>x</b>  ", " <b>x</b> "],
+      ['"a <b>b</b>"', "a <b>b</b>"],
+      // <xliff:g> is not styling: the space after it collapses into the one inside
+      ["This <xliff:g> is </xliff:g> not spaced", "This <xliff:g> is </xliff:g>not spaced"],
+      ["  <xliff:g>%1$s</xliff:g> left  ", "<xliff:g>%1$s</xliff:g> left"],
+      // markup with attributes and self-closing tags is kept as written
+      ['<a href="https://example.com/?a=1&amp;b=2">link</a>', '<a href="https://example.com/?a=1&amp;b=2">link</a>'],
+      ["one<br/>two", "one<br/>two"],
+      ['<annotation font="title">Big</annotation>', '<annotation font="title">Big</annotation>'],
+      ["<xliff:g id=\"n\"><b>%1$s</b></xliff:g> x", "<xliff:g id=\"n\"><b>%1$s</b></xliff:g> x"],
+      // references
+      ["@username is taken", "@username is taken"],
+      ["<b>@string/foo</b>", "<b>@string/foo</b>"],
+      ["@string/foo", null],
+      [" @null ", null],
+      ["?attr/colorPrimary", null],
+      ["?Unknown command", null],
+      ["<xliff:g>@string/x</xliff:g>", null],
+      ["", ""],
+    ];
+    for (const [inner, expected] of cases) assert.equal(one(inner), expected, inner);
+    assert.equal(read(`<resources><string name="k"/></resources>`).messages.k, "");
+  });
+
+  test("references are what aapt2 resolves as references", () => {
+    for (const text of ["@null", "@empty", "@string/a", " @string/a ", "@android:string/ok", "@*android:string/ok", "@+id/x", "@string.foo/bar", "@string/foo bar", "?attr/x", "?x", "?android:textColor", "?android:attr/textColor", "?anything at all", "@^attr-private/x"]) {
+      assert.equal(isReference(text), true, text);
+    }
+    for (const text of ["@username", "@username is taken", "@ string/x", "@string/", "@/x", "@:string/x", "@+string/x", "@+*id/x", "@str/x", "@string./x", "?", "?style/x", "?:x", "?attr/", "x@string/a", "", "mail@example.com"]) {
+      assert.equal(isReference(text), false, text);
+    }
+  });
+
+  test("<plurals> are read item by item, with their bytes, and are not messages", () => {
+    const { messages, meta } = read(`<resources ${XLIFF}>
+  <plurals name="items" tools:ignore="x" xmlns:tools="http://schemas.android.com/tools">
+    <!-- note -->
+    <item quantity="one">%d item</item>
+    <item quantity="few">%d <b>items</b></item>
+    <item quantity="other">@string/many</item>
+  </plurals>
+</resources>`);
+    assert.deepEqual(messages, {});
+    assert.deepEqual(meta.plurals.map(({ name, line, translatable, items }) => ({ name, line, translatable, items: items.map(({ quantity, line: at, reference, view, inner }) => ({ quantity, at, reference, view, inner })) })), [{
+      name: "items", line: 2, translatable: true, items: [
+        { quantity: "one", at: 4, reference: false, view: "%d item", inner: "%d item" },
+        { quantity: "few", at: 5, reference: false, view: "%d <b>items</b>", inner: "%d <b>items</b>" },
+        { quantity: "other", at: 6, reference: true, view: null, inner: "@string/many" },
+      ],
+    }]);
+    assert.ok(meta.plurals[0].raw.startsWith('<plurals name="items" tools:ignore="x"'));
+    assert.ok(meta.plurals[0].raw.endsWith("</plurals>"));
+  });
+
+  test("what aapt2 refuses, or autoglot cannot keep apart, is refused in one line with its line number", () => {
+    const file = (body, root = `<resources ${XLIFF}>`) => () => read(`${root}\n${body}\n</resources>`, "values-fr/strings.xml");
+    const at = (line, message) => `values-fr/strings.xml:${line}: ${message}`;
+    refuses(file("<string name=\"a\">l'application</string>"), at(2, "<string name=\"a\">: an unescaped apostrophe (write \\' or put the text in double quotes; aapt2 refuses it)"));
+    refuses(file("<string name=\"a\"><![CDATA[l'application]]></string>"), at(2, "<string name=\"a\">: an unescaped apostrophe (write \\' or put the text in double quotes; aapt2 refuses it)"));
+    refuses(file("<string-array name=\"a\">\n<item>it's</item></string-array>"), at(3, "item 0 of <string-array name=\"a\">: an unescaped apostrophe (write \\' or put the text in double quotes; aapt2 refuses it)"));
+    refuses(file("<string name=\"a\">\\u12</string>"), at(2, "<string name=\"a\">: the escape \\u12 (write \\u and four hex digits)"));
+    refuses(file("<string name=\"a\">\\uZZZZ</string>"), at(2, "<string name=\"a\">: the escape \\uZZZZ (write \\u and four hex digits)"));
+    refuses(file("<string name=\"a\">\\ud83d\\ude00</string>"), at(2, "<string name=\"a\">: the escape \\ud83d, half of a surrogate pair, which aapt2 drops (write the character itself)"));
+    refuses(file("<string name=\"a\">ends with \\</string>"), at(2, "<string name=\"a\">: a backslash at the end of the text (write \\\\ for a backslash)"));
+    refuses(file("<string name=\"a\" product=\"tablet\">x</string>"), at(2, "<string name=\"a\"> has product=\"tablet\" (product variants are not supported)"));
+    refuses(file("<string name=\"a\" translatable=\"no\">x</string>"), at(2, "<string name=\"a\"> has translatable=\"no\" (write true or false)"));
+    refuses(file("<string name=\"a\" formatted=\"0\">x</string>"), at(2, "<string name=\"a\"> has formatted=\"0\" (write true or false)"));
+    refuses(file("<string name=\"a\" translatable=\"fAlse\">x</string>"), at(2, "<string name=\"a\"> has translatable=\"fAlse\" (write true or false)"));
+    assert.deepEqual(read('<resources><string name="a" translatable=" False ">x</string><string name="b" translatable="TRUE">y</string></resources>').messages, { b: "y" });
+    refuses(file("<string>x</string>"), at(2, "<string> without a name"));
+    refuses(file("<string name=\"a\">x</string>\n<string name=\"a\" translatable=\"false\">y</string>"), at(3, "a second <string name=\"a\"> (the first is on line 2)"));
+    refuses(file("<string-array name=\"a\"/>\n<integer-array name=\"a\"/>"), at(3, "a second <integer-array name=\"a\"> (the first is on line 2)"));
+    refuses(file("<string name=\"a.0\">x</string>\n<string-array name=\"a\"><item>y</item></string-array>"), at(3, "two messages share the key \"a.0\": <string name=\"a.0\"> and item 0 of <string-array name=\"a\">"));
+    refuses(file("<string name=\"items\">x</string>\n<plurals name=\"items\"><item quantity=\"other\">y</item></plurals>"), at(3, "the name \"items\" is used by a <string> and a <plurals> (rename one of them: autoglot keys both by the name)"));
+    refuses(file("<plurals name=\"p\"><item quantity=\"several\">x</item></plurals>"), at(2, "an <item> of <plurals name=\"p\"> with quantity=\"several\" (write zero, one, two, few, many or other)"));
+    refuses(file("<plurals name=\"p\"><item quantity=\"one\">x</item>\n<item quantity=\"one\">y</item></plurals>"), at(3, "a second <item quantity=\"one\"> in <plurals name=\"p\">"));
+    refuses(file("<plurals name=\"p\"><string>x</string></plurals>"), at(2, "<string> inside <plurals name=\"p\"> (only <item quantity=\"…\"> is read)"));
+    refuses(file("<string-array name=\"a\"><string>x</string></string-array>"), at(2, "<string> inside <string-array name=\"a\"> (only <item> is read)"));
+    refuses(file("<string name=\"a\"><xliff:g><xliff:g>x</xliff:g></xliff:g></string>"), at(2, "<string name=\"a\">: an <xliff:g> inside another <xliff:g> (aapt2 refuses it)"));
+    refuses(file("<string name=\"a\"><o:b xmlns:o=\"urn:o\">x</o:b></string>"), at(2, "<string name=\"a\">: the element <o:b> (inside a string only styling tags such as <b> and <xliff:g> are read)"));
+    refuses(file("<string name=\"a\">\"open <xliff:g>x</xliff:g> close\"</string>"), at(2, "<string name=\"a\">: a part in double quotes that runs into or out of an <xliff:g> (close the quotes before it)"));
+    refuses(file("<string name=\"a\">&lt;b&gt; means <b>bold</b></string>"), at(2, "<string name=\"a\">: its text contains <b>, which is also markup in it (write the text differently)"));
+    refuses(file("stray text"), at(1, "text directly inside <resources> (aapt2 refuses it)"));
+    refuses(() => read("<?xml version=\"1.0\"?>\n<!DOCTYPE resources [<!ENTITY app \"MyApp\">]>\n<resources/>", "values-fr/strings.xml"), at(2, "unsupported XML: a DOCTYPE (it can declare entities, which autoglot does not read; remove it)"));
+    refuses(file("<string name=\"a\">&appname;</string>"), at(2, "unsupported XML: the entity &appname; (only &amp; &lt; &gt; &quot; &apos; and character references such as &#233; are read)"));
+    refuses(file("<string name=\"a\"><xliff:g>x</xliff:g></string>", "<resources>"), at(2, "not well-formed XML: the prefix xliff: of <xliff:g> is not declared (add xmlns:xliff=\"…\")"));
+    refuses(() => read("<?xml version=\"1.0\"?>\n<string name=\"a\">x</string>", "values-fr/strings.xml"), at(2, "the root element is <string>, not <resources>"));
+    refuses(() => read("<resources xmlns=\"urn:x\"/>", "values-fr/strings.xml"), at(1, "the root element is <resources>, not <resources>"));
+    refuses(() => read(`<resources>${"<b>".repeat(20000)}${"</b>".repeat(20000)}</resources>`, "values-fr/strings.xml"), "values-fr/strings.xml: unsupported strings.xml: markup nested too deeply to read");
+  });
+});
+
+describe("Android strings.xml: writing", () => {
+  test("new text is escaped so that aapt2 reads it as it was translated", () => {
+    const cases = [
+      ["Bienvenue dans l'application !", "Bienvenue dans l\\'application !"],
+      ["Ne perdez pas l'œuvre de l'équipe", "Ne perdez pas l\\'œuvre de l\\'équipe"],
+      ['Tippe auf „Speichern" oder "Save"', 'Tippe auf „Speichern\\" oder \\"Save\\"'],
+      ["@username est pris", "\\@username est pris"],
+      ["?Commande inconnue", "\\?Commande inconnue"],
+      ["mail@example.com ?", "mail@example.com ?"],
+      ["Line one\nLine two\tTab", "Line one\\nLine two\\tTab"],
+      ["back\\slash \\n", "back\\\\slash \\\\n"],
+      ["Terms & Conditions <v2>", "Terms &amp; Conditions &lt;v2&gt;"],
+      ["]]> &amp;", "]]&gt; &amp;amp;"],
+      ["  leading", "\\u0020\\u0020leading"],
+      ["trailing  ", "trailing \\u0020"],
+      ["double  space", "double \\u0020space"],
+      [" ", "\\u0020"],
+      ["100\u00a0% terminé", "100\\u00a0% terminé"],
+      ["Prix\u202f: 5 €", "Prix\\u202f: 5 €"],
+      ["\u200fمرحبا\u200e", "\\u200fمرحبا\\u200e"],
+      ["zwsp\u200bhere \ufeff", "zwsp\\u200bhere \\ufeff"],
+      ["emoji 😀 👨\u200d👩\u200d👧 می\u200cخواهم", "emoji 😀 👨\u200d👩\u200d👧 می\u200cخواهم"],
+      ["cr\rnul\u0000del\u007fnel\u0085", "cr\\u000dnul\\u0000del\\u007fnel\\u0085"],
+      ["non\ufffecharacters\uffff", "non\\ufffecharacters\\uffff"],
+      ["%1$s und %2$d, 100 %%", "%1$s und %2$d, 100 %%"],
+    ];
+    for (const [value, written] of cases) {
+      assert.equal(writeValue(value), written, value);
+      assert.equal(one(written), value, written);
+    }
+  });
+
+  test("next to styling tags and <xliff:g>, spaces are written as they are", () => {
+    const tokens = [...source.meta.views.get("styled").tokens, ...source.meta.views.get("download").tokens];
+    const cases = [
+      ["Touchez <b>Enregistrer</b> pour garder <i>vos</i> modifications", "Touchez <b>Enregistrer</b> pour garder <i>vos</i> modifications"],
+      ['Télécharger <xliff:g id="size" example="5 MB">%1$s</xliff:g> maintenant', 'Télécharger <xliff:g id="size" example="5 MB">%1$s</xliff:g> maintenant'],
+      ['<xliff:g id="size" example="5 MB">%1$s</xliff:g> herunterladen', '<xliff:g id="size" example="5 MB">%1$s</xliff:g> herunterladen'],
+      ["<b>a</b> <i>b</i>", "<b>a</b> <i>b</i>"],
+      [" <b>x</b> ", "\\u0020<b>x</b>\\u0020"],
+      ["<b> x  y </b>", "<b> x \\u0020y </b>"],
+      ["l'<b>app</b>", "l\\'<b>app</b>"],
+      ["@<b>x</b>", "\\@<b>x</b>"],
+    ];
+    for (const [value, written] of cases) {
+      assert.equal(writeValue(value, tokens), written, value);
+      assert.equal(one(written), value, written);
+    }
+  });
+
+  test("any text, with or without markup, reads back as written (seeded fuzz)", () => {
+    const sourceMeta = read(`<resources ${XLIFF}>
+  <string name="s">a <b>b</b> <a href="x">c</a> <br/> <xliff:g id="n">%1$s</xliff:g> <xliff:g id="e"/> <xliff:g id="sp"> x </xliff:g> <xliff:g id="t"><b>B</b></xliff:g> <u>d</u></string>
+  <string name="t">plain</string>
+</resources>`).meta;
+    const tokens = sourceMeta.views.get("s").tokens;
+    const paired = [["<b>", "</b>"], ['<a href="x">', "</a>"], ["<u>", "</u>"]];
+    const single = tokens.filter((token) => !token.span || token.text === "<br/>").map((token) => token.text);
+    // Text never holds a tag of its own value: it would be read as that tag.
+    const texts = [...ADVERSARIAL, " ", "  ", "'", '"', "\\", "@", "?", "\n", "\t", "&", "<", ">", "<v2>", "&lt;", "\u00a0", "😀", "\u200d", " x ", "%%", "%1$s"]
+      .filter((piece) => !/<\/?(?:[abu]|br|xliff)\b/.test(piece));
+    const r = rng(20261207);
+    // A value: text pieces and markup that nests.
+    function value(depth = 0) {
+      let out = "";
+      for (let n = r.int(5); n > 0; n--) {
+        const roll = r.next();
+        if (roll < 0.15 && depth < 2) {
+          const [open, close] = r.pick(paired);
+          out += open + value(depth + 1) + close;
+        } else if (roll < 0.3) out += r.pick(single);
+        else out += r.pick(texts);
+      }
+      return out;
+    }
+    for (let round = 0; round < 1500; round++) {
+      const messages = { s: value(), t: r.pick(texts) + r.pick(texts) + "<b>" };
+      const text = android.serialize(messages, { meta: null, sourceMeta });
+      readsBack(text, messages);
+    }
+  });
+
+  test("a translated file is rebuilt from the source, keeping its own bytes, start tag and plurals", () => {
+    const target = read([
+      '<?xml version="1.0" encoding="utf-8"?>',
+      "<!-- Copyright (C) 2026 -->",
+      "<resources>",
+      "    <string name=\"ellipsis\">Chargement&#8230;</string>",
+      "    <string name=\"welcome\"><![CDATA[Bienvenue dans MyApp !]]></string>",
+      "    <plurals name=\"items\">",
+      "        <item quantity=\"one\">%d élément</item>",
+      "        <item quantity=\"many\">%d d\\'éléments</item>",
+      "        <item quantity=\"other\">%d éléments</item>",
+      "    </plurals>",
+      "    <string name=\"obsolete\">Plus utilisé</string>",
+      "    <string name=\"app_name\">MonApp</string>",
+      "    <string name=\"spaces\">\"  En retrait   \"</string>",
+      "    <plurals name=\"gone\">",
+      "        <item quantity=\"other\">%d partis</item>",
+      "    </plurals>",
+      "</resources>",
+      "",
+    ].join("\r\n"), "values-fr/strings.xml");
+    assert.deepEqual(target.messages, { ellipsis: "Chargement…", welcome: "Bienvenue dans MyApp !", obsolete: "Plus utilisé", app_name: "MonApp", spaces: "  En retrait   " });
+    android.checkTarget({ meta: target.meta, sourceMeta: source.meta, locale: "fr" }, { file: "values-fr/strings.xml" });
+    const translations = Object.fromEntries(Object.entries(source.messages)
+      .filter(([key]) => !Object.hasOwn(target.messages, key) || key === "spaces")
+      .map(([key, value]) => [key, key === "spaces" ? "  En retrait   " : `FR ${value}`]));
+    const merged = mergeOrdered(source.messages, target.messages, translations);
+    const text = android.serialize(merged, { meta: target.meta, sourceMeta: source.meta, locale: "fr" });
+    assert.equal(text, `<?xml version="1.0" encoding="utf-8"?>
+<!-- Copyright (C) 2026 -->
+<resources xmlns:xliff="urn:oasis:names:tc:xliff:document:1.2">
+    <string name="welcome"><![CDATA[Bienvenue dans MyApp !]]></string>
+    <string name="greeting">FR Hello, %1$s! You have %2$d new messages.</string>
+    <string name="apostrophe">FR Don\\'t lose your work</string>
+    <string name="quoted">FR Tap \\"Save\\" to continue</string>
+    <string name="newline">FR First line\\nSecond line</string>
+    <string name="at_start">FR @username is taken</string>
+    <string name="question_start">FR ?Unknown command</string>
+    <string name="entities">FR Terms &amp; Conditions &lt;v2&gt;</string>
+    <string name="cdata">FR &lt;b&gt;Bold&lt;/b&gt; and &lt;i&gt;%1$s&lt;/i&gt;</string>
+    <string name="styled">FR Tap <b>Save</b> to keep <i>your</i> changes</string>
+    <string name="download">FR Download <xliff:g id="size" example="5 MB">%1$s</xliff:g> now</string>
+    <string name="percent">FR 100%% done</string>
+    <string name="not_formatted" formatted="false">FR 50% off for %s users</string>
+    <string name="spaces">"  En retrait   "</string>
+    <string name="unicode">FR Café</string>
+    <string name="settings.title">FR Settings</string>
+    <string name="empty">FR\\u0020</string>
+
+    <plurals name="items">
+        <item quantity="one">%d élément</item>
+        <item quantity="many">%d d\\'éléments</item>
+        <item quantity="other">%d éléments</item>
+    </plurals>
+    <string-array name="planets">
+        <item>FR Mercury</item>
+        <item>@string/welcome</item>
+        <item>FR Venus</item>
+    </string-array>
+    <string name="ellipsis">Chargement&#8230;</string>
+    <plurals name="gone">
+        <item quantity="other">%d partis</item>
+    </plurals>
+</resources>
+`);
+    readsBack(text, merged);
+  });
+
+  test("a message whose text changed is written anew; an empty source string keeps its short form", () => {
+    const target = read(`<resources>\n  <string name="welcome">Alt</string>\n  <string name="empty"/>\n</resources>`, "values-de/strings.xml");
+    const merged = mergeOrdered({ welcome: source.messages.welcome, empty: "" }, target.messages, { welcome: "Neu \u00a0" });
+    const text = android.serialize(merged, { meta: target.meta, sourceMeta: source.meta, locale: "de" });
+    assert.equal(text, '<resources>\n    <string name="welcome">Neu \\u00a0</string>\n    <string name="empty"/>\n</resources>\n');
+    readsBack(text, merged);
+  });
+
+  test("a new file has an XML declaration and the source's start tag without tools:locale", () => {
+    const empty = android.serialize({}, { meta: null, sourceMeta: source.meta, locale: "es" });
+    assert.equal(empty, `<?xml version="1.0" encoding="utf-8"?>
+<resources xmlns:tools="http://schemas.android.com/tools"
+    ${XLIFF}>
+</resources>
+`);
+    readsBack(empty, {});
+    const text = android.serialize({ welcome: "¡Bienvenido!", "planets.0": "Mercurio", "planets.2": "Venus" }, { meta: null, sourceMeta: source.meta, locale: "es" });
+    assert.ok(text.includes('    <string name="welcome">¡Bienvenido!</string>\n    <string-array name="planets">\n        <item>Mercurio</item>\n        <item>@string/welcome</item>\n        <item>Venus</item>\n    </string-array>\n</resources>\n'), text);
+    // A self-closing <resources/> source gives an opening tag.
+    assert.equal(android.serialize({ a: "x" }, { meta: null, sourceMeta: read('<resources xmlns:tools="http://schemas.android.com/tools" tools:locale="en" ><string name="a">a</string></resources>').meta }),
+      '<?xml version="1.0" encoding="utf-8"?>\n<resources xmlns:tools="http://schemas.android.com/tools" >\n    <string name="a">x</string>\n</resources>\n');
+  });
+
+  test("a prefix the written strings need is declared on the kept start tag", () => {
+    const sourceMeta = read(`<resources ${XLIFF} xmlns:tools="http://schemas.android.com/tools">
+  <string name="n" tools:ignore="MissingTranslation">You have <xliff:g id="count">%d</xliff:g> new</string>
+</resources>`).meta;
+    const target = read('<resources\n  xmlns:a="urn:a" >\n</resources>', "values-de/strings.xml");
+    const text = android.serialize({ n: 'Du hast <xliff:g id="count">%d</xliff:g> neue' }, { meta: target.meta, sourceMeta });
+    assert.equal(text, `<resources\n  xmlns:a="urn:a" xmlns:tools="http://schemas.android.com/tools" ${XLIFF}>\n  <string name="n" tools:ignore="MissingTranslation">Du hast <xliff:g id="count">%d</xliff:g> neue</string>\n</resources>\n`);
+    readsBack(text, { n: 'Du hast <xliff:g id="count">%d</xliff:g> neue' });
+    // An unchanged string that declares its own prefix keeps working under the source's start tag.
+    const own = read('<resources>\n  <string name="n" xmlns:x="urn:oasis:names:tc:xliff:document:1.2">Du hast <x:g id="count">%d</x:g> neue</string>\n</resources>', "values-de/strings.xml");
+    const kept = android.serialize(own.messages, { meta: own.meta, sourceMeta });
+    assert.equal(kept, '<resources xmlns:tools="http://schemas.android.com/tools" xmlns:x="urn:oasis:names:tc:xliff:document:1.2">\n  <string name="n" tools:ignore="MissingTranslation">Du hast <x:g id="count">%d</x:g> neue</string>\n</resources>\n');
+    readsBack(kept, own.messages);
+  });
+
+  test("a translated file with resources the rewrite would drop is refused; plurals are not", () => {
+    const check = (body, root = "<resources>") => () => android.checkTarget({ meta: read(`${root}\n${body}\n</resources>`, "values-de/strings.xml").meta, sourceMeta: source.meta, locale: "de" }, { file: "values-de/strings.xml" });
+    refuses(check('<dimen name="margin">8dp</dimen>'), 'values-de/strings.xml:2: <dimen name="margin"> is not a string: autoglot rewrites this file from the source\'s strings and would drop it (move it to a file of its own)');
+    refuses(check('<item type="string" name="x">y</item>'), 'values-de/strings.xml:2: <item name="x"> is not a string: autoglot rewrites this file from the source\'s strings and would drop it (move it to a file of its own)');
+    refuses(check("<o:thing xmlns:o=\"urn:o\"/>"), "values-de/strings.xml:2: <o:thing> is not a string: autoglot rewrites this file from the source's strings and would drop it (move it to a file of its own)");
+    refuses(check("", '<resources xmlns:xliff="urn:other">'), 'values-de/strings.xml:1: xmlns:xliff is "urn:other" here but "urn:oasis:names:tc:xliff:document:1.2" in the source file (use the source\'s)');
+    check('<plurals name="items"><item quantity="other">x</item></plurals>\n<string name="app_name" translatable="false">x</string>\n<eat-comment/>')();
+  });
+
+  test("a translated file that is mostly plurals is a translation of the source, not a neighbour", () => {
+    const target = read('<resources>\n<string name="welcome">Witamy</string>\n<plurals name="items"><item quantity="few">%d elementy</item></plurals>\n</resources>', "values-pl/strings.xml");
+    const lock = { hashes: {}, localeHashes: {} };
+    assert.equal(isForeignTarget({ format: android, locale: "pl", target, source, lock }), false);
+    const neighbour = read('<resources>\n<string name="x">a</string>\n<string name="y">b</string>\n<string name="welcome">c</string>\n</resources>', "values-pl/strings.xml");
+    assert.equal(isForeignTarget({ format: android, locale: "pl", target: neighbour, source, lock }), true);
+  });
+});
+
+test("Android keys and BCP 47 locale names are plain lines of the lock file", () => {
+  const hashes = Object.fromEntries(android.allKeys(source.meta).map((key, i) => [key, i.toString(16).padStart(32, "0")]));
+  const lock = { version: 1, source: "app/src/main/res/values/strings.xml", hashes, localeHashes: { "pt-BR": hashes, "sr-Latn": hashes, he: hashes } };
+  const text = dumpLockYaml(lock);
+  assert.ok(!/^quoted/m.test(text), text);
+  assert.ok(text.includes("\n  planets.0: ") && text.includes("\n    settings.title: ") && text.includes("\n  sr-Latn:\n"));
+  assert.deepEqual(parseLockYaml(text), lock);
+  assert.equal(dumpLockYaml(parseLockYaml(text)), text);
+  // A qualifier as the name would need a quoted section of its own.
+  assert.match(dumpLockYaml({ ...lock, localeHashes: { "b+sr+Latn": hashes } }), /^quotedLocaleHashes:\n {2}"b\+sr\+Latn":$/m);
+});
+
+describe("Android placeholders", () => {
+  const passes = (from, to, context) => {
+    const a = android.placeholderSets(from, context);
+    const b = android.placeholderSets(to, context);
+    return a.some((x) => b.some((y) => setsEqual(x, y)));
+  };
+  const context = (key) => ({ key, sourceMeta: source.meta });
+
+  test("printf conversions keep their numbers and types; they may be reordered", () => {
+    assert.ok(passes("Hello, %1$s! You have %2$d new messages.", "Du hast %2$d neue Nachrichten, %1$s!"));
+    assert.ok(passes("%s has %d", "%1$s hat %2$d"));
+    assert.ok(!passes("%d of %d", "%d"));
+    assert.ok(!passes("%s has %d", "%d hat %s"));
+    assert.ok(!passes("%1$s", "%1$d"));
+    assert.ok(!passes("%1$s and %1$s", "%1$s"));
+    assert.ok(!passes("%.2f", "%.1f"));
+    assert.ok(passes("%<s and %s", "%<s und %s"));
+    assert.ok(passes("100%% done", "100 %% terminé"));
+    assert.ok(!passes("100%% done", "100 % terminé"));
+    assert.ok(!passes("%d%% done", "%d % terminé"));
+    // "% s" in "100% sure" is text unless the value has a real conversion or %%.
+    assert.ok(passes("100% sure", "100 % sûr"));
+    assert.ok(passes("50% off", "sûr à 100 %"));
+    assert.ok(!passes("100% sure", "100 %% sûr"));
+    assert.ok(!passes("Save %s now", "Sauvez % s maintenant"));
+    assert.ok(passes("Line%nbreak", "Ligne%nsaut"));
+  });
+
+  test("markup must come back intact, as often as the source has it", () => {
+    assert.ok(passes(source.messages.styled, "Touchez <b>Enregistrer</b> pour garder <i>vos</i> modifications", context("styled")));
+    assert.ok(passes(source.messages.styled, "<i>Vos</i> modifications: touchez <b>Enregistrer</b>", context("styled")));
+    assert.ok(!passes(source.messages.styled, "Touchez <b>Enregistrer</b> pour garder vos modifications", context("styled")));
+    assert.ok(!passes(source.messages.styled, "Touchez <b>Enregistrer</b> pour <b>garder</b> <i>vos</i> modifications", context("styled")));
+    assert.ok(!passes(source.messages.styled, "Touchez <B>Enregistrer</B> pour garder <i>vos</i> modifications", context("styled")));
+    assert.ok(passes(source.messages.download, 'Télécharger <xliff:g id="size" example="5 MB">%1$s</xliff:g> maintenant', context("download")));
+    assert.ok(!passes(source.messages.download, 'Télécharger <xliff:g id="taille" example="5 Mo">%1$s</xliff:g> maintenant', context("download")));
+    assert.ok(!passes(source.messages.download, "Télécharger %1$s maintenant", context("download")));
+    // A tag the source does not have is caught too, with or without the source's markup.
+    assert.ok(!passes(source.messages.welcome, "<b>Bienvenue</b>", context("welcome")));
+    assert.ok(!passes(source.messages.welcome, "<b>Bienvenue</b>"));
+    // Text that looks like a tag counts, so it stays: "Terms & Conditions <v2>".
+    assert.ok(passes(source.messages.entities, "Conditions &amp; <v2>", context("entities")));
+    assert.ok(!passes(source.messages.entities, "Conditions & v2", context("entities")));
+    // HTML in CDATA is text to aapt2, but must stay as it is.
+    assert.ok(!passes(source.messages.cdata, "Gras et %1$s", context("cdata")));
+    assert.ok(passes("Hi {name}", "Salut {name}"));
+    assert.ok(!passes("Hi {name}", "Salut {nom}"));
+  });
+
+  test("formatted=\"false\" turns the printf check off, given the key", () => {
+    const value = source.messages.not_formatted;
+    assert.ok(passes(value, "50 % de réduction pour les utilisateurs %s", context("not_formatted")));
+    assert.ok(!passes(value, "50 % de réduction pour les utilisateurs %s"));
+    assert.ok(!passes(source.messages.greeting, "Bonjour %1$s", context("greeting")));
+  });
+});
+
+describe("Android locale qualifiers", () => {
+  test("a directory is a locale only when its qualifier is exactly one, as AOSP reads it", () => {
+    const table = {
+      de: "de", fr: "fr", fil: "fil", "pt-rBR": "pt-BR", "zh-rTW": "zh-TW", "en-rGB": "en-GB", "PT-RBR": "pt-BR", "De": "de",
+      "b+sr+Latn": "sr-Latn", "b+es+419": "es-419", "b+zh+Hant+TW": "zh-Hant-TW", "b+de": "de", "b+fil": "fil", "B+SR+LATN": "sr-Latn", "b+pt+BR": "pt-BR",
+      iw: "he", in: "id", ji: "yi", "iw-rIL": "he-IL", "b+iw": "he", he: "he", id: "id", yi: "yi", tl: "tl", no: "no",
+      car: null, night: null, land: null, port: null, v21: null, ldrtl: null, sw600dp: null, mcc310: null, "mcc310-de": null, notnight: null, television: null,
+      "de-land": null, "de-rDE-v21": null, "pt-BR": null, "en-r419": null, "en-rUSA": null, "car-rUS": null, "b+sr+Latn-night": null, "de-b+sr": null,
+      "b+ca+ES+valencia": null, "b+de+1996": null, "b+en+US+GB": null, "b+english": null, "b+": null, "": null, "r": null, "e": null, "deu1": null,
+    };
+    for (const [qualifier, locale] of Object.entries(table)) assert.equal(qualifierLocale(qualifier), locale, qualifier);
+  });
+
+  test("a new directory gets the short form when there is one, and the old code for he, id and yi", () => {
+    const table = {
+      de: "de", "pt-BR": "pt-rBR", pt_br: "pt-rBR", "PT-br": "pt-rBR", "zh-TW": "zh-rTW", fil: "fil", "sr-Latn": "b+sr+Latn", "sr-Latn-RS": "b+sr+Latn+RS",
+      "es-419": "b+es+419", "zh-Hant-TW": "b+zh+Hant+TW", he: "iw", "he-IL": "iw-rIL", id: "in", yi: "ji", iw: "iw", car: "b+car", "yi-Hebr": "b+ji+Hebr",
+      english: null, "de-1996": null, "en-US-posix": null, "": null, "pt-rBR": null,
+    };
+    for (const [locale, qualifier] of Object.entries(table)) assert.equal(localeQualifier(locale), qualifier, locale);
+  });
+
+  test("names round-trip through the directory spelling", () => {
+    for (const name of ["de", "pt-BR", "pt_BR", "sr-Latn", "sr-Latn-RS", "es-419", "zh-Hant-TW", "zh-Hans", "he", "iw", "he-IL", "id", "in", "yi", "ji", "fil", "car", "en-GB", "nb", "no"]) {
+      assert.equal(qualifierLocale(localeQualifier(name)), canonicalLocale(name), name);
+    }
+  });
+
+  test("one locale can have several spellings", () => {
+    assert.equal(canonicalLocale("pt_br"), "pt-BR");
+    assert.equal(canonicalLocale("ZH-hant-tw"), "zh-Hant-TW");
+    assert.equal(canonicalLocale("iw"), "he");
+    assert.equal(canonicalLocale("pt-rBR"), null);
+    for (const [a, b] of [["he", "iw"], ["iw", "b+he"], ["pt-BR", "pt-rBR"], ["pt_BR", "b+pt+BR"], ["id", "in"], ["sr-Latn", "b+sr+Latn"], ["de", "DE"]]) {
+      assert.ok(sameAndroidLocale(a, b), `${a} = ${b}`);
+    }
+    for (const [a, b] of [["he", "yi"], ["pt-BR", "pt"], ["sr-Latn", "sr"], ["night", "night"], ["car", "b+de"]]) {
+      assert.ok(!sameAndroidLocale(a, b), `${a} != ${b}`);
+    }
+  });
+});

@@ -80,14 +80,15 @@ export function parseXml(text, ctx = {}) {
 
   // Decodes entity and character references in `raw`, which starts at offset
   // `at`. Line breaks are already normalized by the caller, so each one in
-  // `raw` is one line of the file.
-  function decode(raw, at) {
-    if (!raw.includes("&")) return raw;
+  // `raw` is one line of the file. `literal` maps the text between
+  // references (attribute values turn tabs and line breaks into spaces).
+  function decode(raw, at, literal = (s) => s) {
+    if (!raw.includes("&")) return literal(raw);
     let out = "";
     let last = 0;
     for (let i = raw.indexOf("&"); i !== -1; i = raw.indexOf("&", last)) {
       const badHere = (message) => fail(ctx, lineAt(at) + (raw.slice(0, i).match(/\n/g)?.length ?? 0), message);
-      out += raw.slice(last, i);
+      out += literal(raw.slice(last, i));
       REFERENCE.lastIndex = i;
       const m = REFERENCE.exec(raw);
       if (!m) badHere('not well-formed XML: an "&" that does not start a reference (write &amp;)');
@@ -104,7 +105,7 @@ export function parseXml(text, ctx = {}) {
       }
       last = i + m[0].length;
     }
-    return out + raw.slice(last);
+    return out + literal(raw.slice(last));
   }
   const lineBreaks = (raw) => raw.replace(/\r\n?/g, "\n");
 
@@ -183,9 +184,9 @@ export function parseXml(text, ctx = {}) {
       i = end + 1;
     } else {
       const element = startTag(i);
-      if (!stack.length && root) bad(i, "not well-formed XML: a second root element");
-      add(element);
-      if (!stack.length && !root) root = element;
+      if (stack.length) add(element);
+      else if (root) bad(i, "not well-formed XML: a second root element");
+      else root = element;
       if (!element.selfClosing) stack.push(element);
       i = element.openEnd;
     }
@@ -228,7 +229,7 @@ export function parseXml(text, ctx = {}) {
       if (raw.includes("<")) bad(j, `not well-formed XML: a "<" in the value of ${attr} (write &lt;)`);
       if (attrs.some((other) => other.name === attr)) bad(start, `not well-formed XML: the attribute ${attr} twice in <${name}>`);
       // Attribute values: line breaks and tabs written as they are become spaces.
-      attrs.push({ name: attr, value: decode(lineBreaks(raw).replace(/[\t\n]/g, " "), j), start, end: j + m[0].length });
+      attrs.push({ name: attr, value: decode(lineBreaks(raw), j, (s) => s.replace(/[\t\n]/g, " ")), start, end: j + m[0].length });
       j += m[0].length;
     }
     const selfClosing = text[j] === "/";
