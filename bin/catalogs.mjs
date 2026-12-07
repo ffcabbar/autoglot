@@ -18,6 +18,10 @@ import { FORMATS, formatForFile, readCatalog } from "./formats/index.mjs";
 import { sameLocale } from "./formats/shared.mjs";
 
 export const LOCALE_PLACEHOLDER = "[locale]";
+// Reserved for several catalog files per locale (one per namespace), which a
+// later version adds. Matched exactly as written, like [locale]: [Namespace]
+// or [ns] are ordinary directory or file names.
+export const NAMESPACE_PLACEHOLDER = "[namespace]";
 // What a file name must hold where the locale goes, for a file to be found as
 // a catalog: a known language, optionally a known script and a known region,
 // joined by "-" or "_" (`de`, `pt-BR`, `pt_BR`, `zh-Hans`, `zh_Hant_TW`).
@@ -172,6 +176,15 @@ export function checkPatternText(pattern) {
   if (at !== -1 && segments.slice(at + 1).includes("..")) {
     throw new Error(`"files" (${pattern}) has ".." after ${LOCALE_PLACEHOLDER}. The path from the locale directory to the file must lead down into it, as in "locales/${LOCALE_PLACEHOLDER}/common.json".`);
   }
+}
+
+// Refuses [namespace] in a path setting as it was written (`setting` names
+// it: "files", --lock-file). This version would take it literally and write
+// a file named [namespace].json or translate.[namespace].lock. Throws a
+// one-line error.
+export function checkNamespaceToken(setting, value) {
+  if (typeof value !== "string" || !value.includes(NAMESPACE_PLACEHOLDER)) return;
+  throw new Error(`${setting} (${value}) contains ${NAMESPACE_PLACEHOLDER}. Several files per locale (one per namespace) are not supported yet in this version: name one catalog file per locale, as in "locales/${LOCALE_PLACEHOLDER}/common.json", and run autoglot once per namespace, each with its own config file and lock file.`);
 }
 
 // Validates a "files" pattern and returns its parts. Throws a one-line error.

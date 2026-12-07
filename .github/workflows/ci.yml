@@ -145,3 +145,70 @@ jobs:
           git log -1 --format=%B | grep -F 'Endpoint:** https://llm.example.invalid/v1'
           grep -F 'Provider:** OpenAI-compatible' "$RUNNER_TEMP/posted-comment.md"
           ! git log -1 --format=%B | grep -F 'simulated-action-key'
+      - name: Prepare a fixture in which one locale fails
+        shell: bash
+        run: |
+          branch="${GITHUB_HEAD_REF:-$GITHUB_REF_NAME}"
+          mkdir -p apps/partial/i18n
+          printf '%s\n' '{"hello":"Hello, {name}!"}' > apps/partial/i18n/en.json
+          printf '%s\n' '{}' > apps/partial/i18n/es.json
+          printf '%s\n' '{}' > apps/partial/i18n/fr.json
+          printf '%s\n' '{"source":"i18n/en.json","messagesDir":"i18n","lockFile":"i18n.lock","model":"claude-sonnet-4-6"}' > apps/partial/translate.config.json
+          git add apps/partial
+          git commit -m 'Add temporary partial failure fixture'
+          git push origin "HEAD:refs/heads/$branch"
+          git rev-parse HEAD > "$RUNNER_TEMP/partial-fixture-head"
+          rm -f "$RUNNER_TEMP/posted-comment.md" "$RUNNER_TEMP/partial-requests.txt"
+      - name: Run composite action with one failing locale
+        id: partial
+        continue-on-error: true
+        uses: ./
+        env:
+          NODE_OPTIONS: --import="${{ github.workspace }}/.github/test/action-provider-partial.mjs"
+          AUTOGLOT_TEST_FAIL_LOCALE: fr
+        with:
+          anthropic-api-key: simulated
+          config: apps/partial/translate.config.json
+      - name: Verify the completed locale was committed and the step failed
+        shell: bash
+        env:
+          PARTIAL_OUTCOME: ${{ steps.partial.outcome }}
+        run: |
+          branch="${GITHUB_HEAD_REF:-$GITHUB_REF_NAME}"
+          test "$PARTIAL_OUTCOME" = failure
+          test "$(sort -u "$RUNNER_TEMP/partial-requests.txt")" = $'es\nfr'
+          test "$(git rev-parse HEAD)" = "$(git ls-remote origin "refs/heads/$branch" | cut -f1)"
+          test "$(git rev-parse HEAD^)" = "$(cat "$RUNNER_TEMP/partial-fixture-head")"
+          test "$(git diff-tree --no-commit-id --name-only -r HEAD)" = $'apps/partial/i18n.lock\napps/partial/i18n/es.json'
+          git show HEAD:apps/partial/i18n/es.json | jq -e '.hello == "Hola, {name}!"'
+          git show HEAD:apps/partial/i18n/fr.json | jq -e '. == {}'
+          git show HEAD:apps/partial/i18n.lock | grep -Fx '  es:'
+          if git show HEAD:apps/partial/i18n.lock | grep -Fx '  fr:' > /dev/null; then
+            echo "::error::The lock records the failed locale."
+            exit 1
+          fi
+          git log -1 --format=%B | grep -F 'The translation run failed. This commit keeps the translations it completed'
+          # No summary is written when a locale fails: neither an earlier
+          # run's summary in the commit message nor a PR comment.
+          if git log -1 --format=%B | grep -F 'Translation run summary' > /dev/null; then
+            echo "::error::The commit message holds the summary of an earlier run."
+            exit 1
+          fi
+          test ! -e "$RUNNER_TEMP/posted-comment.md"
+          git rev-parse HEAD > "$RUNNER_TEMP/partial-commit"
+          rm "$RUNNER_TEMP/partial-requests.txt"
+      - name: Re-run after the failure
+        uses: ./
+        env:
+          NODE_OPTIONS: --import="${{ github.workspace }}/.github/test/action-provider-partial.mjs"
+        with:
+          anthropic-api-key: simulated
+          config: apps/partial/translate.config.json
+      - name: Verify the re-run sent only the failed locale
+        shell: bash
+        run: |
+          test "$(cat "$RUNNER_TEMP/partial-requests.txt")" = fr
+          test "$(git rev-parse HEAD^)" = "$(cat "$RUNNER_TEMP/partial-commit")"
+          test "$(git diff-tree --no-commit-id --name-only -r HEAD)" = $'apps/partial/i18n.lock\napps/partial/i18n/fr.json'
+          git show HEAD:apps/partial/i18n/fr.json | jq -e '.hello == "Bonjour, {name} !"'
+          grep -F 'Translation run summary' "$RUNNER_TEMP/posted-comment.md"

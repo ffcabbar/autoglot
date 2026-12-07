@@ -5,6 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+
+- `[namespace]` in `"files"`, `"source"`, `"messagesDir"` or `"lockFile"`, in `--files`, `--source`, `--messages-dir` or `--lock-file`, or in the Action inputs `files`, `source`, `messages-dir` or `lock-file`, now stops every command (the run, `--check`, `--dry-run`, `--adopt`, `--import-languine`, `add`, `doctor`, `init`, `extract` and the Action's staging step) with exit status 1 and a one-line error saying that several files per locale are not supported yet in this version. Nothing is sent or written. The token is reserved for several files per locale (one per namespace), which a later version adds. Before, it was taken literally: `"files": "public/locales/[locale]/[namespace].json"` with a `source` set wrote `public/locales/de/[namespace].json`, and `"lockFile": "translate.[namespace].lock"` wrote a lock file of that name. It is refused also in a config value that a flag overrides, and only in the value as written: a relative value in a project kept in a directory named `[namespace]` is not refused, while an absolute path that passes through such a directory is. Only the exact token, in lower case, is reserved; `[Namespace]` and other bracketed names, such as Next.js's `app/[lang]/dictionaries/[locale].json`, are read literally as before.
+
+### Fixed
+
+- The Action keeps the translations a run completed before it failed. Before, when one locale failed after others had been translated and written (an HTTP error, a placeholder mismatch, an unreadable target catalog), the commit step was skipped, so the translated catalogs and the lock entries that record them were discarded with the runner and the next run paid for them again. The commit step now also runs after a failed translation step, but not when the workflow is cancelled or when the translation step did not run at all; it stages only the target catalogs and the lock file, as before, and its commit message says that the run failed. The job still fails. No cost comment is posted for such a run. A run that stops on a failed request writes no summary; one that stops on an unreadable target catalog writes its summary first, and that summary follows the note in the commit message. The translation step now deletes the summary an earlier use of the Action in the same job left behind, so the commit never carries another run's summary. A failed run that wrote nothing, not even the lock file, or that stopped on its path settings, ends the commit step with "No translation changes — skipping.", and the error is not printed a second time.
+
 ## [0.8.0] - 2026-12-07
 
 ### Added
