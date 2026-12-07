@@ -13,11 +13,12 @@
 //     can read the placeholders of a value; null means "use the plain {name}
 //     check". A translation passes when one of its readings equals one of
 //     the source's.
-//   checkPlaceholders(source, translation) -> string | null  (optional)
-//     compares the two itself, in place of placeholderSets: null when the
-//     translation keeps the source's placeholders, else the details for the
-//     error. For formats where what a translation may hold depends on the
-//     source.
+//   checkPlaceholders(source, translation, { key, sourceMeta }) -> string | null
+//     (optional) compares the two itself, in place of placeholderSets: null
+//     when the translation keeps the source's placeholders, else the details
+//     for the error. For formats where what a translation may hold depends on
+//     the source, or on the source message itself (its key and the source
+//     file's meta: Android's formatted="false" and inline markup).
 //   promptHint                              (optional) a sentence about the
 //     format's placeholder syntax, added to the system prompt.
 //   allKeys(meta) -> string[]               (optional) every key of a file,
@@ -38,9 +39,16 @@
 //   untranslated: { extension, note }       (optional) a file of that
 //     extension next to the source (Localizable.stringsdict next to
 //     Localizable.strings) holds messages the format does not translate.
+//   untranslatedIn(meta) -> { what, note } | null  (optional) what the
+//     source file itself holds that the format does not translate (Android
+//     <plurals>), for the same one-line note.
+//   sourceLocale(meta) -> string | null     (optional) the language a source
+//     file says it is written in, when its name does not (Android's
+//     <resources tools:locale="en"> in values/).
 
 import { existsSync, readFileSync } from "node:fs";
 import { extname } from "node:path";
+import { android } from "./android.mjs";
 import { arb } from "./arb.mjs";
 import { json } from "./json.mjs";
 import { properties } from "./properties.mjs";
@@ -50,7 +58,7 @@ import { yaml } from "./yaml.mjs";
 
 export { CatalogError } from "./shared.mjs";
 
-export const FORMATS = [json, arb, yaml, properties, strings];
+export const FORMATS = [json, arb, yaml, properties, strings, android];
 export const SUPPORTED_EXTENSIONS = FORMATS.flatMap((format) => format.extensions);
 
 export function formatForFile(path) {
@@ -114,8 +122,12 @@ export function catalogBytes(format, text, meta = null) {
 
 // One line about the files next to the source catalog that hold messages the
 // format does not translate (Localizable.stringsdict next to
-// Localizable.strings), or "". `show` formats a path.
-export function untranslatedNote(format, sourcePath, show = (path) => path) {
+// Localizable.strings), or about what the source file holds that the format
+// does not translate (Android <plurals>), or "". `show` formats a path;
+// `meta` is the source file's, when it has been read.
+export function untranslatedNote(format, sourcePath, show = (path) => path, meta = null) {
+  const inside = meta && format.untranslatedIn ? format.untranslatedIn(meta) : null;
+  if (inside) return `Not translated: ${inside.what} in ${show(sourcePath)} (${inside.note}).`;
   if (!format.untranslated) return "";
   const { extension, note } = format.untranslated;
   const path = sourcePath.slice(0, sourcePath.length - extname(sourcePath).length) + extension;

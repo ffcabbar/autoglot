@@ -4,7 +4,7 @@ import { isForeignTarget } from "../bin/catalogs.mjs";
 import { android, isReference, writeValue } from "../bin/formats/android.mjs";
 import { canonicalLocale, localeQualifier, qualifierLocale, sameAndroidLocale } from "../bin/formats/android-locale.mjs";
 import { CatalogError, checkKeys } from "../bin/formats/index.mjs";
-import { dumpLockYaml, flatten, mergeOrdered, parseLockYaml, setsEqual } from "../bin/helpers.mjs";
+import { dumpLockYaml, flatten, mergeOrdered, parseLockYaml } from "../bin/helpers.mjs";
 import { ADVERSARIAL, rng } from "./fixtures/seeded.mjs";
 
 const XLIFF = 'xmlns:xliff="urn:oasis:names:tc:xliff:document:1.2"';
@@ -475,11 +475,8 @@ test("Android keys and BCP 47 locale names are plain lines of the lock file", ()
 });
 
 describe("Android placeholders", () => {
-  const passes = (from, to, context) => {
-    const a = android.placeholderSets(from, context);
-    const b = android.placeholderSets(to, context);
-    return a.some((x) => b.some((y) => setsEqual(x, y)));
-  };
+  // What translate.mjs asks: null when the translation keeps the placeholders.
+  const passes = (from, to, context) => android.checkPlaceholders(from, to, context) === null;
   const context = (key) => ({ key, sourceMeta: source.meta });
 
   test("printf conversions keep their numbers and types; they may be reordered", () => {

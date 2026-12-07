@@ -11,7 +11,7 @@
 
 import { readFileSync, existsSync, statSync } from "node:fs";
 import { resolve, isAbsolute, dirname, extname, join, basename } from "node:path";
-import { LOCALE_PLACEHOLDER, NAMESPACE_PLACEHOLDER, checkNamespacePattern, checkNamespaceToken, checkPatternText, parseLocaleList, parsePattern } from "./catalogs.mjs";
+import { LOCALE_PLACEHOLDER, NAMESPACE_PLACEHOLDER, checkNamespacePattern, checkNamespaceToken, checkPatternText, defaultSource, parseLocaleList, parsePattern } from "./catalogs.mjs";
 
 /**
  * Walk up from `cwd` looking for `translate.config.json`. Returns the
@@ -172,6 +172,7 @@ export function resolvePaths(args, cwd = process.cwd()) {
   }
   const files = args.files ? resolveAgainst(cwd, args.files) : config?.files || null;
   if (!files) checkLprojSource(...(args.source ? ["--source", args.source] : ['"source"', raw("source")]));
+  if (!files) checkAndroidSource(...(args.source ? ["--source", args.source] : ['"source"', raw("source")]));
   if (files) {
     checkPatternText(args.files ? args.files : config.__rawFiles);
     const pattern = parsePattern(files);
@@ -191,7 +192,7 @@ export function resolvePaths(args, cwd = process.cwd()) {
         : resolve(cwd, "translate.lock");
     return {
       cwd, configPath, config,
-      source: explicitSource || files.replace(LOCALE_PLACEHOLDER, "en"),
+      source: explicitSource || defaultSource(files, pattern),
       messagesDir: pattern.dir, lockFile, files, locales,
     };
   }
@@ -283,6 +284,27 @@ function checkLprojSource(setting, value) {
   throw new Error(setting === "--source"
     ? `--source (${value}) is in an .lproj directory, but "files" is not set. Pass --files=${pattern} (in the Action, the files input), or set "files" in the config, so that each locale's file is found in its own .lproj directory.`
     : `"source" (${value}) is in an .lproj directory, but "files" is not set. Set "files": ${JSON.stringify(pattern)}, so that each locale's file is found in its own .lproj directory.`);
+}
+
+// An .xml source is read as Android string resources, which are found in
+// their values-<qualifier> directories only with "files": in the default
+// layout every locale would be <messagesDir>/<locale>.xml, which Android
+// never reads. Throws a one-line error, with the "files" value to use when
+// the source is in a values directory (res/values/strings.xml).
+// `setting` names the setting ("source" or --source); `value` is the path as
+// written.
+function checkAndroidSource(setting, value) {
+  if (typeof value !== "string" || extname(value).toLowerCase() !== ".xml") return;
+  const parts = value.split(/([\\/])/);
+  const values = parts.length >= 3 && /^values(?:-.+)?$/.test(parts[parts.length - 3]);
+  if (!values) {
+    throw new Error(`${setting} (${value}) is an .xml file, which autoglot reads as Android string resources, but "files" is not set. Set "files" to the values-${LOCALE_PLACEHOLDER} directories of your resources, as in "app/src/main/res/values-${LOCALE_PLACEHOLDER}/strings.xml".`);
+  }
+  parts[parts.length - 3] = `values-${LOCALE_PLACEHOLDER}`;
+  const pattern = parts.join("");
+  throw new Error(setting === "--source"
+    ? `--source (${value}) is an Android resource file, but "files" is not set. Pass --files=${pattern} (in the Action, the files input), or set "files" in the config, so that each locale's file is found in its own values-${LOCALE_PLACEHOLDER} directory.`
+    : `"source" (${value}) is an Android resource file, but "files" is not set. Set "files": ${JSON.stringify(pattern)}, so that each locale's file is found in its own values-${LOCALE_PLACEHOLDER} directory.`);
 }
 
 /**

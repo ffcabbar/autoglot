@@ -317,6 +317,9 @@ function catalogContext(paths, layout, namespace = null) {
     lockFile: paths.lockFile,
     // The source path written into the lock file, relative to it.
     lockSource: relative(dirname(paths.lockFile), paths.source).split(sep).join("/"),
+    // What the format read from the source file besides its messages, once
+    // planCatalog() has read it (for checkPlaceholders).
+    sourceMeta: null,
   };
 }
 
@@ -353,6 +356,7 @@ function planCatalog(ctx) {
     }
     throw error;
   }
+  ctx.sourceMeta = sourceMeta;
   const sourceFlat = flatten(source);
   const lock = loadLock(ctx);
   const sourceFile = statSync(ctx.sourceFile, { bigint: true });
@@ -559,7 +563,7 @@ function planCatalog(ctx) {
   console.log(`[translate] ${ctx.namespace ?? "source"}: ${newDelta.length} new keys, ${changedDelta.length} modified (${newDelta.length + changedDelta.length} total delta)`);
   // A Localizable.stringsdict next to the source is left alone. With several
   // files per locale it is one of the files that are not namespaces.
-  const untranslated = ctx.namespace === null ? untranslatedNote(FORMAT, ctx.sourceFile, displayPath) : "";
+  const untranslated = ctx.namespace === null ? untranslatedNote(FORMAT, ctx.sourceFile, displayPath, sourceMeta) : "";
   if (untranslated) console.log(`[translate] ${untranslated}`);
   // When the format looks to be what stopped translation, that is said
   // instead of suggesting `autoglot add`.
@@ -1169,7 +1173,7 @@ async function translate(ctx, locale, payload, attempt = 1, rateAttempt = 0, usa
     if (FORMAT.checkPlaceholders) {
       // The format compares the two itself (.strings: what a translation of
       // plain text may hold depends on the source).
-      const mismatch = FORMAT.checkPlaceholders(String(payload[key]), translations[key]);
+      const mismatch = FORMAT.checkPlaceholders(String(payload[key]), translations[key], { key, sourceMeta: ctx.sourceMeta });
       if (mismatch !== null) {
         if (attempt >= 2) throw new Error(`${where}: placeholder mismatch on '${key}'. ${mismatch}`);
         return translate(ctx, locale, payload, attempt + 1, rateAttempt, usage);

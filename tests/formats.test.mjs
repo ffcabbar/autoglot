@@ -10,7 +10,7 @@ import { CatalogError, FORMATS, SUPPORTED_EXTENSIONS, checkKeys, formatForFile, 
 import { extractPlaceholders, flatten, mergeOrdered } from "../bin/helpers.mjs";
 import { ADVERSARIAL, KEYS, rng } from "./fixtures/seeded.mjs";
 
-const [json, arb, yaml, properties, strings] = FORMATS;
+const [json, arb, yaml, properties, strings, android] = FORMATS;
 const C = String.fromCharCode;
 
 function rejects(fn, message) {
@@ -23,18 +23,19 @@ function rejects(fn, message) {
 
 describe("format registry", () => {
   test("picks the format from the file extension", () => {
-    assert.deepEqual(SUPPORTED_EXTENSIONS, [".json", ".arb", ".yaml", ".yml", ".properties", ".strings"]);
+    assert.deepEqual(SUPPORTED_EXTENSIONS, [".json", ".arb", ".yaml", ".yml", ".properties", ".strings", ".xml"]);
     assert.equal(formatForFile("messages/en.json"), json);
     assert.equal(formatForFile("lib/l10n/app_en.arb"), arb);
     assert.equal(formatForFile("config/locales/en.yml"), yaml);
     assert.equal(formatForFile("locales/en.YAML"), yaml);
     assert.equal(formatForFile("src/messages.properties"), properties);
     assert.equal(formatForFile("MyApp/en.lproj/Localizable.strings"), strings);
+    assert.equal(formatForFile("app/src/main/res/values/strings.XML"), android);
   });
 
   test("an unknown extension is an error that lists the supported ones", () => {
-    assert.throws(() => formatForFile("res/values/strings.xml"), {
-      message: 'Unsupported catalog file type ".xml" (res/values/strings.xml). Supported: .json, .arb, .yaml, .yml, .properties, .strings.',
+    assert.throws(() => formatForFile("locale/de/LC_MESSAGES/django.po"), {
+      message: 'Unsupported catalog file type ".po" (locale/de/LC_MESSAGES/django.po). Supported: .json, .arb, .yaml, .yml, .properties, .strings, .xml.',
     });
     assert.throws(() => formatForFile("locales/en"), /Unsupported catalog file type "\(no extension\)"/);
   });

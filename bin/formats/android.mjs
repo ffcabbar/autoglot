@@ -637,7 +637,7 @@ function addCounted(set, item) {
 // Text such as "100% sure" holds "% s", a conversion with the space flag.
 // A value whose only conversions have that flag, and that has no %%, is
 // also read without printf, so "100 % sûr" or "sûr à 100 %" match it.
-function placeholderSets(value, context = {}) {
+export function placeholderSets(value, context = {}) {
   const text = String(value);
   const info = context.key !== undefined ? context.sourceMeta?.views?.get(context.key) : undefined;
   const marks = new Set();
@@ -672,15 +672,39 @@ function placeholderSets(value, context = {}) {
   return strong ? [all] : [all, marks];
 }
 
+// translate.mjs asks this in place of placeholderSets, with the message's
+// key and the source file's meta: null when the translation keeps the
+// placeholders, else what each side holds.
+function checkPlaceholders(source, translation, context = {}) {
+  const from = placeholderSets(source, context);
+  const to = placeholderSets(translation, context);
+  if (from.some((a) => to.some((b) => a.size === b.size && [...a].every((item) => b.has(item))))) return null;
+  const shown = (set) => [...set].map((item) => item.replace(/ #\d+$/, "")).join(",");
+  return `source=[${shown(from[0])}] got=[${shown(to[0])}]`;
+}
+
+// <plurals> of the source that a run leaves alone, for one line in the run,
+// its summary and doctor.
+function untranslatedIn(meta) {
+  const names = (meta?.plurals ?? []).filter((entry) => entry.translatable).map((entry) => entry.name);
+  if (!names.length) return null;
+  const listed = names.length > 5 ? `${names.slice(0, 5).join(", ")} and ${names.length - 5} more` : names.join(", ");
+  return {
+    what: `${names.length === 1 ? "the <plurals>" : `${names.length} <plurals>`} ${listed}`,
+    note: "plural groups are not translated yet: each translated file keeps its own <plurals> as they are",
+  };
+}
+
 export const android = {
   name: "android",
   label: "Android strings.xml",
   extensions: [".xml"],
   promptHint: " These are Android string resources. Keep printf placeholders such as %s, %d, %1$s and %2$d with their numbers and letters (use %1$s-style numbers to reorder them), and write %% wherever the source writes %%. Keep XML tags such as <b>, </b> and <xliff:g …>…</xliff:g> exactly as written, and never translate inside <xliff:g>.",
-  placeholderSets,
+  checkPlaceholders,
   allKeys,
   checkTarget,
   sourceLocale,
+  untranslatedIn,
   parse,
   serialize,
 };

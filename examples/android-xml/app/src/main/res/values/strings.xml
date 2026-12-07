@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources xmlns:tools="http://schemas.android.com/tools"
+    xmlns:xliff="urn:oasis:names:tc:xliff:document:1.2"
+    tools:locale="en">
+    <!-- The brand name is never translated. -->
+    <string name="app_name" translatable="false">MyApp</string>
+    <string name="welcome">Welcome to MyApp!</string>
+    <!-- %1$s is the user name, %2$d the number of new messages. -->
+    <string name="greeting">Hello, %1$s! You have %2$d new messages.</string>
+    <string name="save_hint">Don\'t lose your work: tap <b>Save</b>.</string>
+    <string name="download">Download <xliff:g id="size" example="5 MB">%1$s</xliff:g> now</string>
+    <string name="upload_progress">%d%% uploaded</string>
+    <string name="home_title">@string/app_name</string>
+
+    <plurals name="new_messages">
+        <item quantity="one">%d new message</item>
+        <item quantity="other">%d new messages</item>
+    </plurals>
+    <string-array name="sort_orders">
+        <item>Newest first</item>
+        <item>Oldest first</item>
+    </string-array>
+</resources>
