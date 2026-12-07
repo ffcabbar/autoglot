@@ -292,60 +292,83 @@ function encode(text, encoding = null) {
 
 // --- Placeholders ---------------------------------------------------------------
 // printf conversions as Foundation reads them, each with its argument
-// number: the explicit n$, or its place among the unnumbered ones. The
-// length modifier is kept (%ld is not %d); flags, width and precision are
-// free. %% is a percent sign. %#@name@ (a .stringsdict variable) is kept
+// number: the explicit n$, or its place among the unnumbered ones. A * width
+// or precision takes an argument of its own. The length modifier is kept
+// (%ld is not %d); %i is %d; flags, a number width and a number precision
+// are free. %% is a percent sign. %#@name@ (a .stringsdict variable) is kept
 // whole. A % that starts no conversion is read as "%".
-const CONVERSION = /%(?:(%)|(?:(\d+)\$)?(?:#@([^@\s]*)@|([-+ #0']*)(?:\d+|\*)?(?:\.(?:\d+|\*)?)?(hh|h|ll|l|q|L|z|t|j)?([@diouxXeEfFgGaAcCsSpDUO]))|)/g;
+const CONVERSION = /%(?:(%)|(?:(\d+)\$)?(?:#@([^@\s]*)@|([-+ #0']*)(\d+|\*)?(?:\.(\d+|\*)?)?(hh|h|ll|l|q|L|z|t|j)?([@diouxXeEfFgGaAcCsSpDUO]))|)/g;
+const WORD = /[\p{L}\p{N}]/u;
 
-// What the printf reading of a value holds: `conversions`, numbered, with a
-// stray % as "%"; whether it holds %%; whether it is a format string (it
-// holds %% or a conversion without the space flag); and `certain`, the
-// syntax that only a format string holds, as written: %%, %@, a numbered
-// %1$…, %l… and %ll… conversions, and %#@name@.
+// What the printf reading of a value holds: `conversions`, the set of
+// numbered conversions, with a stray % as "%"; whether it holds %%; whether
+// it is a format string (it holds %% or a conversion whose % is not followed
+// by a space); and `certain`, the syntax that only a format string holds, as
+// written. That is %%, %#@name@, a numbered %1$… conversion, and a
+// conversion written directly after the % (no flag, width or precision)
+// that is %@ or is not followed by a letter or digit: %d, %s and %ld are,
+// but not "% lo" in "100 % lokal", "%iger" in "50%iger", "%-a" in Hungarian
+// "50%-a" or "%50li" in Turkish "%50lik".
 function readPrintf(value) {
-  const conversions = [];
+  const conversions = new Set();
   const certain = [];
   let next = 1;
   let percent = false;
   let format = false;
-  for (const match of String(value).matchAll(CONVERSION)) {
-    const [whole, pct, number, variable, flags, length = "", conversion] = match;
+  const text = String(value);
+  for (const match of text.matchAll(CONVERSION)) {
+    const [whole, pct, number, variable, flags, width, precision, length = "", conversion] = match;
     if (pct) {
       percent = format = true;
       certain.push(whole);
       continue;
     }
     if (variable === undefined && conversion === undefined) {
-      conversions.push("%");
+      conversions.add("%");
       continue;
     }
+    if (variable !== undefined) {
+      conversions.add(`%${number ? Number(number) : next++}$#@${variable}@`);
+      format = true;
+      certain.push(whole);
+      continue;
+    }
+    if (width === "*") conversions.add(`%${next++}$*`);
+    if (precision === "*") conversions.add(`%${next++}$.*`);
     const argument = number ? Number(number) : next++;
-    conversions.push(variable !== undefined ? `%${argument}$#@${variable}@` : `%${argument}$${length}${conversion}`);
-    if (variable !== undefined || !flags.includes(" ")) format = true;
-    if (variable !== undefined || number || conversion === "@" || length.startsWith("l")) certain.push(whole);
+    conversions.add(`%${argument}$${length}${conversion === "i" ? "d" : conversion}`);
+    if (flags.includes(" ")) continue;
+    format = true;
+    const plain = !flags && width === undefined && !whole.includes(".");
+    const after = text.codePointAt(match.index + whole.length);
+    const followed = after !== undefined && WORD.test(String.fromCodePoint(after));
+    if (number || (plain && (conversion === "@" || !followed))) certain.push(whole);
   }
-  // A list that counts: %1$@ twice is not %1$@ once.
-  conversions.sort();
-  return { conversions, percent, format, certain };
+  return { conversions: [...conversions].sort(), percent, format, certain };
 }
 
 // Whether a translation keeps the placeholders of its source: null when it
-// does, or the details for the error. A format string (a source with %% or a
-// conversion such as %d) must be translated as a format string with the
-// same conversions: same argument numbers, length modifiers and types, in
-// any order, and no stray %. "100%% secure" must not become "100 % sûr",
-// which would print nothing or garbage after "100 ". Plain text ("Up to 50%
-// off", "100% sure", whose % is followed by a space or starts nothing) may
-// be translated with any %, as in "Bis zu 50%iger Rabatt", "50%-os
-// kedvezmény" or "100 % sûr", as long as the translation holds none of the
-// syntax that only a format string holds: %@, %1$…, %l…, %ll… or %%.
+// does, or the details for the error.
+//
+// A format string (a source with %% or a conversion whose % is not followed
+// by a space, such as %d) must be translated with the same conversions, in
+// any order when numbered: the same argument numbers, length modifiers and
+// types, and * widths, with no stray %. It must hold %% or a conversion too,
+// or no % at all: "100%% secure" may become "100 Prozent sicher" or
+// "آمن 100٪", but not "100 % sûr", which would print nothing or garbage after
+// "100 ".
+//
+// Plain text ("Up to 50% off", "100% sure", whose % is followed by a space
+// or starts nothing) may be translated with % as the language writes it
+// ("Bis zu 50%iger Rabatt", "50%-os kedvezmény", "100 % lokal", "%50lik"),
+// but not with what only a format string holds (see readPrintf): %@, %d,
+// %1$…, %ld, %#@…@ or %%.
 function checkPlaceholders(source, translation) {
   const from = readPrintf(source);
   const to = readPrintf(translation);
   if (!from.format) return to.certain.length ? `source=[] got=[${to.certain.join(",")}] (the source is plain text, not a format string)` : null;
   const same = from.conversions.length === to.conversions.length && from.conversions.every((token, index) => token === to.conversions[index]);
-  if (same && to.format) return null;
+  if (same && (to.format || to.conversions.length === 0)) return null;
   const shown = ({ conversions, percent }) => [...conversions, ...(percent ? ["%%"] : [])].join(",");
   return `source=[${shown(from)}] got=[${shown(to)}]`;
 }

@@ -309,13 +309,25 @@ describe(".strings placeholders", () => {
       ["Download %1$s now", "Téléchargez %1$s maintenant", true],
       ["%.2f km", "%.1f km", true],
       ["%5d items", "%d Artikel", true],
-      ["%1$@ and %1$@", "%1$@", false],
+      ["%d items", "%i Artikel", true],
+      // A numbered argument may be used once or several times.
+      ["%1$@ and %1$@", "%1$@", true],
+      ["%1$@ %2$@", "%1$@ %1$@", false],
+      // A * width or precision takes an argument.
+      ["%*d %@", "%d %@", false],
+      ["%*d %@", "%*d %@", true],
+      ["%.*f km", "%.2f km", false],
       ["%#@files@", "%#@files@", true],
       ["%#@files@", "%#@Dateien@", false],
       // %% is a percent sign; a format string must stay one.
       ["100%% secure", "Sécurisé à 100 %%", true],
       ["100%% secure", "Sécurisé à 100 %", false],
-      ["100%% secure", "Totalement sécurisé", false],
+      // A translation with no % at all cannot misbehave.
+      ["100%% secure", "Totalement sécurisé", true],
+      ["100%% secure", "100 Prozent sicher", true],
+      ["100%% secure", "آمن 100٪", true],
+      ["100%% secure", "100％安全", true],
+      ["%d%% off", "%d％オフ", true],
       ["%d%% done", "%d %% terminé", true],
       ["%d%% done", "%d % terminé", false],
       ["%d%% done", "Fertig: %d %", false],
@@ -340,6 +352,13 @@ describe(".strings placeholders", () => {
       ["Hello", "Hallo (100 %)", true],
       ["Hello", "Hallo %@", false],
       ["Hello", "Hallo %1$s", false],
+      ["Hello", "Hallo %s", false],
+      ["Hello", "Hallo %d!", false],
+      ["100% local", "100% local", true],
+      ["100% local", "100 % lokal", true],
+      ["50% of users", "a felhasználók 50%-a", true],
+      ["Discount 10%", "%10dan fazla", true],
+      ["Up to 50% off", "%50lik indirim", true],
       ["Up to 50% off", "Bis zu %ld Rabatt", false],
       ["Up to 50% off", "Bis zu %lld Rabatt", false],
       ["100% sure", "100 %% sûr", false],
@@ -348,6 +367,41 @@ describe(".strings placeholders", () => {
       ["Hello {name}", "Hallo", true],
     ];
     for (const [source, translation, expected] of cases) assert.equal(passes(source, translation), expected, `${source} → ${translation}`);
+  });
+
+  test("plain text keeps every natural use of %: a generated guard and phrases in fourteen languages", () => {
+    // Words after a percent sign, starting with every letter: "100% local",
+    // "100 % lokal" (also with a no-break or narrow no-break space), Turkish
+    // "%50 indirim", German "50%ige", Hungarian "50%-os", Turkish "%50lik".
+    const letters = [..."abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"];
+    const forms = ["100% ", "100 % ", "100\u00a0% ", "100\u202f% ", "%50 ", "50%", "50%-", "%50"];
+    const refused = [];
+    for (const letter of letters) {
+      for (const form of forms) {
+        // Right after the % (50%ige, %50lik), a word of a few letters; after
+        // a space or a hyphen, any word, one letter included.
+        const words = form.endsWith("%") || form === "%50" ? [`${letter}abc`] : [`${letter}abc`, `${letter}a`, letter];
+        for (const word of words) if (strings.checkPlaceholders("100% X", form + word) !== null) refused.push(form + word);
+      }
+    }
+    assert.deepEqual(refused, []);
+    const phrases = [
+      ["100% free", "100% gratis"], ["Up to 50% off", "Hasta un 50% de descuento"], ["100% local", "100% local"], ["100% ready", "100% listo"], // es
+      ["100% free", "100% livre"], ["Up to 50% off", "Até 50% de desconto"], ["100% legal", "100% legal"], // pt
+      ["100% sure", "100 % sûr"], ["Up to 30% on weekends", "Jusqu'à 30 % le week-end"], ["100% of files", "100 % les fichiers"], ["100% read", "100\u202f% lu"], // fr
+      ["100% safe", "100% sicuro"], ["Up to 50% off", "Fino al 50% di sconto"], ["50% less", "50% libero"], // it
+      ["Up to 50% off", "Bis zu 50%iger Rabatt"], ["100% guaranteed", "100%ige Garantie"], ["100% local", "100 % lokal"], ["50% lighter", "50 % leichter"], // de
+      ["50% discount", "50% korting"], ["100% guaranteed", "100% gegarandeerd"], ["50% more", "50% langer"], // nl
+      ["50% more", "50 % lisää"], ["50% off", "50 %:n alennus"], ["50% less", "50 % liian"], // fi
+      ["50% better", "50% lepiej"], ["50% of people", "50% ludzi"], ["Up to 50% off", "Do 50% taniej"], // pl
+      ["Up to 50% off", "%50'ye varan indirim"], ["50% off", "%50 indirim"], ["Discount 10%", "%10dan fazla"], ["50% discount", "%50lik indirim"], ["100% free", "%100 ücretsiz"], // tr
+      ["50% off", "50%-os kedvezmény"], ["50% of users", "a felhasználók 50%-a"], ["20% of revenue", "a bevétel 20%-e"], ["100% sure", "100%-ig biztos"], // hu
+      ["Up to 50% off", "Скидка до 50%"], ["50% of users", "50% пользователей"], ["50% discount", "50%-ная скидка"], // ru
+      ["50% off", "خصم 50%"], ["50% off", "خصم 50٪"], // ar
+      ["50% off", "50%オフ"], ["100% sure", "100%確実"], // ja
+      ["50% off", "50%折扣"], ["100% free", "100% 免费"], // zh
+    ];
+    for (const [source, translation] of phrases) assert.equal(strings.checkPlaceholders(source, translation), null, `${source} → ${translation}`);
   });
 
   test("a mismatch names what each side holds; plain text is not shown as a format string", () => {
@@ -573,10 +627,10 @@ test(".strings: placeholders are checked as printf, and a stray percent sign is 
 
 test(".strings: plain text with a percent sign is translated with any %, but never into a format string", (t) => {
   const p = project(t, { "translate.config.json": { files: "MyApp/[locale].lproj/Localizable.strings" }, "MyApp/de.lproj/Localizable.strings": "\n" });
-  p.write("MyApp/en.lproj/Localizable.strings", '"sale" = "Up to 50% off";\n"sure" = "100% guaranteed";\n');
-  passed(p.run([], { replies: [{ input: { sale: "Bis zu 50%iger Rabatt", sure: "100%ige Garantie" } }] }));
-  assert.equal(p.read("MyApp/de.lproj/Localizable.strings"), '"sale" = "Bis zu 50%iger Rabatt";\n"sure" = "100%ige Garantie";\n');
-  p.write("MyApp/en.lproj/Localizable.strings", '"sale" = "Up to 60% off";\n"sure" = "100% guaranteed";\n');
+  p.write("MyApp/en.lproj/Localizable.strings", '"sale" = "Up to 50% off";\n"sure" = "100% guaranteed";\n"local" = "100% local";\n');
+  passed(p.run([], { replies: [{ input: { sale: "Bis zu 50%iger Rabatt", sure: "100%ige Garantie", local: "100 % lokal" } }] }));
+  assert.equal(p.read("MyApp/de.lproj/Localizable.strings"), '"sale" = "Bis zu 50%iger Rabatt";\n"sure" = "100%ige Garantie";\n"local" = "100 % lokal";\n');
+  p.write("MyApp/en.lproj/Localizable.strings", '"sale" = "Up to 60% off";\n"sure" = "100% guaranteed";\n"local" = "100% local";\n');
   const bad = { input: { sale: "Bis zu %@ Rabatt" } };
   const result = failed(p.run([], { replies: [bad, bad] }));
   assert.match(result.stderr, /placeholder mismatch on 'sale'\. source=\[\] got=\[%@\] \(the source is plain text, not a format string\)/);
