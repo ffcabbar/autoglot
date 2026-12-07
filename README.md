@@ -36,8 +36,8 @@ With Node.js 20 or newer, create an empty directory and preview German translati
 ```bash
 mkdir autoglot-demo
 cd autoglot-demo
-npx --yes autoglot@0.9.0 init --locales=de
-npx --yes autoglot@0.9.0 --dry-run
+npx --yes autoglot@0.10.0 init --locales=de
+npx --yes autoglot@0.10.0 --dry-run
 ```
 
 `init` creates the English and German JSON catalogs and `translate.config.json`. It also generates a GitHub workflow file that you can ignore for local use. The dry run exits with status `0` and includes these lines for the fresh starter catalog.
@@ -50,7 +50,7 @@ npx --yes autoglot@0.9.0 --dry-run
 To check whether translations are up to date, run this separately.
 
 ```bash
-npx --yes autoglot@0.9.0 --check
+npx --yes autoglot@0.10.0 --check
 ```
 
 On this fresh catalog, the check prints `Locales needing updates: de` and exits with status `1` because the German translations are pending. Both commands leave the catalogs and lock file untouched.
@@ -60,7 +60,7 @@ On this fresh catalog, the check prints `Locales needing updates: de` and exits 
 When you're ready to translate, edit `messages/en.json`, set `ANTHROPIC_API_KEY` in your environment, and run the CLI without a preview flag. This sends requests to Anthropic and can incur API charges.
 
 ```bash
-npx --yes autoglot@0.9.0
+npx --yes autoglot@0.10.0
 ```
 
 To translate with a different provider, see [Providers](#providers).
@@ -69,7 +69,7 @@ For a dry run with existing catalogs, see the [basic example](https://github.com
 
 ### Set up an existing app
 
-Run `npx autoglot init` in your app directory and choose your target locales. To set them without prompts, use `npx --yes autoglot@0.9.0 init --locales=de,pt-BR`. Setup creates missing files and skips existing paths. Add `--install` to install the suggested runtime libraries. If that install fails, unattended setup exits with an error after printing the retry command.
+Run `npx autoglot init` in your app directory and choose your target locales. To set them without prompts, use `npx --yes autoglot@0.10.0 init --locales=de,pt-BR`. Setup creates missing files and skips existing paths. Add `--install` to install the suggested runtime libraries. If that install fails, unattended setup exits with an error after printing the retry command.
 
 If the app already has translated catalogs, run `npx autoglot --adopt` before the first translation run. Without it, the first run translates every key again and overwrites them. See [Adopting existing translations](#adopting-existing-translations).
 
@@ -717,7 +717,7 @@ Add them to `glossary` in `translate.config.json`. They'll be passed to the mode
 - [x] Adopt existing translations into the lock without translating them again (`--adopt`, 0.7.0)
 - [x] One directory per locale with one catalog file each (`locales/[locale]/translation.json`, 0.8.0)
 - [x] Several files per locale, one per namespace (`public/locales/[locale]/[namespace].json`, 0.9.0)
-- [x] Apple `.strings` in `[locale].lproj` directories (unreleased)
+- [x] Apple `.strings` in `[locale].lproj` directories (0.10.0)
 - [ ] More formats — PO, `.xcstrings` / `.stringsdict`, Android XML, XLIFF
 - [ ] Namespaces in subdirectories of a locale directory (`locales/en/admin/users.json`) and the file name form `locales/[namespace].[locale].json`
 - [ ] Provider-fallback chain
@@ -728,7 +728,7 @@ See the [roadmap](ROADMAP.md) for upcoming work and the [open issues](https://gi
 
 Issues, PRs, and bug reports welcome. The codebase is intentionally tiny:
 
-- `bin/translate.mjs` (≈ 1,750 lines) — the translation engine
+- `bin/translate.mjs` (≈ 1,770 lines) — the translation engine
 - `bin/formats/` — one module per catalog format (JSON, ARB, YAML, `.properties`, `.strings`)
 - `bin/providers/` — one small module per wire format (Anthropic, OpenAI Responses, OpenAI-compatible Chat Completions, Gemini) plus the preset list
 - `bin/helpers.mjs` — pure helpers

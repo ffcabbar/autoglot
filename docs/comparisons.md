@@ -14,18 +14,18 @@ Plain-English comparison so people choosing between tools can pick fast. Pasteab
 | What you run | `npx autoglot` and nothing else | A Next.js app on your own Vercel account with a Postgres database, plus the CLI |
 | Setup | Set your provider key (`ANTHROPIC_API_KEY` by default), run the CLI | Deploy the app, turn on Deployment Protection, `languine login --url <your deployment>`, `languine init` |
 | Credentials | Your provider API key | A `LANGUINE_API_KEY` you choose at deploy time; model calls go through Vercel AI Gateway |
-| Source size | ~7,800 lines across 32 `.mjs` files in `bin/` | Monorepo: web app, CLI, Action, SDK |
+| Source size | ~8,300 lines across 33 `.mjs` files in `bin/` | Monorepo: web app, CLI, Action, SDK |
 | npm dependencies | 0 | 30 in the CLI package |
-| File formats | JSON, ARB, YAML (a documented subset), Java `.properties`; one file per locale, or several files per locale (one per namespace) | 17 parsers (JSON, YAML, PO, XLIFF, Xcode strings, Android XML, ARB, Markdown/MDX, ...) |
+| File formats | JSON, ARB, YAML (a documented subset), Java `.properties`, Apple `.strings`; one file per locale, or several files per locale (one per namespace) | 17 parsers (JSON, YAML, PO, XLIFF, Xcode strings, Android XML, ARB, Markdown/MDX, ...) |
 | Lock file | YAML, md5 per source key | YAML, md5 per source key, grouped by file |
 | Provider | Anthropic by default. OpenAI, Gemini, xAI, DeepSeek, OpenRouter, Groq, Mistral, Together AI, Ollama and OpenAI-compatible endpoints are selectable | One configurable model through Vercel AI Gateway (default `openai/gpt-4.1`) |
 | GitHub Action | yes, runs the CLI in the job | yes, sends strings to your deployment |
 | Bot commits + PR comment | yes | commits to the branch or opens a pull request |
 | Dashboard | none | yes, on your deployment |
 | Migration path | `npx autoglot --import-languine` | n/a |
-| Best for | apps with JSON, ARB, YAML or `.properties` catalogs that want no server to run | teams that need many file formats or a dashboard, and are fine running a Vercel deployment |
+| Best for | apps with JSON, ARB, YAML, `.properties` or `.strings` catalogs that want no server to run | teams that need many file formats or a dashboard, and are fine running a Vercel deployment |
 
-**Pick autoglot if:** you ship JSON, ARB, YAML or `.properties` locale files and want nothing to deploy: no server, no database, no login. One `npx` command and your own provider key.
+**Pick autoglot if:** you ship JSON, ARB, YAML, `.properties` or `.strings` locale files and want nothing to deploy: no server, no database, no login. One `npx` command and your own provider key.
 
 **Pick Languine if:** you have iOS/Android native apps, `.strings`, Android XML, PO, or Markdown content to translate, you want a dashboard, or you already run your stack on Vercel.
 
@@ -68,7 +68,7 @@ Plain-English comparison so people choosing between tools can pick fast. Pasteab
 | GitHub Action with bot commits | yes (built-in) | not built-in |
 | PR cost summary | yes | no |
 | Lock file diffing | yes | similar |
-| File formats | JSON, ARB, YAML, Java `.properties` | i18next-style JSON |
+| File formats | JSON, ARB, YAML, Java `.properties`, Apple `.strings` | i18next-style JSON |
 | Dependencies | 0 | several |
 | Setup | one workflow file | a workflow plus per-provider config |
 
@@ -105,7 +105,7 @@ autoglot vs Languine — open-source i18n translation bot comparison
 
 **Meta description:**
 ```
-autoglot is a zero-dependency alternative to Languine with nothing to deploy. JSON, ARB, YAML and .properties catalogs, a GitHub Action, your own provider key.
+autoglot is a zero-dependency alternative to Languine with nothing to deploy. JSON, ARB, YAML, .properties and Apple .strings catalogs, a GitHub Action, your own provider key.
 ```
 
 Repeat this pattern for each comparison page (`vs-lokalise`, `vs-crowdin`, etc.) at Stage 3. These pages rank for buying-intent queries.
