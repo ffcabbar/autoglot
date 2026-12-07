@@ -11,7 +11,7 @@
 //                  public/locales/[locale]/common.json
 // The format comes from the extension (see ./formats/index.mjs).
 
-import { existsSync, lstatSync, readFileSync, readdirSync, statSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, readdirSync, readlinkSync, statSync } from "node:fs";
 import { basename, dirname, extname, join, sep } from "node:path";
 import { flatten, parseLockYaml } from "./helpers.mjs";
 import { FORMATS, formatForFile, readCatalog } from "./formats/index.mjs";
@@ -129,6 +129,20 @@ export function sameFile(a, b) {
   } catch {
     return false;
   }
+}
+
+// One line on why a catalog cannot be written, from what a layout's
+// blockedPath() returns. `show` formats a path; `verb` is "written" or "created".
+export function blockedMessage({ path, reason }, target, show = (p) => p, verb = "written") {
+  if (reason === "directory") return `${show(target)} is a directory, not a catalog file. Move it out of the way and run again.`;
+  if (reason === "link") {
+    let to = "a path";
+    try {
+      to = readlinkSync(path);
+    } catch { /* gone in the meantime */ }
+    return `${show(path)} is a symbolic link to ${to}, which does not exist, so ${show(target)} cannot be ${verb}. Create what it points to or remove the link, and run again.`;
+  }
+  return `${show(path)} is a file, not a directory, so ${show(target)} cannot be ${verb}. Move it out of the way and run again.`;
 }
 
 // What `init` and `doctor` say about them.
@@ -355,21 +369,26 @@ export function catalogLayout({ source, messagesDir, files = null, locales = nul
     isSource: (locale, sourcePath) => (localeDirs
       ? pathFor(locale).toLowerCase() === sourcePath.toLowerCase() || (directoryOf(sourcePath) !== null && sameLocale(directoryOf(sourcePath), locale))
       : basename(pathFor(locale)) === basename(sourcePath)),
-    // With one directory per locale: the part of the path to the catalog of
-    // `locale` that is there but is not a directory (a file named "de" where
-    // the directory de/ belongs), or null. The file cannot be written then.
+    // With one directory per locale: why the catalog of `locale` cannot be
+    // written, as { path, reason }, or null. The reason is "file" (a file
+    // named de where the directory de/ belongs), "link" (a symbolic link
+    // there to something that does not exist) or "directory" (a directory
+    // where the catalog file belongs). A catalog file that is a link is
+    // written through the link, as in the other layouts.
     blockedPath: (locale) => {
       if (!localeDirs) return null;
-      for (let index = 0; index < rest.length; index++) {
-        const path = join(dir, locale, ...rest.slice(0, index));
-        let entry;
-        try {
-          entry = statSync(path, { throwIfNoEntry: false });
-        } catch {
-          return null;
+      try {
+        for (let index = 0; index <= rest.length; index++) {
+          const path = join(dir, locale, ...rest.slice(0, index));
+          const entry = lstatSync(path, { throwIfNoEntry: false });
+          if (!entry) return null;
+          const target = entry.isSymbolicLink() ? statSync(path, { throwIfNoEntry: false }) : entry;
+          if (index === rest.length) return target?.isDirectory() ? { path, reason: "directory" } : null;
+          if (!target) return { path, reason: "link" };
+          if (!target.isDirectory()) return { path, reason: "file" };
         }
-        if (!entry) return null;
-        if (!entry.isDirectory()) return path;
+      } catch {
+        return null;
       }
       return null;
     },

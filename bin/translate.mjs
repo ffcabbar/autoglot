@@ -60,7 +60,7 @@ import {
   setOwn,
 } from "./helpers.mjs";
 import { resolvePaths } from "./config.mjs";
-import { catalogLayout, isForeignTarget, isLocaleName, noTargetsMessage } from "./catalogs.mjs";
+import { blockedMessage, catalogLayout, isForeignTarget, isLocaleName, noTargetsMessage } from "./catalogs.mjs";
 import { CatalogError, SUPPORTED_EXTENSIONS, holdsJson, readCatalog } from "./formats/index.mjs";
 import { json as JSON_FORMAT } from "./formats/json.mjs";
 import { sameLocale } from "./formats/shared.mjs";
@@ -460,11 +460,12 @@ async function run() {
     const targetPath = catalogPath(locale);
     let existing = {};
     let existingMeta = null;
-    // One directory per locale: a file where the locale's directory belongs
+    // One directory per locale: a file where the locale's directory belongs,
+    // a link there to nothing, or a directory where the catalog file belongs
     // is reported and left alone, before anything is paid for.
     const blocked = CATALOGS.blockedPath(locale);
     if (blocked) {
-      console.error(`[translate] ${displayPath(blocked)} is a file, not a directory, so ${displayPath(targetPath)} cannot be written. Move it out of the way and run again.`);
+      console.error(`[translate] ${blockedMessage(blocked, targetPath, displayPath)}`);
       unreadable.push(locale);
       return null;
     }

@@ -190,12 +190,23 @@ describe("one directory per locale: which directories are catalogs", () => {
 
   test("a file where a locale directory belongs is reported by path", (t) => {
     const dir = scratch(t, { "locales/en/translation.json": "{}", "locales/de": "not a directory", "nested/en/sub/x.yml": "a: b\n", "nested/fr/sub": "file" });
-    assert.equal(layoutOf(dir).blockedPath("de"), join(dir, "locales", "de"));
+    assert.deepEqual(layoutOf(dir).blockedPath("de"), { path: join(dir, "locales", "de"), reason: "file" });
     assert.deepEqual(layoutOf(dir).list(), ["en"]);
     const nested = catalogLayout({ source: join(dir, "nested", "en", "sub", "x.yml"), messagesDir: join(dir, "nested"), files: join(dir, "nested", "[locale]", "sub", "x.yml") });
     assert.equal(nested.sourceLocale, "en");
-    assert.equal(nested.blockedPath("fr"), join(dir, "nested", "fr", "sub"));
+    assert.deepEqual(nested.blockedPath("fr"), { path: join(dir, "nested", "fr", "sub"), reason: "file" });
     assert.equal(nested.pathFor("fr"), join(dir, "nested", "fr", "sub", "x.yml"));
+  });
+
+  test("a directory where the catalog file belongs, or a link to nothing where a locale directory belongs, is reported", (t) => {
+    const dir = scratch(t, { "locales/en/translation.json": "{}", "locales/es/translation.json": null, "locales/fr/translation.json": "{}" });
+    symlinkSync(join(dir, "missing"), join(dir, "locales", "ja"), "junction");
+    const layout = layoutOf(dir);
+    assert.deepEqual(layout.blockedPath("es"), { path: join(dir, "locales", "es", "translation.json"), reason: "directory" });
+    assert.deepEqual(layout.blockedPath("ja"), { path: join(dir, "locales", "ja"), reason: "link" });
+    assert.equal(layout.blockedPath("fr"), null);
+    // The directory where the file belongs is listed, so the run can report it; the link to nothing is not.
+    assert.deepEqual(layout.list(), ["en", "es", "fr"]);
   });
 
   test("a source outside the pattern has no locale; the file name layouts answer as before", (t) => {
@@ -536,6 +547,48 @@ test("doctor and the adopt hint do not count links to the source as targets, as 
   const flat = cli(q, "doctor");
   assert.match(flat.stdout, /1 target locale: de\n/);
   assert.match(flat.stdout + flat.stderr, /1 target catalog already holds translations \(de\)/);
+});
+
+test("JSON: a directory where a catalog file belongs is reported in one line and kept pending; the others go ahead", (t) => {
+  const p = i18next(t);
+  mkdirSync(join(p.cwd, "locales", "es", "translation.json"), { recursive: true });
+  const line = new RegExp(`^\\[translate\\] ${escape(shown("locales/es/translation.json"))} is a directory, not a catalog file\\. Move it out of the way and run again\\.$`, "m");
+  const plan = failed(p.run(["--dry-run"]));
+  assert.match(plan.stderr, line);
+  assert.doesNotMatch(plan.stderr, /EISDIR|\n\s+at /);
+  const result = failed(p.run([], { replies: [{ tag: "T" }, { tag: "T" }] }));
+  assert.match(result.stderr, line);
+  assert.match(result.stderr, /1 target catalog could not be read and was left untouched: es\./);
+  assert.deepEqual(Object.keys(sent(p)).sort(), ["de", "pt_BR"]);
+  // es is pending, so the shared hashes wait for it and the others record their own.
+  assert.deepEqual([p.lock().hashes.footer, p.lock().localeHashes.de.footer, p.lock().localeHashes.pt_BR.footer], [undefined, hash("Bye"), hash("Bye")]);
+  assert.match(failed(p.run(["--check", "--locales=es"])).stderr, line);
+  passed(p.run(["--check", "--locales=de"]));
+  const added = cli(p, "add", "es");
+  assert.equal(added.status, 1, added.stdout + added.stderr);
+  assert.match(added.stdout + added.stderr, new RegExp(`${escape(shown("locales/es/translation.json"))} is a directory, not a catalog file\\.`));
+});
+
+test('JSON: a link to nothing where a listed locale\'s directory belongs is reported before anything is paid for', (t) => {
+  const p = i18next(t, { "translate.config.json": { files: "locales/[locale]/translation.json", locales: ["de", "ja"] } });
+  symlinkSync(join(p.cwd, "missing"), join(p.cwd, "locales", "ja"), "junction");
+  const line = new RegExp(`^\\[translate\\] ${escape(shown("locales/ja"))} is a symbolic link to .*missing, which does not exist, so ${escape(shown("locales/ja/translation.json"))} cannot be written\\. Create what it points to or remove the link, and run again\\.$`, "m");
+  for (const args of [["--dry-run"], ["--locales=ja"]]) {
+    const result = failed(p.run(args, { replies: [] }));
+    assert.match(result.stderr, line);
+    assert.doesNotMatch(result.stderr, /ENOENT|\n\s+at /);
+  }
+  assert.deepEqual(p.requests(), []);
+  const result = failed(p.run([], { replies: [{ tag: "T" }] }));
+  assert.match(result.stderr, line);
+  assert.deepEqual(Object.keys(sent(p)), ["de"]);
+  assert.equal(p.exists("missing"), false);
+  // The lock is saved for de; ja stays pending.
+  assert.equal(p.lock().localeHashes.de.footer, hash("Bye"));
+  passed(p.run(["--check", "--locales=de"]));
+  const added = cli(p, "add", "ja");
+  assert.equal(added.status, 1, added.stdout + added.stderr);
+  assert.match(added.stdout + added.stderr, /is a symbolic link to .*missing, which does not exist, so .* cannot be created\./);
 });
 
 // --- YAML: Rails, with the locale root from the directory ---------------------

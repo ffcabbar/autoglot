@@ -9,7 +9,7 @@ import { writeFileSync, existsSync, mkdirSync } from "node:fs";
 import { join, relative, basename, dirname } from "node:path";
 import { info, ok, warn, err, step } from "./prompts.mjs";
 import { resolvePaths, parseSharedFlags } from "./config.mjs";
-import { catalogLayout, isLocaleName } from "./catalogs.mjs";
+import { blockedMessage, catalogLayout, isLocaleName } from "./catalogs.mjs";
 import { readCatalog } from "./formats/index.mjs";
 
 export async function run(argv = []) {
@@ -80,19 +80,17 @@ export async function run(argv = []) {
       continue;
     }
     const displayPath = relative(cwd, localePath) || localePath;
+    const blocked = layout.blockedPath(code);
+    if (blocked) {
+      err(blockedMessage(blocked, localePath, (path) => relative(cwd, path) || path, "created"));
+      process.exit(1);
+    }
     if (existsSync(localePath)) {
       info(`${displayPath} already exists — leaving it alone.`);
       already++;
       continue;
     }
-    if (layout.localeDirs) {
-      const blocked = layout.blockedPath(code);
-      if (blocked) {
-        err(`${relative(cwd, blocked) || blocked} is a file, not a directory, so ${displayPath} cannot be created. Move it out of the way and run again.`);
-        process.exit(1);
-      }
-      mkdirSync(dirname(localePath), { recursive: true });
-    }
+    if (layout.localeDirs) mkdirSync(dirname(localePath), { recursive: true });
     writeFileSync(localePath, layout.format.serialize({}, { meta: null, sourceMeta, locale: code }));
     ok(displayPath);
     if (layout.allowlist && !layout.allowlist(code)) {
