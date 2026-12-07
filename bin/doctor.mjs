@@ -7,7 +7,7 @@ import { readFileSync, existsSync, readdirSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
 import { ok, warn, err, info, step } from "./prompts.mjs";
 import { resolvePaths, parseSharedFlags, findRepoRoot } from "./config.mjs";
-import { adoptHint, catalogLayout, excludedNote, isForeignTarget, leftoverLockNote, namespaceAdoptHints, nestedDirectoriesNote, noTargetsMessage, orphansNote, sameFile, unadoptedTargets } from "./catalogs.mjs";
+import { adoptHint, catalogLayout, excludedNote, isForeignTarget, leftoverLock, namespaceAdoptHints, nestedDirectoriesNote, noTargetsMessage, orphansNote, sameFile, unadoptedTargets } from "./catalogs.mjs";
 import { readCatalog } from "./formats/index.mjs";
 import { parseLockYaml } from "./helpers.mjs";
 import { GENERIC_KEY_ENV, keyNames, resolveApiKey, resolveProvider } from "./providers/index.mjs";
@@ -246,8 +246,9 @@ function checkNamespaces(layout, paths, cwd, { w, e }) {
   ok(`Catalog format ${layout.format.label}, several files per locale named ${layout.pattern} in ${show(layout.dir)}/: ${namespaces.length} namespace${namespaces.length === 1 ? "" : "s"} (${namespaces.join(", ")}).`);
   if (excluded.length) info(excludedNote(layout, excluded, show));
   if (nested.length) w(nestedDirectoriesNote(nested, show));
-  const leftover = leftoverLockNote({ layout, namespaces, cwd, configPath: paths.config ? paths.configPath : null, show });
-  if (leftover) e(leftover.replace(/ Nothing was sent or written\.$/, ""));
+  const leftover = leftoverLock({ layout, namespaces, cwd, configPath: paths.config ? paths.configPath : null, show });
+  if (leftover.stop) e(leftover.stop.replace(/ Nothing was sent or written\.$/, ""));
+  if (leftover.note) info(leftover.note);
 
   const catalogs = layout.readCatalogs(namespaces);
   for (const { name, source } of catalogs) {
@@ -284,9 +285,8 @@ function checkNamespaces(layout, paths, cwd, { w, e }) {
   } else {
     ok(`${targets.length} target locale${targets.length === 1 ? "" : "s"}: ${targets.join(", ")}`);
   }
-  for (const { ns, locales } of namespaceAdoptHints(layout)) {
-    const missing = !existsSync(layout.lockFor(ns));
-    w(`Namespace ${ns}: ${adoptHint(locales)}${missing ? ` Until then, or until an empty ${show(layout.lockFor(ns))} is created, the run stops before it sends anything.` : ""}`);
+  for (const { ns, locales, missing } of namespaceAdoptHints(layout)) {
+    w(`Namespace ${ns}: ${adoptHint(locales)} Until then${missing ? `, or until an empty ${show(layout.lockFor(ns))} is created,` : ""} the run stops before it sends anything.`);
   }
 
   for (const ns of namespaces) {

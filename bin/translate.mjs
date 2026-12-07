@@ -39,7 +39,7 @@
 //   --adopt                     Record the translations already in the target
 //                               files as current. No AI call, no catalog writes.
 
-import { readFileSync, writeFileSync, existsSync, mkdirSync, statSync, lstatSync, readdirSync, readlinkSync, accessSync, constants as fsConstants } from "node:fs";
+import { readFileSync, writeFileSync, existsSync, mkdirSync, statSync, lstatSync, readdirSync, readlinkSync, renameSync, rmSync, accessSync, constants as fsConstants } from "node:fs";
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { tmpdir } from "node:os";
 import {
@@ -62,7 +62,7 @@ import {
   setOwn,
 } from "./helpers.mjs";
 import { resolvePaths } from "./config.mjs";
-import { blockedMessage, catalogLayout, excludedNote, isForeignTarget, isLocaleName, leftoverLockNote, nestedDirectoriesNote, noTargetsMessage, orphansNote, unadoptedTargets } from "./catalogs.mjs";
+import { blockedMessage, catalogLayout, excludedNote, isForeignTarget, isLocaleName, leftoverLock, nestedDirectoriesNote, noTargetsMessage, orphansNote, emptyLockFile, unrecordedTargets } from "./catalogs.mjs";
 import { CatalogError, SUPPORTED_EXTENSIONS, holdsJson, readCatalog } from "./formats/index.mjs";
 import { json as JSON_FORMAT } from "./formats/json.mjs";
 import { sameLocale } from "./formats/shared.mjs";
@@ -672,8 +672,9 @@ async function run(ctx) {
 async function runNamespaces() {
   const layout = CATALOGS;
   const { namespaces, excluded, nested } = namespaceSources(layout);
-  const leftover = leftoverLockNote({ layout, namespaces, cwd: CWD, configPath: __paths.config ? __paths.configPath : null, show: displayPath });
-  if (leftover) throw new Fatal(leftover);
+  const leftover = leftoverLock({ layout, namespaces, cwd: CWD, configPath: __paths.config ? __paths.configPath : null, show: displayPath });
+  if (leftover.stop) throw new Fatal(leftover.stop);
+  if (leftover.note) console.log(`[translate] ${leftover.note}`);
   if (excluded.length) console.log(`[translate] ${excludedNote(layout, excluded, displayPath)}`);
   const nestedNote = nested.length ? nestedDirectoriesNote(nested, displayPath) : "";
   if (nestedNote) console.warn(`[translate] ${nestedNote}`);
@@ -716,18 +717,20 @@ async function runNamespaces() {
     return;
   }
 
-  // A namespace with no lock file yet whose targets already hold translations:
-  // a run would translate all of them again and overwrite them. Every target
-  // counts, also one that --locales leaves out: once a run of another locale
-  // writes the lock file, nothing would stop the next run.
-  const firstContact = units.filter(({ ctx }) => !existsSync(ctx.lockFile)).map((unit) => ({
+  // Targets that hold translations their namespace's lock file records
+  // nothing of: a run would translate all of them again and overwrite them.
+  // Decided for each namespace and locale, so a lock file that --adopt wrote
+  // for some locales still guards the others. Every target counts, also one
+  // that --locales leaves out: once a run of another locale writes the lock
+  // file, nothing would stop the next run. An empty lock file starts its
+  // namespace from scratch.
+  const firstContact = units.filter(({ ctx }) => !emptyLockFile(ctx.lockFile)).map((unit) => ({
     ctx: unit.ctx,
-    locales: unadoptedTargets({ layout: unit.ctx.layout, lockFile: unit.ctx.lockFile, source: { messages: unit.source, meta: unit.sourceMeta }, sourcePath: unit.ctx.sourceFile }),
+    locales: unrecordedTargets({ layout: unit.ctx.layout, lock: unit.lock, source: { messages: unit.source, meta: unit.sourceMeta }, sourcePath: unit.ctx.sourceFile }),
   })).filter(({ locales }) => locales.length);
-  const firstContactNames = firstContact.map(({ ctx }) => `${ctx.namespace} (${displayPath(ctx.lockFile)})`);
-  const firstContactFiles = firstContact.flatMap(({ ctx, locales }) => locales.map((locale) => ctx.label(locale)));
+  const firstContactFiles = listed(firstContact.map(({ ctx, locales }) => `${listed(locales.map((locale) => ctx.label(locale)))} (${displayPath(ctx.lockFile)})`));
   const firstContactReport = firstContact.length
-    ? `No lock file yet for ${listed(firstContactNames)}, but target files already hold translations (${firstContactFiles.join(", ")}). A run stops until \`npx autoglot --adopt\` records them as current, or until an empty lock file is created to translate them again.`
+    ? `Target files already hold translations that their lock file does not record: ${firstContactFiles}. A run stops until \`npx autoglot --adopt\` records them as current, or, for a namespace that has no lock file yet, until an empty one is created to translate it again.`
     : "";
 
   if (args.check) {
@@ -755,7 +758,7 @@ async function runNamespaces() {
 
   const dryRun = Boolean(args["dry-run"]);
   if (firstContact.length && !dryRun) {
-    throw new Fatal(`No lock file yet for ${listed(firstContactNames)}, but target files already hold translations (${firstContactFiles.join(", ")}): this run would translate every key again and overwrite them. Run \`npx autoglot --adopt\` first to record them as current, or create an empty lock file to translate them again. Nothing was sent or written.`);
+    throw new Fatal(`Target files already hold translations that their lock file does not record: ${firstContactFiles}. This run would translate every key again and overwrite them. Run \`npx autoglot --adopt\` first to record them as current, or, for a namespace that has no lock file yet, create an empty one to translate it again. Nothing was sent or written.`);
   }
   if (firstContactReport) console.log(`[translate] ${firstContactReport}`);
   const { perLocale, skipped, totalIn, totalOut, totalCost, endpointShown } = await translateUnits(units, dryRun);
@@ -929,7 +932,10 @@ async function translateUnits(units, dryRun) {
   // (parallel completion order would otherwise scramble it).
   perLocale.sort((a, b) => (a.namespace ?? "").localeCompare(b.namespace ?? "") || a.locale.localeCompare(b.locale));
 
-  // Each catalog saves its lock file with the targets it completed.
+  // Each catalog saves its lock file with the targets it completed. One lock
+  // file that cannot be written does not keep the others from recording
+  // what was paid for: the first such error is thrown once all are saved.
+  let saveError;
   for (const unit of dryRun ? [] : units) {
     const { ctx, lock, discovered, targets, foreign, plans, sourceForLocale, sourceHashes, removed, unread } = unit;
     const completed = new Map(results.filter((result) => result?.[0] === unit).map(([, locale, keys]) => [locale, keys]));
@@ -942,12 +948,16 @@ async function translateUnits(units, dryRun) {
           console.log(`[translate] ${displayPath(ctx.lockFile)} left unchanged: this run found no target catalog it could read, and saving the lock would drop the hashes it records for keys the source does not have.`);
         }
       } catch (error) {
-        if (!failure) throw error;
+        if (!failure && !saveError) {
+          saveError = error;
+          continue;
+        }
         console.error(`[translate] Could not save translation progress: ${error.message}`);
       }
     }
   }
   if (failure) throw failure.reason;
+  if (saveError) throw saveError;
   return { perLocale, skipped, totalIn, totalOut, totalCost, endpointShown };
 }
 
@@ -1500,8 +1510,9 @@ function importLanguineNamespaces(srcPath, { dryRun }) {
     if (!(error instanceof Fatal)) throw error;
     stop(error.message);
   }
-  const leftover = leftoverLockNote({ layout, namespaces, cwd: CWD, configPath: __paths.config ? __paths.configPath : null, show: displayPath });
-  if (leftover) stop(leftover);
+  const leftover = leftoverLock({ layout, namespaces, cwd: CWD, configPath: __paths.config ? __paths.configPath : null, show: displayPath });
+  if (leftover.stop) stop(leftover.stop);
+  if (leftover.note) console.log(`[translate] ${leftover.note}`);
   // Languine writes paths relative to the lock's own directory. Fall back to
   // the working directory only when nothing matches there, as for one file.
   const all = parseLanguineLock(languine);
@@ -1537,15 +1548,22 @@ function importLanguineNamespaces(srcPath, { dryRun }) {
     namespaces.filter((ns) => !imports.some((entry) => entry.ns === ns) && exists(layout.lockFor(ns))).map((ns) => lockRefusal(layout.lockFor(ns))).find(Boolean) ?? null;
   if (!dryRun) {
     if (refusal) stop(refusal);
+    // All or nothing: every lock file is written under a temporary name
+    // first, and renamed only when all of them could be written.
+    const written = [];
     for (const { lockFile, hashes, lockSource } of imports) {
+      const temporary = `${lockFile}.${process.pid}.tmp`;
       try {
         mkdirSync(dirname(lockFile), { recursive: true });
-        writeFileSync(lockFile, dumpLockYaml({ version: 1, source: lockSource, hashes }));
+        writeFileSync(temporary, dumpLockYaml({ version: 1, source: lockSource, hashes }), { flag: "wx" });
+        written.push([temporary, lockFile]);
       } catch (error) {
+        for (const [path] of written) rmSync(path, { force: true });
         if (!error.code) throw error;
-        stop(`Could not write ${lockFile}: ${error.message}`);
+        stop(`Could not write ${lockFile}: ${error.message}. Nothing was imported.`);
       }
     }
+    for (const [temporary, lockFile] of written) renameSync(temporary, lockFile);
   }
   const examples = (keys) => {
     const shown = keys.slice(0, 3).map((key) => JSON.stringify(key)).join(", ");

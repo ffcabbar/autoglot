@@ -6,14 +6,14 @@
 // here reaches a network.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { describe, test } from "node:test";
 import { caseTwins, catalogLayout } from "../bin/catalogs.mjs";
 import { resolvePaths } from "../bin/config.mjs";
-import { parseLockYaml } from "../bin/helpers.mjs";
+import { hash, parseLockYaml } from "../bin/helpers.mjs";
 import { ACTION_CLI, CLI, project } from "./fixtures/cli-fixture.mjs";
 import { safeEnv } from "./fixtures/test-env.mjs";
 
@@ -433,6 +433,7 @@ describe("translating several files per locale", () => {
     const p = nextI18next(t);
     const git = (...args) => passed(spawnSync("git", args, { cwd: p.cwd, encoding: "utf8", timeout: 15000 })).stdout.trim();
     git("init", "-q");
+    git("config", "core.autocrlf", "false");
     passed(p.run(["--adopt"]));
     git("-c", "user.name=t", "-c", "user.email=t@example.invalid", "add", "-A");
     git("-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "fixture");
@@ -455,11 +456,11 @@ describe("lock files", () => {
     });
     const before = tree(p.cwd);
     const stop = failed(p.run([], { replies: [{ tag: "T" }] }));
-    assert.equal(stop.stderr, "[translate] No lock file yet for common (translate.common.lock) and home (translate.home.lock), but target files already hold translations (de/common, de/home): this run would translate every key again and overwrite them. Run `npx autoglot --adopt` first to record them as current, or create an empty lock file to translate them again. Nothing was sent or written.\n");
+    assert.equal(stop.stderr, "[translate] Target files already hold translations that their lock file does not record: de/common (translate.common.lock) and de/home (translate.home.lock). This run would translate every key again and overwrite them. Run `npx autoglot --adopt` first to record them as current, or, for a namespace that has no lock file yet, create an empty one to translate it again. Nothing was sent or written.\n");
     assert.deepEqual(p.requests(), []);
     assert.deepEqual(tree(p.cwd), before);
-    const report = "[translate] No lock file yet for common (translate.common.lock) and home (translate.home.lock), but target files already hold translations (de/common, de/home). A run stops until `npx autoglot --adopt` records them as current, or until an empty lock file is created to translate them again.\n";
-    assert.equal(failed(p.run(["--check"])).stdout.split("\n").filter((line) => line.includes("No lock file")).join("\n") + "\n", report);
+    const report = "[translate] Target files already hold translations that their lock file does not record: de/common (translate.common.lock) and de/home (translate.home.lock). A run stops until `npx autoglot --adopt` records them as current, or, for a namespace that has no lock file yet, until an empty one is created to translate it again.\n";
+    assert.equal(failed(p.run(["--check"])).stdout.split("\n").filter((line) => line.includes("does not record")).join("\n") + "\n", report);
     assert.match(passed(p.run(["--dry-run"])).stdout, new RegExp(report.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
     // A run of another locale stops too: its lock file would leave de unguarded.
     assert.equal(failed(p.run(["--locales=fr"], { replies: [{ tag: "T" }] })).stderr, stop.stderr);
@@ -467,7 +468,7 @@ describe("lock files", () => {
     assert.deepEqual(tree(p.cwd), before);
     // An empty lock file for home: start that namespace afresh. common still stops it.
     p.write("translate.home.lock", "");
-    assert.match(failed(p.run([], { replies: [{ tag: "T" }] })).stderr, /^\[translate\] No lock file yet for common \(translate\.common\.lock\), but target files already hold translations \(de\/common\):/);
+    assert.match(failed(p.run([], { replies: [{ tag: "T" }] })).stderr, /^\[translate\] Target files already hold translations that their lock file does not record: de\/common \(translate\.common\.lock\)\. This run/);
     passed(p.run(["--adopt", "--locales=de"]));
     passed(p.run([], { replies: [{ tag: "T" }, { tag: "T" }, { tag: "T" }, { tag: "T" }] }));
     // common: de had title; home: an empty lock adopted de's value as current.
@@ -479,6 +480,113 @@ describe("lock files", () => {
     const p = nextI18next(t, { "public/locales/de/common.json": { title: "Speichern" }, "translate.common.lock": "" });
     passed(p.run([], { replies: [{ tag: "T" }, { tag: "T" }, { tag: "T" }, { tag: "T" }] }));
     assert.deepEqual(sent(p), ["de/common: title,nav.home", "de/home: hero.cta", "fr/common: title,nav.home", "fr/home: hero.cta"]);
+  });
+
+  test("a lock file that --adopt wrote for some locales still guards the others, also one that could not be read then; history is no first contact", (t) => {
+    const reviewed = { title: "Enregistrer", nav: { home: "Accueil" } };
+    const p = nextI18next(t, { "public/locales/de/common.json": { title: "Speichern", nav: { home: "Start" } }, "public/locales/fr/common.json": reviewed });
+    passed(p.run(["--adopt", "--locales=de"]));
+    assert.deepEqual(Object.keys(lockOf(p, "common").localeHashes), ["de"]);
+    const before = tree(p.cwd);
+    const line = "[translate] Target files already hold translations that their lock file does not record: fr/common (translate.common.lock). This run would translate every key again and overwrite them. Run `npx autoglot --adopt` first to record them as current, or, for a namespace that has no lock file yet, create an empty one to translate it again. Nothing was sent or written.\n";
+    assert.equal(failed(p.run([], { replies: [{ tag: "T" }] })).stderr, line);
+    assert.equal(failed(p.run(["--locales=de"], { replies: [{ tag: "T" }] })).stderr, line);
+    assert.deepEqual(p.requests(), []);
+    assert.deepEqual(tree(p.cwd), before);
+    passed(p.run(["--adopt"]));
+    passed(p.run([], { replies: [{ tag: "T" }, { tag: "T" }] }));
+    assert.deepEqual(sent(p), ["de/home: hero.cta", "fr/home: hero.cta"]);
+    assert.deepEqual(JSON.parse(p.read("public/locales/fr/common.json")), reviewed);
+
+    // --adopt with a target it cannot read records the others; once the file
+    // is fixed, its translations are still guarded.
+    const q = nextI18next(t, { "public/locales/de/common.json": { title: "Speichern", nav: { home: "Start" } }, "public/locales/fr/common.json": "{ broken" });
+    assert.match(failed(q.run(["--adopt"])).stderr, /fr.common\.json: /);
+    assert.deepEqual(Object.keys(lockOf(q, "common").localeHashes), ["de"]);
+    q.write("public/locales/fr/common.json", JSON.stringify(reviewed));
+    assert.match(failed(q.run([], { replies: [{ tag: "T" }] })).stderr, /^\[translate\] Target files already hold translations that their lock file does not record: fr\/common \(translate\.common\.lock\)\./);
+    assert.deepEqual(q.requests(), []);
+
+    // A lock file with history is no first contact: hand translations of a
+    // new key, and a new locale with translations, go on as before.
+    const r = nextI18next(t);
+    passed(r.run([], { replies: [{ tag: "T" }, { tag: "T" }, { tag: "T" }, { tag: "T" }] }));
+    // A new key written in en and de by hand: sent to both, as with one file per locale.
+    r.write("public/locales/en/common.json", JSON.stringify({ ...COMMON, about: "About" }));
+    r.write("public/locales/de/common.json", JSON.stringify({ ...JSON.parse(r.read("public/locales/de/common.json")), about: "Über uns" }));
+    passed(r.run([], { replies: [{ tag: "U" }, { tag: "U" }] }));
+    assert.deepEqual(sent(r), ["de/common: about", "fr/common: about"]);
+    // A new locale directory with translations of recorded messages: kept.
+    r.write("public/locales/it/common.json", JSON.stringify({ title: "Salva", nav: { home: "Home" }, about: "Chi siamo" }));
+    passed(r.run([], { replies: [{ tag: "V" }] }));
+    assert.deepEqual(sent(r), ["it/home: hero.cta"]);
+    assert.deepEqual(JSON.parse(r.read("public/locales/it/common.json")), { title: "Salva", nav: { home: "Home" }, about: "Chi siamo" });
+  });
+
+  test("a lock file that cannot be written does not keep the other namespaces from recording what was translated", (t) => {
+    if (process.getuid?.() === 0) return t.diagnostic("root can write a read-only file");
+    const p = nextI18next(t);
+    passed(p.run([], { replies: [{ tag: "T" }, { tag: "T" }, { tag: "T" }, { tag: "T" }] }));
+    p.write("public/locales/en/common.json", JSON.stringify({ ...COMMON, title: "Save all" }));
+    p.write("public/locales/en/home.json", JSON.stringify({ hero: { cta: "Go, {name}" } }));
+    const common = p.read("translate.common.lock");
+    chmodSync(join(p.cwd, "translate.common.lock"), 0o444);
+    t.after(() => {
+      try {
+        chmodSync(join(p.cwd, "translate.common.lock"), 0o644);
+      } catch { /* removed with the project */ }
+    });
+    const run = failed(p.run([], { replies: [{ tag: "U" }, { tag: "U" }, { tag: "U" }, { tag: "U" }] }));
+    assert.match(run.stderr, /EACCES|EPERM/);
+    assert.equal(p.read("translate.common.lock"), common);
+    assert.match(p.read("translate.home.lock"), new RegExp(`hero\\.cta: ${hash("Go, {name}")}`));
+    chmodSync(join(p.cwd, "translate.common.lock"), 0o644);
+    passed(p.run([], { replies: [{ tag: "V" }, { tag: "V" }] }));
+    assert.deepEqual(sent(p), ["de/common: title", "fr/common: title"]);
+  });
+
+  test("a translate.lock of another app is no leftover: a monorepo runs from its root and from the app", (t) => {
+    const p = project(t, {
+      // The root app: one file per locale, translate.lock in the root.
+      "translate.config.json": { source: "messages/en.json", messagesDir: "messages" },
+      "messages/en.json": { hello: "Hello" },
+      "messages/de.json": {},
+      // apps/web: several files per locale.
+      "apps/web/translate.config.json": { files: FILES },
+      "apps/web/public/locales/en/common.json": COMMON,
+      "apps/web/public/locales/de/common.json": {},
+    });
+    const git = (...args) => passed(spawnSync("git", args, { cwd: p.cwd, encoding: "utf8", timeout: 15000 })).stdout.trim();
+    git("init", "-q");
+    git("config", "core.autocrlf", "false");
+    passed(p.run([], { replies: [{ tag: "T" }] }));
+    const root = p.read("translate.lock");
+    const web = ["--config=apps/web/translate.config.json"];
+    assert.doesNotMatch(passed(p.run([...web, "--dry-run"])).stdout, /translate\.lock/);
+    passed(p.run(web, { replies: [{ tag: "T" }] }));
+    assert.deepEqual(sent(p), ["de/common: title,nav.home"]);
+    assert.equal(p.exists("apps/web/translate.common.lock"), true);
+    passed(p.run([...web, "--check"]));
+    assert.doesNotMatch(plain(passed(p.run(["doctor", ...web])).stdout), /translate\.lock/);
+    // The Action from the root with its config input, and its staging step.
+    const env = p.env({ AUTOGLOT_CONFIG: "apps/web/translate.config.json", SUMMARY_PATH: join(p.cwd, "summary.md"), AUTOGLOT_INPUT_ANTHROPIC_API_KEY: "simulated" });
+    env.NODE_OPTIONS = `${env.NODE_OPTIONS} --import=${pathToFileURL(join(p.cwd, "provider.mjs")).href}`;
+    passed(spawnSync(process.execPath, [ACTION_CLI], { cwd: p.cwd, env, encoding: "utf8", timeout: 15000 }));
+    passed(spawnSync(process.execPath, [ACTION_CLI, "stage"], { cwd: p.cwd, env, encoding: "utf8", timeout: 15000 }));
+    assert.equal(git("diff", "--cached", "--name-only"), "apps/web/public/locales/de/common.json\napps/web/translate.common.lock");
+    git("reset", "-q");
+    // From the app's own directory.
+    const inApp = spawnSync(process.execPath, [CLI, "--check"], { cwd: join(p.cwd, "apps", "web"), env: p.env(), encoding: "utf8", timeout: 15000 });
+    passed(inApp);
+    assert.equal(p.read("translate.lock"), root);
+    // A translate.lock next to the app's config that records another file is named, and left alone.
+    p.write("apps/web/translate.lock", "version: 1\nsource: messages/en.json\nhashes:\n");
+    assert.match(passed(p.run([...web, "--dry-run"])).stdout, new RegExp(`^\\[translate\\] ${shown("apps/web/translate.lock").replace(/[\\/.]/g, "\\$&")} is not read with several files per locale: each namespace has its own lock file \\(.*\\), and it records messages/en\\.json, which is not a namespace in .*\\. It is left as it is\\.\n`, "m"));
+    // One that records a namespace of the app is found also behind the root's.
+    const lock = p.read("apps/web/translate.common.lock");
+    p.write("apps/web/translate.lock", lock);
+    rmSync(join(p.cwd, "apps/web/translate.common.lock"));
+    assert.equal(failed(p.run(web)).stderr, `[translate] ${shown("apps/web/translate.lock")} is the lock file of ${shown("apps/web/public/locales/en/common.json")} from when it was the only catalog. With several files per locale each namespace has its own lock file: rename it with \`git mv apps/web/translate.lock apps/web/translate.common.lock\` and run again. Nothing was sent or written.\n`);
   });
 
   test("translate.lock of a run with one file per locale stops every command until it is renamed; the run after the rename sends nothing", (t) => {
@@ -510,9 +618,10 @@ describe("lock files", () => {
     assert.match(idle.stdout, /Files: {4}0 processed, 2 skipped/);
     assert.equal(p.read("translate.common.lock"), lock);
     passed(p.run(["--check"]));
-    // A translate.lock of another catalog is named as such.
+    // A translate.lock of another catalog is named, and left alone.
     p.write("translate.lock", "version: 1\nsource: messages/en.json\nhashes:\n");
-    assert.equal(failed(p.run(["--dry-run"])).stderr, `[translate] translate.lock is not used with several files per locale: each namespace has its own lock file (translate.[namespace].lock), and it records messages/en.json, which is not a namespace in ${shown("public/locales/en")}. Move or delete it, and run again. Nothing was sent or written.\n`);
+    assert.match(passed(p.run(["--dry-run"])).stdout, new RegExp(`^\\[translate\\] translate\\.lock is not read with several files per locale: each namespace has its own lock file \\(translate\\.\\[namespace\\]\\.lock\\), and it records messages/en\\.json, which is not a namespace in ${shown("public/locales/en").replace(/[\\/.]/g, "\\$&")}\\. It is left as it is\\.\n`, "m"));
+    assert.equal(p.read("translate.lock"), "version: 1\nsource: messages/en.json\nhashes:\n");
     // Both files: keep one.
     p.write("translate.lock", lock);
     assert.match(failed(p.run([])).stderr, /translate\.lock is the lock file of .* and translate\.common\.lock exists too\. Keep the one that records the current translations as translate\.common\.lock, delete the other, and run again\./);
@@ -653,6 +762,48 @@ describe("commands with several files per locale", () => {
     assert.match(failed(p.run(["--check"])).stdout, /Locales needing updates \(common\): de, pt-BR\n.*\n?.*Locales needing updates \(home\): de, pt-BR\n/);
   });
 
+  test("a flag cannot switch a config between one file per locale and several: every command stops before anything is sent", (t) => {
+    const p = nextI18next(t, { "public/locales/de/common.json": { title: "Speichern", nav: { home: "Start" } } });
+    const git = (...args) => passed(spawnSync("git", args, { cwd: p.cwd, encoding: "utf8", timeout: 15000 })).stdout.trim();
+    git("init", "-q");
+    git("config", "core.autocrlf", "false");
+    passed(p.run(["--adopt"]));
+    const before = tree(p.cwd);
+    const config = join(realpathSync(p.cwd), "translate.config.json");
+    const one = "public/locales/[locale]/common.json";
+    const line = `--files (${one}) names one file per locale, but "files" in ${config} (${FILES}) names one file per namespace, each with its own lock file, which a run with --files would not read: every key would be sent again. Remove --files (in the Action, the files input), or change "files" in the config.`;
+    for (const args of [[], ["--check"], ["--dry-run"], ["--adopt"], ["--import-languine"]]) {
+      const result = failed(p.run([...args, `--files=${one}`], { replies: [{ tag: "T" }] }));
+      assert.equal(result.stderr, `[translate] ${line}\n`);
+    }
+    for (const args of [["add", "fr"], ["doctor"]]) assert.match(plain(failed(p.run([...args, `--files=${one}`])).stdout), new RegExp(`✗ {2}${line.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\n`));
+    // The Action's files input: the run and its staging step.
+    const env = p.env({ AUTOGLOT_FILES: one, SUMMARY_PATH: join(p.cwd, "summary.md"), AUTOGLOT_INPUT_ANTHROPIC_API_KEY: "simulated" });
+    env.NODE_OPTIONS = `${env.NODE_OPTIONS} --import=${pathToFileURL(join(p.cwd, "provider.mjs")).href}`;
+    assert.equal(failed(spawnSync(process.execPath, [ACTION_CLI], { cwd: p.cwd, env, encoding: "utf8", timeout: 15000 })).stderr, `[translate] ${line}\n`);
+    assert.equal(failed(spawnSync(process.execPath, [ACTION_CLI, "stage"], { cwd: p.cwd, env, encoding: "utf8", timeout: 15000 })).stderr, `[translate] ${line}\n`);
+    assert.equal(git("diff", "--cached", "--name-only"), "");
+    assert.deepEqual(p.requests(), []);
+    assert.deepEqual(tree(p.cwd), before);
+    // The other way round: a config of one file per locale and a [namespace] flag.
+    p.write("translate.config.json", JSON.stringify({ files: one }));
+    assert.equal(failed(p.run([`--files=${FILES}`, "--dry-run"])).stderr, `[translate] --files (${FILES}) names one file per namespace, but "files" in ${config} (${one}) names one file per locale, whose lock file a run with --files would not read: every key would be sent again. Change "files" in the config instead, and remove --files (in the Action, the files input).\n`);
+    // A flag of the same kind is fine.
+    p.write("translate.config.json", JSON.stringify({ files: FILES }));
+    assert.match(failed(p.run([`--files=${FILES}`, "--check"])).stdout, /Locales needing updates \(common\): fr\n/);
+  });
+
+  test("doctor counts only lock files as lock files of no namespace", (t) => {
+    const p = nextI18next(t, {
+      "translate.config.json": { files: FILES, lockFile: "[namespace].json" },
+      "package.json": { name: "app" },
+      "gone.json": "version: 1\nsource: public/locales/en/gone.json\nhashes:\n",
+    });
+    const doctor = plain(passed(p.run(["doctor"])).stdout);
+    assert.match(doctor, new RegExp(`ℹ {2}gone\\.json is the lock file of no namespace: there is no ${shown("public/locales/en/gone.json").replace(/[\\/.]/g, "\\$&")}\\.`));
+    assert.doesNotMatch(doctor, /package\.json is the lock file|translate\.config\.json is the lock file/);
+  });
+
   test("the Action stages the namespace lock files that exist and every namespace file the run treats as a target", (t) => {
     const p = nextI18next(t, {
       "public/locales/de/legacy.json": { old: "Alt" },
@@ -660,24 +811,26 @@ describe("commands with several files per locale", () => {
     });
     const git = (...args) => passed(spawnSync("git", args, { cwd: p.cwd, encoding: "utf8", timeout: 15000 })).stdout.trim();
     git("init", "-q");
+    // Git on Windows warns about line endings on stderr otherwise.
+    git("config", "core.autocrlf", "false");
     // A junction on Windows, which needs no privilege; a symbolic link elsewhere.
     symlinkSync(join(p.cwd, "public", "locales", "de"), join(p.cwd, "public", "locales", "it"), "junction");
     const env = p.env({ SUMMARY_PATH: join(p.cwd, "summary.md") });
     const stage = () => {
-      const result = passed(spawnSync(process.execPath, [ACTION_CLI, "stage"], { cwd: p.cwd, env, encoding: "utf8", timeout: 15000 }));
+      passed(spawnSync(process.execPath, [ACTION_CLI, "stage"], { cwd: p.cwd, env, encoding: "utf8", timeout: 15000 }));
       const staged = git("diff", "--cached", "--name-only");
       git("reset", "-q");
-      return [result.stderr, staged];
+      return staged;
     };
     // No lock file yet: nothing for git to refuse.
-    assert.deepEqual(stage(), ["", "public/locales/de/common.json\npublic/locales/fr/common.json"]);
+    assert.equal(stage(), "public/locales/de/common.json\npublic/locales/fr/common.json");
     passed(p.run(["--adopt"]));
     passed(p.run(["--locales=de"], { replies: [{ tag: "T" }, { tag: "T" }] }));
     assert.equal(p.exists("translate.common.lock") && p.exists("translate.home.lock"), true);
-    assert.deepEqual(stage(), ["", ["public/locales/de/common.json", "public/locales/de/home.json", "public/locales/fr/common.json", "translate.common.lock", "translate.home.lock"].join("\n")]);
+    assert.equal(stage(), ["public/locales/de/common.json", "public/locales/de/home.json", "public/locales/fr/common.json", "translate.common.lock", "translate.home.lock"].join("\n"));
     // Only one of the two lock files.
     rmSync(join(p.cwd, "translate.home.lock"));
-    assert.deepEqual(stage(), ["", ["public/locales/de/common.json", "public/locales/de/home.json", "public/locales/fr/common.json", "translate.common.lock"].join("\n")]);
+    assert.equal(stage(), ["public/locales/de/common.json", "public/locales/de/home.json", "public/locales/fr/common.json", "translate.common.lock"].join("\n"));
   });
 });
 

@@ -164,37 +164,48 @@ export function adoptHint(locales) {
 // --- Several files per locale: what the run, doctor and the Action say ----
 
 // With several files per locale each namespace has its own lock file. A lock
-// file left at the default path of one file per locale (translate.lock, next
-// to the config file or in the working directory: a run of one namespace
-// before) is not read, so its history would be lost and every key
-// translated again. Returns one line naming it, or "". `configPath` is the
-// config file that was read, or null.
-export function leftoverLockNote({ layout, namespaces, cwd, configPath, show = (p) => p }) {
+// file of one namespace left at the default path of one file per locale
+// (translate.lock, next to the config file or in the working directory, from
+// a run of that namespace on its own) is not read, so its history would be
+// lost and every key translated again. Returns { stop, note }: `stop` is one
+// line when a translate.lock there records one of the namespaces (rename it,
+// or keep one of the two), `note` one line when the translate.lock next to
+// the namespace lock files records something else, which is left alone. A
+// translate.lock elsewhere that records no namespace, such as the lock file
+// of another app at the root of a monorepo, is none of this config's
+// business. `configPath` is the config file that was read, or null. The
+// `git mv` command is written with "/" on every system.
+export function leftoverLock({ layout, namespaces, cwd, configPath, show = (p) => p }) {
   const own = new Set(namespaces.map((ns) => resolve(layout.lockFor(ns))));
-  const paths = [...new Set([resolve(cwd, "translate.lock"), ...(configPath ? [join(dirname(resolve(configPath)), "translate.lock")] : [])])]
+  const home = dirname(resolve(layout.lockFor("_")));
+  const paths = [...new Set([...(configPath ? [join(dirname(resolve(configPath)), "translate.lock")] : []), resolve(cwd, "translate.lock")])]
     .filter((path) => !own.has(path));
-  const leftover = paths.find((path) => {
-    try {
-      return lstatSync(path, { throwIfNoEntry: false }) !== undefined;
-    } catch {
-      return false;
-    }
-  });
-  if (!leftover) return "";
-  let recorded = "";
-  try {
-    recorded = parseLockYaml(readFileSync(leftover, "utf8")).source;
-  } catch { /* named below without its source */ }
-  const ns = recorded ? namespaces.find((name) => resolve(dirname(leftover), recorded) === resolve(layout.sourceFor(name))) : undefined;
   const nothing = "Nothing was sent or written.";
-  if (ns === undefined) {
-    return `${show(leftover)} is not used with several files per locale: each namespace has its own lock file (${show(layout.lockPattern)}), and ${recorded ? `it records ${recorded}, which is not a namespace in ${show(layout.sourceDir)}` : "it names no namespace"}. Move or delete it, and run again. ${nothing}`;
+  const command = (path) => show(path).split(sep).join("/");
+  let note = "";
+  for (const leftover of paths) {
+    try {
+      if (lstatSync(leftover, { throwIfNoEntry: false }) === undefined) continue;
+    } catch {
+      continue;
+    }
+    let recorded = "";
+    try {
+      recorded = parseLockYaml(readFileSync(leftover, "utf8")).source;
+    } catch { /* named below without its source */ }
+    const ns = recorded ? namespaces.find((name) => resolve(dirname(leftover), recorded) === resolve(layout.sourceFor(name))) : undefined;
+    if (ns !== undefined) {
+      const target = layout.lockFor(ns);
+      if (existsSync(target)) {
+        return { stop: `${show(leftover)} is the lock file of ${show(layout.sourceFor(ns))} from when it was the only catalog, and ${show(target)} exists too. Keep the one that records the current translations as ${show(target)}, delete the other, and run again. ${nothing}`, note: "" };
+      }
+      return { stop: `${show(leftover)} is the lock file of ${show(layout.sourceFor(ns))} from when it was the only catalog. With several files per locale each namespace has its own lock file: rename it with \`git mv ${command(leftover)} ${command(target)}\` and run again. ${nothing}`, note: "" };
+    }
+    if (!note && dirname(leftover) === home) {
+      note = `${show(leftover)} is not read with several files per locale: each namespace has its own lock file (${show(layout.lockPattern)}), and ${recorded ? `it records ${recorded}, which is not a namespace in ${show(layout.sourceDir)}` : "it names no namespace"}. It is left as it is.`;
+    }
   }
-  const target = layout.lockFor(ns);
-  if (existsSync(target)) {
-    return `${show(leftover)} is the lock file of ${show(layout.sourceFor(ns))} from when it was the only catalog, and ${show(target)} exists too. Keep the one that records the current translations as ${show(target)}, delete the other, and run again. ${nothing}`;
-  }
-  return `${show(leftover)} is the lock file of ${show(layout.sourceFor(ns))} from when it was the only catalog. With several files per locale each namespace has its own lock file: rename it with \`git mv ${show(leftover)} ${show(target)}\` and run again. ${nothing}`;
+  return { stop: "", note };
 }
 
 // Files of the source locale's directory that are not namespaces.
@@ -212,16 +223,58 @@ export function orphansNote(layout, files, show = (p) => p) {
   return `No source namespace, left untouched: ${files.map(show).join(", ")} (there is no file of that name in ${show(layout.sourceDir)}).`;
 }
 
-// For `init` and `doctor`: the namespaces whose targets hold translations
-// that the namespace's lock file records none of (see unadoptedTargets()),
-// as [{ ns, locales }]. Never throws.
+// A lock file that exists and holds nothing: "translate this namespace from
+// scratch", so no target is guarded (see unrecordedTargets()).
+export function emptyLockFile(path) {
+  try {
+    return readFileSync(path, "utf8").trim() === "";
+  } catch {
+    return false;
+  }
+}
+
+// The target catalogs of one catalog (a namespace) that a run would translate
+// again and overwrite although they hold translations: a target holds a
+// translation of a source message, and the lock records nothing that applies
+// to it, neither hashes for its locale nor a shared hash of a message it
+// holds. With several files per locale such a target stops the run (first
+// contact). A lock written by `--adopt --locales=de` records de only, so the
+// other locales are still guarded. `lock` is the parsed lock (empty when
+// there is none). Never throws: a file that cannot be read is the run's to
+// report.
+export function unrecordedTargets({ layout, lock, source, sourcePath }) {
+  try {
+    const sourceKeys = Object.entries(flatten(source.messages)).filter(([, value]) => typeof value === "string" && value.trim() !== "").map(([key]) => key);
+    const recorded = Object.keys(lock.localeHashes ?? {});
+    return layout.list().filter((locale) => {
+      if (layout.isSource(locale, sourcePath) || sameFile(layout.pathFor(locale), sourcePath)) return false;
+      if (recorded.some((name) => sameLocale(name, locale))) return false;
+      try {
+        const target = readCatalog(layout.format, layout.pathFor(locale), { locale });
+        if (!layout.allowlist && isForeignTarget({ format: layout.format, locale, target, source, lock })) return false;
+        const flat = flatten(target.messages);
+        const held = sourceKeys.filter((key) => Object.hasOwn(flat, key) && typeof flat[key] === "string" && flat[key].trim() !== "");
+        return held.length > 0 && !held.some((key) => Object.hasOwn(lock.hashes, key));
+      } catch {
+        return false;
+      }
+    });
+  } catch {
+    return [];
+  }
+}
+
+// For `init` and `doctor`: the namespaces whose targets would stop a run
+// (see unrecordedTargets()), as [{ ns, locales, missing }], `missing` when the
+// namespace has no lock file yet. Never throws.
 export function namespaceAdoptHints(layout) {
   try {
     const catalogs = layout.readCatalogs();
     const { targets } = layout.survey(catalogs);
-    return catalogs.filter(({ source }) => source).map(({ name, source }) => ({
+    return catalogs.filter(({ name, source }) => source && !emptyLockFile(layout.lockFor(name))).map(({ name, source, lock }) => ({
       ns: name,
-      locales: unadoptedTargets({ layout: layout.layoutFor(name, targets), lockFile: layout.lockFor(name), source, sourcePath: layout.sourceFor(name) }),
+      locales: unrecordedTargets({ layout: layout.layoutFor(name, targets), lock, source, sourcePath: layout.sourceFor(name) }),
+      missing: !existsSync(layout.lockFor(name)),
     })).filter(({ locales }) => locales.length);
   } catch {
     return [];
@@ -501,13 +554,21 @@ function namespaceLayout({ source, messagesDir: dir, files, lockFile, locales = 
   }
   // Lock files named like a namespace's that belong to no namespace of the
   // source (translate.legacy.lock after en/legacy.json was removed), as
-  // [{ path, ns }].
+  // [{ path, ns }]. Only files that are lock files: with "[namespace].json"
+  // as the name, package.json is not one.
   function orphanLocks() {
     const [prefix, suffix] = basename(lockFile).split(NAMESPACE_PLACEHOLDER);
     const { namespaces } = discover();
+    const isLock = (path) => {
+      try {
+        return /^version:\s*1\b/m.test(readFileSync(path, "utf8"));
+      } catch {
+        return false;
+      }
+    };
     return list(dirname(lockFile)).filter((name) => name.length > prefix.length + suffix.length && name.startsWith(prefix) && name.endsWith(suffix))
       .map((name) => ({ path: join(dirname(lockFile), name), ns: name.slice(prefix.length, name.length - suffix.length) }))
-      .filter(({ ns }) => !namespaces.includes(ns));
+      .filter(({ ns, path }) => !namespaces.includes(ns) && isLock(path));
   }
   // The source's locale, as for one directory per locale.
   const sourceLocale = isLocaleName(sourceName) ? sourceName : null;
