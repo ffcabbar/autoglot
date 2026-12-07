@@ -8,7 +8,7 @@ import { join, relative } from "node:path";
 import { ok, warn, err, info, step } from "./prompts.mjs";
 import { resolvePaths, parseSharedFlags, findRepoRoot } from "./config.mjs";
 import { adoptHint, catalogLayout, excludedNote, isForeignTarget, leftoverLock, namespaceAdoptHints, nestedDirectoriesNote, noTargetsMessage, orphansNote, sameFile, unadoptedTargets } from "./catalogs.mjs";
-import { readCatalog } from "./formats/index.mjs";
+import { readCatalog, untranslatedNote } from "./formats/index.mjs";
 import { parseLockYaml } from "./helpers.mjs";
 import { GENERIC_KEY_ENV, keyNames, resolveApiKey, resolveProvider } from "./providers/index.mjs";
 
@@ -85,6 +85,9 @@ export async function run(argv = []) {
       const keys = countLeafKeys(sourceObj);
       if (keys === 0) w(`${sourceDisplay} has no keys yet. Add your strings before running autoglot.`);
       else ok(`${sourceDisplay} parses with ${keys} key${keys === 1 ? "" : "s"}.`);
+      // Localizable.stringsdict next to Localizable.strings.
+      const untranslated = untranslatedNote(layout.format, paths.source, (path) => relative(cwd, path) || path);
+      if (untranslated) info(untranslated);
     } catch (errObj) {
       e(layout.legacyJson ? `${sourceDisplay} failed to parse: ${errObj.message}` : `Source catalog failed to parse: ${errObj.message}`);
     }

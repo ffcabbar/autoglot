@@ -14,7 +14,7 @@ import { basename, join, dirname, relative, sep, isAbsolute } from "node:path";
 import { createHash } from "node:crypto";
 import { adoptHint, catalogLayout, isLocaleName, namespaceAdoptHints, unadoptedTargets } from "./catalogs.mjs";
 import { findRepoRoot, resolvePaths } from "./config.mjs";
-import { readCatalog } from "./formats/index.mjs";
+import { catalogBytes, readCatalog } from "./formats/index.mjs";
 import { spawnSync } from "node:child_process";
 import { ask, select, multiselect, confirm, info, ok, warn, err, step, c, closePrompts } from "./prompts.mjs";
 import { detect, LOCALE_CATALOG } from "./detect.mjs";
@@ -358,7 +358,7 @@ export async function run(argv = []) {
         filesToWrite.push({
           baseDir: root,
           path: checkoutPath(root, layout.layoutFor(ns).pathFor(loc)),
-          content: layout.format.serialize({}, { meta: null, sourceMeta, locale: loc }),
+          content: catalogBytes(layout.format, layout.format.serialize({}, { meta: null, sourceMeta, locale: loc })),
         });
       }
     }
@@ -377,7 +377,7 @@ export async function run(argv = []) {
       filesToWrite.push({
         baseDir: root,
         path: checkoutPath(root, layout.pathFor(loc)),
-        content: layout.format.serialize({}, { meta: null, sourceMeta, locale: loc }),
+        content: catalogBytes(layout.format, layout.format.serialize({}, { meta: null, sourceMeta, locale: loc })),
       });
     }
   } else if (scaffoldCatalogs) {
@@ -415,7 +415,7 @@ export async function run(argv = []) {
   } else if (workflowPathsSupported) {
     workflow = workflowFor(root, appDir, {
       sourcePath, targetDir, customCatalogs,
-      ...(layout.legacyJson ? {} : layout.namespaced ? { namespaceExt: layout.ext } : layout.localeDirs ? { catalogRest: layout.rest.join("/") } : { catalogPrefix: layout.prefix, catalogSuffix: layout.suffix }),
+      ...(layout.legacyJson ? {} : layout.namespaced ? { namespaceExt: layout.ext } : layout.localeDirs ? { catalogRest: layout.rest.join("/"), dirPrefix: layout.prefix, dirSuffix: layout.suffix } : { catalogPrefix: layout.prefix, catalogSuffix: layout.suffix }),
       ...workflowKey(provider, opts.baseUrl),
     });
     filesToWrite.push(workflow);

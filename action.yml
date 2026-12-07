@@ -1,5 +1,5 @@
 name: 'autoglot'
-description: 'Translate changed i18n strings with AI on every push and commit them back. JSON, ARB, YAML, .properties. Open source.'
+description: 'Translate changed i18n strings with AI on every push and commit them back. JSON, ARB, YAML, .properties, .strings. Open source.'
 branding:
   icon: 'globe'
   color: 'purple'
@@ -18,13 +18,13 @@ inputs:
     description: 'API base URL. Required for provider openai-compatible; overrides the default endpoint of any other provider.'
     required: false
   source:
-    description: 'Path to your source locale file (e.g. messages/en.json). Its extension picks the format: .json, .arb, .yaml, .yml or .properties.'
+    description: 'Path to your source locale file (e.g. messages/en.json). Its extension picks the format: .json, .arb, .yaml, .yml, .properties or .strings.'
     required: false
   messages-dir:
     description: 'Directory containing your locale files.'
     required: false
   files:
-    description: 'Catalog path pattern with one [locale] placeholder in the file name, for example lib/l10n/app_[locale].arb, or as a directory name, for example public/locales/[locale]/common.json. For several files per locale (one per namespace), [namespace] as the file name: public/locales/[locale]/[namespace].json. Replaces messages-dir. Defaults to "files" in translate.config.json.'
+    description: 'Catalog path pattern with one [locale] placeholder in the file name, for example lib/l10n/app_[locale].arb, or as a directory name, for example public/locales/[locale]/common.json, or for Apple .strings MyApp/[locale].lproj/Localizable.strings. For several files per locale (one per namespace), [namespace] as the file name: public/locales/[locale]/[namespace].json. The catalog directory comes from the pattern: messages-dir may only repeat it, and is refused with [namespace]. Defaults to "files" in translate.config.json.'
     required: false
   lock-file:
     description: 'Path to the translation lock file. With [namespace] in files, one lock file per namespace with [namespace] in its file name (default translate.[namespace].lock).'

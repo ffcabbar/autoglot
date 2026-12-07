@@ -12,6 +12,10 @@ export function workflow(opts = {}) {
     // With one directory per locale, the path from a locale directory to its
     // catalog file, joined with "/": "common.json" for locales/de/common.json.
     catalogRest = null,
+    // With one directory per locale, the fixed text around the locale in
+    // each directory name: "" and ".lproj" for MyApp/de.lproj/. Separate from
+    // catalogPrefix and catalogSuffix, whose defaults name JSON files.
+    dirPrefix = "", dirSuffix = "",
     // With several files per locale (one per namespace), the extension of
     // the files in each locale directory: ".json" for locales/de/*.json.
     namespaceExt = null } = opts;
@@ -21,7 +25,8 @@ export function workflow(opts = {}) {
   const targetPrefix = targetDir ? `${targetDir}/` : "";
   const coveredByGlob = (name) => namespaceExt !== null ? true
     : catalogRest !== null
-    ? name.indexOf("/") > 0 && name.slice(name.indexOf("/") + 1) === catalogRest
+    ? name.indexOf("/") > dirPrefix.length + dirSuffix.length && name.slice(name.indexOf("/") + 1) === catalogRest &&
+      name.startsWith(dirPrefix) && name.slice(0, name.indexOf("/")).endsWith(dirSuffix)
     : !name.includes("/") && name.length > catalogPrefix.length + catalogSuffix.length &&
       name.startsWith(catalogPrefix) && name.endsWith(catalogSuffix);
   const paths = appDir || customCatalogs
@@ -31,7 +36,7 @@ export function workflow(opts = {}) {
       namespaceExt !== null
         ? `${pattern(targetPrefix)}*/*${pattern(namespaceExt)}`
         : catalogRest !== null
-        ? `${pattern(targetPrefix)}*/${pattern(catalogRest)}`
+        ? `${pattern(targetPrefix)}${pattern(dirPrefix)}*${pattern(dirSuffix)}/${pattern(catalogRest)}`
         : `${pattern(targetPrefix)}${pattern(catalogPrefix)}*${pattern(catalogSuffix)}`,
       ...(sourcePath.startsWith(targetPrefix) && coveredByGlob(sourcePath.slice(targetPrefix.length))
         ? [] : [pattern(sourcePath)]),

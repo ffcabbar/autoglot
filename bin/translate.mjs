@@ -63,7 +63,7 @@ import {
 } from "./helpers.mjs";
 import { resolvePaths } from "./config.mjs";
 import { blockedMessage, catalogLayout, excludedNote, isForeignTarget, isLocaleName, leftoverLock, nestedDirectoriesNote, noTargetsMessage, orphansNote, emptyLockFile, unrecordedTargets } from "./catalogs.mjs";
-import { CatalogError, SUPPORTED_EXTENSIONS, holdsJson, readCatalog } from "./formats/index.mjs";
+import { CatalogError, SUPPORTED_EXTENSIONS, catalogBytes, holdsJson, readCatalog, untranslatedNote } from "./formats/index.mjs";
 import { json as JSON_FORMAT } from "./formats/json.mjs";
 import { sameLocale } from "./formats/shared.mjs";
 import { GENERIC_KEY_ENV, ProviderError, providerHelpLines, requireApiKey, resolveProvider } from "./providers/index.mjs";
@@ -95,11 +95,15 @@ Flags
   --messages-dir=<path>       Override config.messagesDir (default: messages).
   --files=<pattern>           Catalog path pattern with one [locale] in the file
                               name, e.g. lib/l10n/app_[locale].arb, or as a
-                              directory name, e.g. locales/[locale]/common.json.
+                              directory name, e.g. locales/[locale]/common.json,
+                              or for Apple .strings in Xcode's directories,
+                              MyApp/[locale].lproj/Localizable.strings.
                               Several files per locale: [namespace] as the file
                               name, e.g. public/locales/[locale]/[namespace].json.
-                              Replaces --messages-dir. Formats: .json .arb .yaml
-                              .yml .properties (chosen from the source file).
+                              The directory comes from the pattern: --messages-dir
+                              may only repeat it, and is refused with [namespace].
+                              Formats: .json .arb .yaml .yml .properties .strings
+                              (chosen from the source file).
   --lock-file=<path>          Override config.lockFile (default: translate.lock,
                               or translate.[namespace].lock with [namespace]).
   --config=<path>             Custom config file path (default: translate.config.json).
@@ -553,6 +557,10 @@ function planCatalog(ctx) {
     : "";
 
   console.log(`[translate] ${ctx.namespace ?? "source"}: ${newDelta.length} new keys, ${changedDelta.length} modified (${newDelta.length + changedDelta.length} total delta)`);
+  // A Localizable.stringsdict next to the source is left alone. With several
+  // files per locale it is one of the files that are not namespaces.
+  const untranslated = ctx.namespace === null ? untranslatedNote(FORMAT, ctx.sourceFile, displayPath) : "";
+  if (untranslated) console.log(`[translate] ${untranslated}`);
   // When the format looks to be what stopped translation, that is said
   // instead of suggesting `autoglot add`.
   const strandedNote = targets.length ? "" : strandedCatalogsNote(ctx, lock, source, sourceMeta);
@@ -590,7 +598,7 @@ function planCatalog(ctx) {
 
   return {
     ctx, source, sourceMeta, sourceFlat, lock, discovered, selected, targets, foreign, sourceForLocale, sourceHashes,
-    newDelta, changedDelta, removed, unreadable, skippedFiles, notAdopted, plans, unreadableNote, strandedNote, sortOutUnselected,
+    newDelta, changedDelta, removed, unreadable, skippedFiles, notAdopted, plans, unreadableNote, strandedNote, sortOutUnselected, untranslated,
   };
 }
 
@@ -599,7 +607,7 @@ async function run(ctx) {
   const unit = planCatalog(ctx);
   const {
     lock, sourceFlat, sourceHashes, sourceForLocale, notAdopted, skippedFiles, unreadable, discovered, selected, foreign, targets,
-    newDelta, changedDelta, removed, plans, unreadableNote, strandedNote, sortOutUnselected,
+    newDelta, changedDelta, removed, plans, unreadableNote, strandedNote, sortOutUnselected, untranslated,
   } = unit;
 
   if (ADOPT) {
@@ -657,6 +665,7 @@ async function run(ctx) {
     modifiedKeys: changedDelta.length,
     skippedFiles,
     warning: strandedNote,
+    notes: untranslated ? [untranslated] : [],
   });
   console.log("[translate] ──────────────────────────────────────");
   console.log(summary.stdout);
@@ -866,7 +875,8 @@ async function translateUnits(units, dryRun) {
       const text = serializeCatalog(merged, { meta: existingMeta, sourceMeta, locale }, ctx.label(locale));
       // One directory per locale: a new locale gets its directory now.
       if (ctx.layout.localeDirs) mkdirSync(dirname(targetPath), { recursive: true });
-      writeFileSync(targetPath, text);
+      // In the target's own encoding where the format has a choice.
+      writeFileSync(targetPath, catalogBytes(FORMAT, text, existingMeta));
     };
     if (keysToTranslate.length === 0) {
       if (!hasOrphans) {
@@ -1156,13 +1166,23 @@ async function translate(ctx, locale, payload, attempt = 1, rateAttempt = 0, usa
       if (attempt < 2) return translate(ctx, locale, payload, attempt + 1, rateAttempt, usage);
       throw new Error(`${where}: model omitted a translation for '${key}'`);
     }
-    const srcSets = placeholdersOf(payload[key]);
-    const outSets = placeholdersOf(translations[key]);
-    const [srcP] = srcSets;
-    const [outP] = outSets;
-    if (!srcSets.some((a) => outSets.some((b) => setsEqual(a, b)))) {
-      if (attempt >= 2) throw new Error(`${where}: placeholder mismatch on '${key}'. source=[${[...srcP].join(",")}] got=[${[...outP].join(",")}]`);
-      return translate(ctx, locale, payload, attempt + 1, rateAttempt, usage);
+    if (FORMAT.checkPlaceholders) {
+      // The format compares the two itself (.strings: what a translation of
+      // plain text may hold depends on the source).
+      const mismatch = FORMAT.checkPlaceholders(String(payload[key]), translations[key]);
+      if (mismatch !== null) {
+        if (attempt >= 2) throw new Error(`${where}: placeholder mismatch on '${key}'. ${mismatch}`);
+        return translate(ctx, locale, payload, attempt + 1, rateAttempt, usage);
+      }
+    } else {
+      const srcSets = placeholdersOf(payload[key]);
+      const outSets = placeholdersOf(translations[key]);
+      const [srcP] = srcSets;
+      const [outP] = outSets;
+      if (!srcSets.some((a) => outSets.some((b) => setsEqual(a, b)))) {
+        if (attempt >= 2) throw new Error(`${where}: placeholder mismatch on '${key}'. source=[${[...srcP].join(",")}] got=[${[...outP].join(",")}]`);
+        return translate(ctx, locale, payload, attempt + 1, rateAttempt, usage);
+      }
     }
     // An empty string for real text is a dropped translation, not a translation.
     if (!ALLOW_EMPTY && typeof payload[key] === "string" && payload[key].trim() !== "" && translations[key].trim() === "") {

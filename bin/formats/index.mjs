@@ -13,6 +13,11 @@
 //     can read the placeholders of a value; null means "use the plain {name}
 //     check". A translation passes when one of its readings equals one of
 //     the source's.
+//   checkPlaceholders(source, translation) -> string | null  (optional)
+//     compares the two itself, in place of placeholderSets: null when the
+//     translation keeps the source's placeholders, else the details for the
+//     error. For formats where what a translation may hold depends on the
+//     source.
 //   promptHint                              (optional) a sentence about the
 //     format's placeholder syntax, added to the system prompt.
 //   allKeys(meta) -> string[]               (optional) every key of a file,
@@ -23,18 +28,29 @@
 //     that are kept although the source does not have them.
 //   checkTarget({ meta, sourceMeta, locale }, { file })   (optional) throws a
 //     CatalogError for a target that must not be rewritten.
+//   decode(bytes, { file }) -> { text, encoding }  (optional) reads a file
+//     in one of the encodings the format allows, and throws a CatalogError
+//     for any other. readCatalog() puts `encoding` in meta. Without it a file
+//     must be UTF-8.
+//   encode(text, encoding) -> bytes         (optional) writes text in the
+//     encoding decode() found in the file being replaced, or for a new file
+//     (encoding null) in the format's default. Without it, UTF-8.
+//   untranslated: { extension, note }       (optional) a file of that
+//     extension next to the source (Localizable.stringsdict next to
+//     Localizable.strings) holds messages the format does not translate.
 
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { extname } from "node:path";
 import { arb } from "./arb.mjs";
 import { json } from "./json.mjs";
 import { properties } from "./properties.mjs";
 import { CatalogError, fail } from "./shared.mjs";
+import { strings } from "./strings.mjs";
 import { yaml } from "./yaml.mjs";
 
 export { CatalogError } from "./shared.mjs";
 
-export const FORMATS = [json, arb, yaml, properties];
+export const FORMATS = [json, arb, yaml, properties, strings];
 export const SUPPORTED_EXTENSIONS = FORMATS.flatMap((format) => format.extensions);
 
 export function formatForFile(path) {
@@ -66,10 +82,17 @@ export function holdsJson(format, text) {
 }
 
 // Reads and parses one catalog file. JSON is read exactly as it always was.
-// Every other format must be valid UTF-8 and must pass checkKeys.
+// Every other format must be valid UTF-8, or in an encoding its decode()
+// allows, and must pass checkKeys.
 export function readCatalog(format, path, ctx = {}) {
   const context = { file: path, ...ctx };
   if (format === json) return format.parse(readFileSync(path, "utf8"), context);
+  if (format.decode) {
+    const { text, encoding } = format.decode(readFileSync(path), context);
+    const parsed = format.parse(text, context);
+    checkKeys(parsed.messages, context);
+    return { ...parsed, meta: { ...parsed.meta, encoding } };
+  }
   let text;
   try {
     text = new TextDecoder("utf-8", { fatal: true }).decode(readFileSync(path));
@@ -80,6 +103,23 @@ export function readCatalog(format, path, ctx = {}) {
   const parsed = format.parse(text, context);
   checkKeys(parsed.messages, context);
   return parsed;
+}
+
+// What to write for a catalog whose text is `text`: the text itself (written
+// as UTF-8), or the bytes of the format's encode(). `meta` belongs to the file
+// being replaced, null for a new file.
+export function catalogBytes(format, text, meta = null) {
+  return format.encode ? format.encode(text, meta?.encoding ?? null) : text;
+}
+
+// One line about the files next to the source catalog that hold messages the
+// format does not translate (Localizable.stringsdict next to
+// Localizable.strings), or "". `show` formats a path.
+export function untranslatedNote(format, sourcePath, show = (path) => path) {
+  if (!format.untranslated) return "";
+  const { extension, note } = format.untranslated;
+  const path = sourcePath.slice(0, sourcePath.length - extname(sourcePath).length) + extension;
+  return existsSync(path) ? `Not translated: ${show(path)} (${note}).` : "";
 }
 
 // Message keys must be unique once nested keys are joined with dots, or two

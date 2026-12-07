@@ -11,7 +11,7 @@ import { join, relative, basename, dirname } from "node:path";
 import { info, ok, warn, err, step } from "./prompts.mjs";
 import { resolvePaths, parseSharedFlags } from "./config.mjs";
 import { blockedMessage, catalogLayout, isLocaleName } from "./catalogs.mjs";
-import { readCatalog } from "./formats/index.mjs";
+import { catalogBytes, readCatalog } from "./formats/index.mjs";
 
 export async function run(argv = []) {
   const { args, positional } = parseSharedFlags(argv);
@@ -93,7 +93,7 @@ export async function run(argv = []) {
       continue;
     }
     if (layout.localeDirs) mkdirSync(dirname(localePath), { recursive: true });
-    writeFileSync(localePath, layout.format.serialize({}, { meta: null, sourceMeta, locale: code }));
+    writeFileSync(localePath, catalogBytes(layout.format, layout.format.serialize({}, { meta: null, sourceMeta, locale: code })));
     ok(displayPath);
     if (layout.allowlist && !layout.allowlist(code)) {
       warn(`"${code}" is not in "locales" in translate.config.json. Add it there, or autoglot will not translate this file.`);
@@ -169,7 +169,7 @@ function addNamespaces(layout, positional, cwd) {
         continue;
       }
       mkdirSync(dirname(path), { recursive: true });
-      writeFileSync(path, layout.format.serialize({}, { meta: null, sourceMeta: metas.get(ns), locale: code }));
+      writeFileSync(path, catalogBytes(layout.format, layout.format.serialize({}, { meta: null, sourceMeta: metas.get(ns), locale: code })));
       ok(show(path));
       added++;
       created++;
