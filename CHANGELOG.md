@@ -5,6 +5,17 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- Android string resources: `"files": "app/src/main/res/values-[locale]/strings.xml"` (and `--files`, and the Action input `files`). `values-[locale]` is the only pattern an `.xml` file can have; the source is `values/strings.xml` unless `"source"` names another file, and its language comes from `<resources tools:locale="en">`. A `values-<qualifier>` directory is a target only when the qualifier is a locale and nothing else, as Android reads it (`de`, `pt-rBR`, `b+sr+Latn`); `values-night`, `values-v21`, `values-land`, `values-de-land`, `values-car` and the pseudo-locales `en-rXA`/`ar-rXB` never are. Locales are named by their BCP 47 tags in the lock file, the run and `"locales"` (`pt-BR` for `values-pt-rBR`, `he` for `values-iw`); `--locales`, `add` and `init` take either spelling. An existing directory keeps its spelling, a new one is spelled as Android spells it (`values-pt-rBR`, `values-b+sr+Latn`, and `values-iw`, `values-in`, `values-ji` for Hebrew, Indonesian and Yiddish), and two directories that hold the file for one locale are refused. Every `<string>` and `<string-array>` item is translated (items keyed `name.0`, `name.1`); `translatable="false"` strings, references (`@string/x`, `?attr/x`) and other resource types are not translated or written. Files are read with aapt2's rules: escapes, white space, quotes, CDATA, styling tags and `<xliff:g>`, which the model must return exactly as written. A new CI job compares the reader and writer with the Android SDK's aapt2: every string of a hostile source and of the files the writer produces compiles to what the reader says it is. Placeholders are checked as `java.util.Formatter` conversions with their argument numbers, plus markup and `{name}`; `formatted="false"` strings are not checked as `printf`, and a translation that writes several placeholders without numbers, which aapt2 refuses, is retried. A target keeps its own text before `<resources>`, its `<resources>` start tag, the bytes of strings it already holds and its own `<plurals>`; new text is escaped for aapt2. `<plurals>` are not translated yet: the run, its summary and `autoglot doctor` name them in one line, and translated files keep their own as written. DOCTYPEs and entities, `product="…"` variants, an unescaped apostrophe and malformed XML are refused with the file and line; a translated file with resources that are not strings is refused and left untouched. `add`, `init` (a workflow on `app/src/main/res/values-*/strings.xml` and the source), `doctor`, `--adopt` and the Action's staging step work with `values-[locale]`. Example: `examples/android-xml`.
+
+### Changed
+
+- An `.xml` file named in `"source"` is now read as Android string resources instead of being refused as a catalog autoglot does not read, with `"files"` naming their `values-[locale]` directories. Without `"files"`, an `.xml` source stops every command and the Action with a one-line error: for a source in a `values` directory it gives the `"files"` value to use (`"files": "app/src/main/res/values-[locale]/strings.xml"`), for any other `.xml` it says that `.xml` files are Android resources read from `values-[locale]` directories. An `.xml` `"files"` pattern other than `values-[locale]` is refused the same way.
+- The error for `[locale]` inside a directory name (`lang-[locale]`) also names `values-[locale]` for Android `.xml` files, and the error for an unsupported file type lists `.xml`.
+
 ## [0.10.0] - 2026-12-08
 
 ### Added
@@ -297,6 +308,7 @@ Bug-fix release driven by real-world testing on a monorepo (Expo app inside `app
 - Community files: `CONTRIBUTING.md`, `SECURITY.md`, `CODE_OF_CONDUCT.md`, issue templates, PR template, dependabot config.
 - Placeholder SVG assets (`hero.svg`, `logo.svg`, `how-it-works.svg`, `pr-comment.svg`) so the README renders before real images are produced.
 
+[Unreleased]: https://github.com/ffcabbar/autoglot/compare/v0.10.0...HEAD
 [0.10.0]: https://www.npmjs.com/package/autoglot/v/0.10.0
 [0.9.0]: https://www.npmjs.com/package/autoglot/v/0.9.0
 [0.8.1]: https://www.npmjs.com/package/autoglot/v/0.8.1
