@@ -4,7 +4,7 @@
 // "aapt2" compiles what the writer produces with the real aapt2.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { cpSync, existsSync, readFileSync, readdirSync, statSync } from "node:fs";
+import { cpSync, existsSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { describe, test } from "node:test";
@@ -500,6 +500,244 @@ test("Android: the Action stages the values/<locale> catalogs and the lock, noth
   assert.match(twins.stderr, /^\[translate\] \S*values-he[\\/]strings\.xml and \S*values-iw[\\/]strings\.xml are two files for the same locale \(he\)\. Keep one of them\.\n$/);
   // After a failed translation step, which already said so, it stages nothing and stops quietly.
   assert.equal(passed(spawnSync(process.execPath, [ACTION_CLI, "stage"], { cwd: p.cwd, env: { ...env, TRANSLATE_OUTCOME: "failure" }, encoding: "utf8", timeout: 15000 })).stderr, "");
+});
+
+describe("Android <plurals>", () => {
+  const SOURCE = `<?xml version="1.0" encoding="utf-8"?>
+<resources ${XLIFF}>
+    <string name="items">Items</string>
+    <plurals name="items">
+        <item quantity="one">%d item</item>
+        <item quantity="other">%d items</item>
+    </plurals>
+    <plurals name="files">
+        <item quantity="one"><b>One</b> file in <xliff:g id="dir">%2$s</xliff:g></item>
+        <item quantity="other"><b>%1$d</b> files in <xliff:g id="dir">%2$s</xliff:g></item>
+    </plurals>
+</resources>
+`;
+  const plurals = (t, files = {}, config = { files: FILES }, source = SOURCE) => project(t, { "translate.config.json": config, [`${RES}/values/strings.xml`]: source, ...files });
+  const group = (forms) => `{count, plural, ${Object.entries(forms).map(([category, text]) => `${category} {${text}}`).join(" ")}}`;
+  const files = (forms) => group(Object.fromEntries(Object.entries(forms).map(([category, word]) => [category, `<b>%1$d</b> ${word} <xliff:g id="dir">%2$s</xliff:g>`])));
+
+  test("each group is sent as one plural message, answered in the target's categories, checked branch by branch and written in their order", (t) => {
+    const p = plurals(t, {}, { files: FILES, locales: ["pl", "ar", "ja", "fr"] });
+    const polish = {
+      items: "Elementy",
+      "plurals/items": group({ one: "Jeden element", few: "%d elementy", many: "%d elementów", other: "%d elementu" }),
+      "plurals/files": files({ one: "plik w", few: "pliki w", many: "plików w", other: "pliku w" }).replace("<b>%1$d</b> plik w", "<b>Jeden</b> plik w"),
+    };
+    // Two forms where Polish needs four: asked again, then written.
+    const short = { ...polish, "plurals/items": group({ one: "%d element", other: "%d elementu" }) };
+    passed(p.run(["--locales=pl"], { replies: [{ input: short }, { input: polish }] }));
+    const [first, second] = p.requests();
+    assert.deepEqual(first.payload, {
+      items: "Items",
+      "plurals/items": "{count, plural, one {%d item} other {%d items}}",
+      "plurals/files": '{count, plural, one {<b>One</b> file in <xliff:g id="dir">%2$s</xliff:g>} other {<b>%1$d</b> files in <xliff:g id="dir">%2$s</xliff:g>}}',
+    });
+    assert.match(first.system, /Some values are plural messages, \{count, plural, …\} with one branch per plural category: translate each one into a plural message for Polish with exactly one branch for each of these categories, in this order: one, few, many, other\./);
+    assert.equal(second.system, first.system);
+    assert.equal(p.read(`${RES}/values-pl/strings.xml`), `<?xml version="1.0" encoding="utf-8"?>
+<resources ${XLIFF}>
+    <string name="items">Elementy</string>
+    <plurals name="items">
+        <item quantity="one">Jeden element</item>
+        <item quantity="few">%d elementy</item>
+        <item quantity="many">%d elementów</item>
+        <item quantity="other">%d elementu</item>
+    </plurals>
+    <plurals name="files">
+        <item quantity="one"><b>Jeden</b> plik w <xliff:g id="dir">%2$s</xliff:g></item>
+        <item quantity="few"><b>%1$d</b> pliki w <xliff:g id="dir">%2$s</xliff:g></item>
+        <item quantity="many"><b>%1$d</b> plików w <xliff:g id="dir">%2$s</xliff:g></item>
+        <item quantity="other"><b>%1$d</b> pliku w <xliff:g id="dir">%2$s</xliff:g></item>
+    </plurals>
+</resources>
+`);
+    // One lock key per group, on a plain line (pl's own until every locale has it).
+    assert.deepEqual(Object.keys(p.lock().localeHashes.pl), ["items", "plurals/items", "plurals/files"]);
+    assert.match(p.read("translate.lock"), /\n {4}plurals\/items: [0-9a-f]{32}\n/);
+
+    // Arabic: all six; Japanese: other only. A reply may order its branches as it likes.
+    passed(p.run(["--locales=ar"], { replies: [{ input: {
+      items: "عناصر",
+      "plurals/items": "{count, plural, other {%d عنصر} zero {لا عناصر} one {عنصر واحد} two {عنصران} few {%d عناصر} many {%d عنصرًا}}",
+      "plurals/files": files({ zero: "ملفات في", one: "ملف في", two: "ملفان في", few: "ملفات في", many: "ملفًا في", other: "ملف في" }),
+    } }] }));
+    assert.match(p.read(`${RES}/values-ar/strings.xml`), /<plurals name="items">\n {8}<item quantity="zero">لا عناصر<\/item>\n {8}<item quantity="one">عنصر واحد<\/item>\n {8}<item quantity="two">عنصران<\/item>\n {8}<item quantity="few">%d عناصر<\/item>\n {8}<item quantity="many">%d عنصرًا<\/item>\n {8}<item quantity="other">%d عنصر<\/item>\n {4}<\/plurals>/);
+    passed(p.run(["--locales=ja"], { replies: [{ input: { items: "項目", "plurals/items": "{count, plural, other {%d 個の項目}}", "plurals/files": files({ other: "個のファイル:" }) } }] }));
+    assert.match(p.read(`${RES}/values-ja/strings.xml`), /<plurals name="items">\n {8}<item quantity="other">%d 個の項目<\/item>\n {4}<\/plurals>/);
+
+    // French: # for the number is refused twice, and nothing is written.
+    const hashes = { items: "Éléments", "plurals/items": group({ one: "# élément", many: "# d'éléments", other: "# éléments" }), "plurals/files": files({ one: "fichier dans", many: "de fichiers dans", other: "fichiers dans" }) };
+    assert.match(failed(p.run(["--locales=fr"], { replies: [{ input: hashes }, { input: hashes }] })).stderr, /fr: plural message for 'plurals\/items' refused: its one branch holds #, which is plain text in these messages: write the number as the source does\n/);
+    assert.equal(p.exists(`${RES}/values-fr/strings.xml`), false);
+    // A dropped placeholder in one branch: named with its category.
+    const dropped = { ...hashes, "plurals/items": group({ one: "%d élément", many: "beaucoup d'éléments", other: "%d éléments" }) };
+    assert.match(failed(p.run(["--locales=fr"], { replies: [{ input: dropped }, { input: dropped }] })).stderr, /fr: placeholder mismatch on 'plurals\/items' \(many\)\. source=\[%1\$d\] got=\[\]\n/);
+    const french = { ...hashes, "plurals/items": group({ one: "%d élément", many: "%d d'éléments", other: "%d éléments" }) };
+    passed(p.run(["--locales=fr"], { replies: [{ input: french }] }));
+    assert.match(p.read(`${RES}/values-fr/strings.xml`), /<item quantity="many">%d d\\'éléments<\/item>/);
+    passed(p.run(["--check"]));
+  });
+
+  test("a hand-written group without every category is adopted and kept, and named by the run, --check, --adopt and doctor; a source change has it translated in all of them", (t) => {
+    const p = plurals(t, { [`${RES}/values-pl/strings.xml`]: `<resources ${XLIFF}>
+    <string name="items">Elementy</string>
+    <plurals name="items">
+        <item quantity="one">%d element</item>
+        <item quantity="other">%d elementów</item>
+    </plurals>
+    <plurals name="files">
+        <item quantity="one"><b>Jeden</b> plik w <xliff:g id="dir">%2$s</xliff:g></item>
+        <item quantity="few"><b>%1$d</b> pliki w <xliff:g id="dir">%2$s</xliff:g></item>
+        <item quantity="many"><b>%1$d</b> plików w <xliff:g id="dir">%2$s</xliff:g></item>
+        <item quantity="other"><b>%1$d</b> pliku w <xliff:g id="dir">%2$s</xliff:g></item>
+    </plurals>
+</resources>
+` });
+    const before = p.read(`${RES}/values-pl/strings.xml`);
+    const note = `Plural groups without every category their language uses, kept as written: pl plurals/items (few, many). A group is translated again only when its source text changes; to have one translated now, delete it from its file. Categories from ${CLDR}.`;
+    // Not before it is recorded: a run would translate it anyway.
+    assert.doesNotMatch(passed(p.run(["--dry-run"])).stdout, /Plural groups without/);
+    const adopted = passed(p.run(["--adopt"]));
+    assert.match(adopted.stdout, /Adopted 3 translations in 1 locale → translate\.lock/);
+    assert.ok(adopted.stdout.includes(`[translate] ${note}\n`), adopted.stdout);
+    // Recorded as it is: nothing is sent, the file keeps its bytes, and --check passes.
+    const run = passed(p.run(["--summary-path=summary.md"], { replies: [] }));
+    assert.ok(run.stdout.includes(`[translate] ${note}\n`), run.stdout);
+    assert.ok(p.read("summary.md").includes(`- **Warning:** ${note}`));
+    assert.deepEqual(p.requests(), []);
+    assert.equal(p.read(`${RES}/values-pl/strings.xml`), before);
+    const check = passed(p.run(["--check"]));
+    assert.ok(check.stdout.includes(`[translate] ${note}\n[translate] All selected locales up to date.\n`), check.stdout);
+    assert.ok(passed(cli(p, "doctor")).stdout.includes(note));
+    // The English text changes: the group is sent and comes back with all four forms.
+    p.write(`${RES}/values/strings.xml`, SOURCE.replace("%d items</item>", "%d items left</item>"));
+    passed(p.run([], { replies: [{ tag: "T" }] }));
+    assert.deepEqual(p.requests().map(({ payload }) => payload), [{ "plurals/items": "{count, plural, one {%d item} other {%d items left}}" }]);
+    assert.match(p.read(`${RES}/values-pl/strings.xml`), /<plurals name="items">\n {8}<item quantity="one">\[T\] %d item<\/item>\n {8}<item quantity="few">\[T\] %d items left<\/item>\n {8}<item quantity="many">\[T\] %d items left<\/item>\n {8}<item quantity="other">\[T\] %d items left<\/item>\n {4}<\/plurals>\n {4}<plurals name="files">\n {8}<item quantity="one"><b>Jeden<\/b>/);
+    assert.doesNotMatch(passed(p.run(["--check"])).stdout, /Plural groups without/);
+  });
+
+  test("the categories of the Node.js that runs autoglot never decide what is sent, kept or checked", (t) => {
+    // A Node.js whose CLDR has no "many" for French, as an older one might.
+    const p = plurals(t, { "older-cldr.mjs": `const Rules = Intl.PluralRules;
+const french = (rules) => rules.resolvedOptions().locale.split("-")[0] === "fr";
+class Older extends Rules {
+  resolvedOptions() {
+    const options = super.resolvedOptions();
+    return options.locale.split("-")[0] === "fr" ? { ...options, pluralCategories: options.pluralCategories.filter((category) => category !== "many") } : options;
+  }
+  select(n) {
+    const category = super.select(n);
+    return category === "many" && french(this) ? "other" : category;
+  }
+}
+Intl.PluralRules = Older;
+` }, { files: FILES, locales: ["fr"] }, SOURCE.replace(/\n {4}<plurals name="files">[\s\S]*?<\/plurals>/, ""));
+    const older = (args, { replies } = {}) => {
+      p.write("replies.json", JSON.stringify(replies ?? []));
+      rmSync(join(p.cwd, "requests.jsonl"), { force: true });
+      return spawnSync(process.execPath, ["--import", "./provider.mjs", "--import", "./older-cldr.mjs", CLI, ...args], { cwd: p.cwd, env: p.env({ ANTHROPIC_API_KEY: replies ? "simulated" : "" }), encoding: "utf8", timeout: 15000 });
+    };
+    assert.match(passed(older(["--dry-run"])).stdout, /: fr one, other\n/);
+    assert.match(passed(p.run(["--dry-run"])).stdout, /: fr one, many, other\n/);
+
+    // Translated where French has "many": the other Node.js keeps that form,
+    // sends nothing, says nothing, and --check passes on both.
+    passed(p.run([], { replies: [{ tag: "T" }] }));
+    const written = p.read(`${RES}/values-fr/strings.xml`);
+    assert.match(written, /<item quantity="many">\[T\] %d items<\/item>/);
+    for (const run of [older, (args, options) => p.run(args, options)]) {
+      assert.equal(passed(run(["--check"])).stdout, "[translate] source: 0 new keys, 0 modified (0 total delta)\n[translate] All selected locales up to date.\n");
+      assert.match(passed(run([], { replies: [] })).stdout, /fr {5}→ up to date \(skipped\)/);
+      assert.deepEqual(p.requests(), []);
+      assert.equal(p.read(`${RES}/values-fr/strings.xml`), written);
+    }
+
+    // Translated where French has no "many": the other Node.js names the
+    // missing form, keeps the file and sends nothing; --check passes on both.
+    rmSync(join(p.cwd, RES, "values-fr"), { recursive: true });
+    rmSync(join(p.cwd, "translate.lock"));
+    passed(older([], { replies: [{ tag: "T" }] }));
+    assert.match(older(["--check"]).stdout, /All selected locales up to date/);
+    const fewer = p.read(`${RES}/values-fr/strings.xml`);
+    assert.doesNotMatch(fewer, /quantity="many"/);
+    const check = passed(p.run(["--check"]));
+    assert.match(check.stdout, /Plural groups without every category their language uses, kept as written: fr plurals\/items \(many\)\./);
+    assert.match(check.stdout, /All selected locales up to date\.\n$/);
+    passed(p.run([], { replies: [] }));
+    assert.deepEqual(p.requests(), []);
+    assert.equal(p.read(`${RES}/values-fr/strings.xml`), fewer);
+  });
+
+  test("a <string> and a <plurals> of one name are two messages (Signal has them)", (t) => {
+    const name = "RemoteBackupsSettingsFragment__backup_frequency_dialog_body";
+    const p = project(t, {
+      "translate.config.json": { files: FILES },
+      [`${RES}/values/strings.xml`]: `<resources>\n    <string name="${name}">Choose how often to back up</string>\n    <plurals name="${name}">\n        <item quantity="one">Back up every day</item>\n        <item quantity="other">Back up every %d days</item>\n    </plurals>\n</resources>\n`,
+      [`${RES}/values-de/strings.xml`]: "<resources/>\n",
+    });
+    passed(p.run([], { replies: [{ tag: "T" }] }));
+    assert.deepEqual(Object.keys(p.requests()[0].payload), [name, `plurals/${name}`]);
+    assert.equal(p.read(`${RES}/values-de/strings.xml`), `<resources>\n    <string name="${name}">[T] Choose how often to back up</string>\n    <plurals name="${name}">\n        <item quantity="one">[T] Back up every day</item>\n        <item quantity="other">[T] Back up every %d days</item>\n    </plurals>\n</resources>\n`);
+    assert.deepEqual(Object.keys(p.lock().hashes), [name, `plurals/${name}`]);
+    passed(p.run(["--check"]));
+  });
+
+  test("a group that cannot be one message is named and left alone, and a translated file keeps its own copy", (t) => {
+    const p = project(t, {
+      "translate.config.json": { files: FILES },
+      [`${RES}/values/strings.xml`]: `<resources>
+    <string name="title">Title</string>
+    <plurals name="refs">
+        <item quantity="one">@string/title</item>
+        <item quantity="other">%d titles</item>
+    </plurals>
+    <plurals name="braces">
+        <item quantity="other">%d { open</item>
+    </plurals>
+    <plurals name="fixed" translatable="false">
+        <item quantity="other">%d km</item>
+    </plurals>
+</resources>
+`,
+      [`${RES}/values-de/strings.xml`]: `<resources>
+    <plurals name="refs">
+        <item quantity="other">%d Titel</item>
+    </plurals>
+    <plurals name="fixed">
+        <item quantity="other">%d Kilometer</item>
+    </plurals>
+</resources>
+`,
+    });
+    const plan = passed(p.run(["--dry-run"])).stdout;
+    assert.match(plan, new RegExp(`\\[translate\\] Not translated: 2 <plurals> refs \\(an item is a reference\\), braces \\(\\{ or \\} that do not pair up\\) in ${escape(shown(`${RES}/values/strings.xml`))} \\(such a group cannot be sent as one plural message: each translated file keeps its own copy as written\\)\\.\n`));
+    assert.match(plan, new RegExp(`\\[translate\\] Kept as written in ${escape(shown(`${RES}/values-de/strings.xml`))}: <plurals> refs \\(an item is a reference in the source\\), <plurals> fixed \\(translatable="false" in the source\\)\\.\n`));
+    assert.doesNotMatch(plan, /Plural categories/);
+    passed(p.run([], { replies: [{ tag: "T" }] }));
+    assert.deepEqual(p.requests().map(({ payload }) => payload), [{ title: "Title" }]);
+    assert.equal(p.read(`${RES}/values-de/strings.xml`), `<resources>
+    <string name="title">[T] Title</string>
+    <plurals name="refs">
+        <item quantity="other">%d Titel</item>
+    </plurals>
+    <plurals name="fixed">
+        <item quantity="other">%d Kilometer</item>
+    </plurals>
+</resources>
+`);
+    // A target group whose braces do not pair up, where the source's group is translated, is refused and left alone.
+    p.write(`${RES}/values/strings.xml`, SOURCE);
+    const broken = `<resources>\n    <plurals name="items">\n        <item quantity="other">%d { Elemente</item>\n    </plurals>\n</resources>\n`;
+    p.write(`${RES}/values-de/strings.xml`, broken);
+    const result = failed(p.run([], { replies: [] }));
+    assert.match(result.stderr, new RegExp(`${escape(shown(`${RES}/values-de/strings.xml`))}:2: <plurals name="items"> has an item with \\{ or \\} that do not pair up, so it cannot be read as one plural message, and a run would replace it with a new translation \\(write the braces in pairs\\)\n`));
+    assert.equal(p.read(`${RES}/values-de/strings.xml`), broken);
+  });
 });
 
 test("examples/android-xml prints the dry run its README shows, with no key and no write", (t) => {
