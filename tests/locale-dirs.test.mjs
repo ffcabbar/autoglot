@@ -7,12 +7,14 @@ import { spawnSync } from "node:child_process";
 import { linkSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { describe, test } from "node:test";
 import { catalogLayout, parsePattern } from "../bin/catalogs.mjs";
 import { resolvePaths } from "../bin/config.mjs";
 import { FORMATS } from "../bin/formats/index.mjs";
 import { hash } from "../bin/helpers.mjs";
-import { CLI, project } from "./fixtures/cli-fixture.mjs";
+import * as common from "../bin/templates/common.mjs";
+import { ACTION_CLI, CLI, project } from "./fixtures/cli-fixture.mjs";
 
 const [json, arb, yaml, properties] = FORMATS;
 
@@ -369,6 +371,64 @@ test("JSON: add creates the locale directory and file, doctor lists the director
   assert.match(doctor.stdout, new RegExp(`${escape(shown("locales/en/translation.json"))} parses with 3 keys\\.`));
   assert.match(doctor.stdout, new RegExp(`${escape(shown("locales/nav/translation.json"))} is not treated as a target`));
   assert.match(doctor.stdout, /4 target locales: de, es-MX, fr, pt_BR\n/);
+});
+
+test("JSON: next-i18next with one namespace, public/locales/[locale]/common.json, from init to the first run", (t) => {
+  const p = project(t, {
+    "translate.config.json": { files: "public/locales/[locale]/common.json", lockFile: "translate.lock" },
+    "public/locales/en/common.json": { title: "Hello" },
+    "public/locales/en/footer.json": { other: "namespace" },
+  });
+  passed(spawnSync("git", ["init", "-q"], { cwd: p.cwd, encoding: "utf8" }));
+  const result = passed(spawnSync(process.execPath, [CLI, "init", "--locales=de,pt_BR"], { cwd: p.cwd, env: p.env(), encoding: "utf8", timeout: 15000 }));
+  assert.equal(p.read("public/locales/de/common.json"), "{}\n");
+  assert.equal(p.read("public/locales/pt-BR/common.json"), "{}\n");
+  assert.equal(p.exists("messages"), false, result.stdout);
+  const workflow = p.read(".github/workflows/translate.yml");
+  // One filter for every locale's catalog, the source included, and none for other namespaces.
+  assert.match(workflow, /    paths:\n      - "public\/locales\/\*\/common\.json"\n      - "translate\.config\.json"\n\n/);
+  assert.match(result.stdout, new RegExp(`autoglot will translate and commit the \`${escape(shown("public/locales/<locale>/common.json"))}\` files\\.`));
+  passed(p.run([], { replies: [{ tag: "T" }, { tag: "T" }] }));
+  assert.deepEqual(Object.keys(sent(p)).sort(), ["de", "pt-BR"]);
+  assert.equal(p.read("public/locales/en/footer.json"), JSON.stringify({ other: "namespace" }));
+  assert.equal(p.exists("public/locales/de/footer.json"), false);
+});
+
+test("the workflow filter for one directory per locale escapes the literal parts and lists a source outside the pattern", () => {
+  const filters = (opts) => [...common.workflow({ customCatalogs: true, ...opts }).matchAll(/^      - ("[^\n]+")$/gm)].map(([, value]) => JSON.parse(value));
+  assert.deepEqual(filters({ sourcePath: "public/locales/en/common.json", targetDir: "public/locales", catalogRest: "common.json" }), ["public/locales/*/common.json", "translate.config.json"]);
+  assert.deepEqual(filters({ sourcePath: "config/locales/en/LC/main.yml", targetDir: "config/locales", catalogRest: "LC/main.yml" }), ["config/locales/*/LC/main.yml", "translate.config.json"]);
+  assert.deepEqual(filters({ sourcePath: "src/en.json", targetDir: "app/[lang]+", catalogRest: "dict!.json" }), ["app/\\[lang\\]\\+/*/dict\\!.json", "src/en.json", "translate.config.json"]);
+  assert.deepEqual(filters({ sourcePath: "en/x.json", targetDir: "", catalogRest: "x.json" }), ["*/x.json", "translate.config.json"]);
+});
+
+test("the Action stages the locale directories' catalogs and the lock, nothing else", (t) => {
+  const p = i18next(t);
+  const git = (...args) => passed(spawnSync("git", args, { cwd: p.cwd, encoding: "utf8" })).stdout.trim();
+  git("init", "-q");
+  p.write("replies.json", JSON.stringify([{ tag: "T" }, { tag: "T" }]));
+  const env = p.env({
+    AUTOGLOT_INPUT_ANTHROPIC_API_KEY: "simulated",
+    SUMMARY_PATH: join(p.cwd, "summary.md"),
+  });
+  env.NODE_OPTIONS = `${env.NODE_OPTIONS} --import=${pathToFileURL(join(p.cwd, "provider.mjs")).href}`;
+  passed(spawnSync(process.execPath, [ACTION_CLI], { cwd: p.cwd, env, encoding: "utf8", timeout: 15000 }));
+  assert.match(p.read("locales/de/translation.json"), /"title": "\[T\] Welcome"/);
+  passed(spawnSync(process.execPath, [ACTION_CLI, "stage"], { cwd: p.cwd, env, encoding: "utf8", timeout: 15000 }));
+  // Not the source, not the neighbour nav/, not common/ or assets/, not fr/notes.txt.
+  assert.equal(git("diff", "--cached", "--name-only"), "locales/de/translation.json\nlocales/pt_BR/translation.json\ntranslate.lock");
+
+  // The files input names the pattern the same way.
+  const q = project(t, { "i18n/en/messages.properties": "title=Hello\n", "i18n/de/messages.properties": "", "i18n/docs/messages.properties": "x=y\n" });
+  const qgit = (...args) => passed(spawnSync("git", args, { cwd: q.cwd, encoding: "utf8" })).stdout.trim();
+  qgit("init", "-q");
+  q.write("replies.json", JSON.stringify([{ tag: "T" }]));
+  const qenv = q.env({ AUTOGLOT_FILES: "i18n/[locale]/messages.properties", AUTOGLOT_INPUT_ANTHROPIC_API_KEY: "simulated", SUMMARY_PATH: join(q.cwd, "summary.md") });
+  qenv.NODE_OPTIONS = `${qenv.NODE_OPTIONS} --import=${pathToFileURL(join(q.cwd, "provider.mjs")).href}`;
+  passed(spawnSync(process.execPath, [ACTION_CLI], { cwd: q.cwd, env: qenv, encoding: "utf8", timeout: 15000 }));
+  assert.equal(q.read("i18n/de/messages.properties"), "title=[T] Hello\n");
+  passed(spawnSync(process.execPath, [ACTION_CLI, "stage"], { cwd: q.cwd, env: qenv, encoding: "utf8", timeout: 15000 }));
+  assert.equal(qgit("diff", "--cached", "--name-only"), "i18n/de/messages.properties\ntranslate.lock");
 });
 
 test("the run stops on a pattern it cannot use, before anything is read", (t) => {
