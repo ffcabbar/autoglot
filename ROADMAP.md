@@ -2,7 +2,7 @@
 
 Public plan for what's shipped, what's queued, and what we deliberately won't build. Issues and discussions welcome — [open one](https://github.com/ffcabbar/autoglot/issues).
 
-## Now — v0.7.0 ✅
+## Now — v0.8.0 ✅
 
 - `autoglot` translation engine
   - Anthropic Claude with forced tool use (structured output), the default provider
@@ -13,6 +13,7 @@ Public plan for what's shipped, what's queued, and what we deliberately won't bu
   - OpenAI-compatible endpoints (Chat Completions with a forced function call): DeepSeek, OpenRouter, Groq, Mistral, Together AI, Ollama, and any other endpoint through `--base-url`
   - Gemini (forced function calling)
 - File formats: JSON, Flutter ARB, YAML and Java `.properties`, one file per locale, with a `[locale]` file name pattern (`files`) and a `locales` list
+- One directory per locale with one catalog file each — `[locale]` as a directory name in `files` (`"files": "locales/[locale]/translation.json"`), for every format
 - `autoglot --adopt` — record the translations a project already has as current in the lock file, with no provider request, so the first run sends only what is missing
 - `autoglot init` — interactive scaffold for 6 frameworks (Next.js App + Pages Router, Expo, React Native, Vite + React, Vue / Nuxt)
 - `autoglot init --locales=de,pt-BR` — unattended setup (CI / Codespaces / Replit scaffolding)
@@ -25,7 +26,6 @@ Public plan for what's shipped, what's queued, and what we deliberately won't bu
 
 ## Next
 
-- [x] One directory per locale with one catalog file each (`"files": "locales/[locale]/messages.json"`), for every format — done, in the next release
 - [ ] Several files per locale (one per namespace: `locales/de/common.json` and `locales/de/footer.json`)
 - [ ] More formats: PO, `.strings` / `.xcstrings`, Android XML
 - [ ] Built-in prices for non-Anthropic models (today: set `pricing` in the config)
