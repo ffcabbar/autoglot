@@ -42,6 +42,11 @@
 //   untranslatedIn(meta) -> { what, note } | null  (optional) what the
 //     source file itself holds that the format does not translate (Android
 //     <plurals>), for the same one-line note.
+//   keptIn({ meta, sourceMeta }, { file }) -> { paths, note } | null
+//     (optional) what a target holds of its own that the source does not
+//     translate and that is kept as written (Android: its copy of a
+//     translatable="false" string): `paths` are message keys kept like
+//     targetOnly's, `note` one line for the run and its summary.
 //   sourceLocale(meta) -> string | null     (optional) the language a source
 //     file says it is written in, when its name does not (Android's
 //     <resources tools:locale="en"> in values/).

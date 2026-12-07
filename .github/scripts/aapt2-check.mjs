@@ -206,7 +206,12 @@ function compare(label, xml, options) {
       check(`<plurals name="${entry.name}">`, { kind: "plurals", items: Object.fromEntries(ARITY.filter((q) => entry.items.some((item) => item.quantity === q)).map((q) => [q, expected(entry.items.find((item) => item.quantity === q).value)])) }, theirs);
     }
   }
-  console.log(`ok ${label}: ${checked} resources compiled as autoglot reads them`);
+  // Both ways: nothing aapt2 compiled is missing from what autoglot read.
+  const read = new Set(parsed.meta.entries.flatMap((entry) => (entry.type === "string" ? [`string/${entry.name}`] : entry.type === "string-array" ? [`array/${entry.name}`] : entry.type === "plurals" ? [`plurals/${entry.name}`] : [])));
+  const missing = [...compiled.keys()].filter((key) => /^(?:string|array|plurals)\//.test(key) && !read.has(key));
+  if (missing.length) fail(`${label}: aapt2 compiled ${missing.join(", ")}, which autoglot did not read`);
+  if (read.size !== checked) fail(`${label}: autoglot read ${read.size} resources but ${checked} were compared`);
+  console.log(`ok ${label}: ${checked} resources compiled as autoglot reads them, none missing either way`);
 }
 
 const X = 'xmlns:xliff="urn:oasis:names:tc:xliff:document:1.2" xmlns:tools="http://schemas.android.com/tools"';
@@ -316,16 +321,17 @@ else {
 
 // --- 3. refusals --------------------------------------------------------------
 // What autoglot refuses because aapt2 does.
+// Each with the refusal autoglot must give.
 const REFUSED = {
-  "an unescaped apostrophe": "    <string name=\"a\">Don't</string>",
-  "an unescaped apostrophe in CDATA": "    <string name=\"a\"><![CDATA[Don't]]></string>",
-  "an apostrophe in an array item": "    <string-array name=\"a\"><item>it's</item></string-array>",
-  "\\u with a letter that is not hex": "    <string name=\"a\">\\uZZZZ</string>",
-  "a nested <xliff:g>": "    <string name=\"a\"><xliff:g><xliff:g>x</xliff:g></xliff:g></string>",
-  "two strings with one name": "    <string name=\"a\">x</string>\n    <string name=\"a\">y</string>",
-  "text directly in <resources>": "    stray text",
-  "a plural quantity aapt2 does not know": "    <plurals name=\"p\"><item quantity=\"several\">x</item></plurals>",
-  "translatable that is not a boolean": "    <string name=\"a\" translatable=\"no\">x</string>",
+  "an unescaped apostrophe": ["    <string name=\"a\">Don't</string>", /an unescaped apostrophe/],
+  "an unescaped apostrophe in CDATA": ["    <string name=\"a\"><![CDATA[Don't]]></string>", /an unescaped apostrophe/],
+  "an apostrophe in an array item": ["    <string-array name=\"a\"><item>it's</item></string-array>", /item 0 of <string-array name="a">: an unescaped apostrophe/],
+  "\\u with a letter that is not hex": ["    <string name=\"a\">\\uZZZZ</string>", /the escape \\uZZZZ \(write \\u and four hex digits\)/],
+  "a nested <xliff:g>": ["    <string name=\"a\"><xliff:g><xliff:g>x</xliff:g></xliff:g></string>", /an <xliff:g> inside another <xliff:g>/],
+  "two strings with one name": ["    <string name=\"a\">x</string>\n    <string name=\"a\">y</string>", /a second <string name="a">/],
+  "text directly in <resources>": ["    stray text", /text directly inside <resources>/],
+  "a plural quantity aapt2 does not know": ["    <plurals name=\"p\"><item quantity=\"several\">x</item></plurals>", /with quantity="several"/],
+  "translatable that is not a boolean": ["    <string name=\"a\" translatable=\"no\">x</string>", /has translatable="no" \(write true or false\)/],
 };
 // Several placeholders without numbers: aapt2 refuses them without
 // --legacy and builds them with it, as the Android Gradle plugin runs it.
@@ -336,7 +342,7 @@ const strict = aapt2({ "values/strings.xml": unnumbered });
 const legacy = aapt2({ "values/strings.xml": unnumbered }, { legacy: true });
 if (strict.ok || !legacy.ok) fail(`several placeholders without numbers: aapt2 ${strict.ok ? "compiles them without --legacy" : "refuses them with --legacy"}`);
 else console.log("ok several placeholders without numbers: aapt2 refuses them without --legacy and builds them with it (a warning), so autoglot accepts them when each keeps its argument");
-for (const [what, body] of Object.entries(REFUSED)) {
+for (const [what, [body, expected]] of Object.entries(REFUSED)) {
   const xml = file(body);
   let mine = null;
   try {
@@ -346,9 +352,29 @@ for (const [what, body] of Object.entries(REFUSED)) {
   }
   const theirs = aapt2({ "values/strings.xml": xml });
   if (mine === null) fail(`${what}: autoglot reads it`);
+  else if (!expected.test(mine)) fail(`${what}: autoglot refuses it with another reason: ${mine}`);
   if (theirs.ok) fail(`${what}: aapt2 compiles it, but autoglot refuses it as aapt2 would (${mine})`);
-  else console.log(`ok refused by both: ${what}`);
+  else if (mine !== null && expected.test(mine)) console.log(`ok refused by both: ${what}`);
 }
+// \u escapes of UTF-16 surrogates, and the other escapes autoglot refuses:
+// what aapt2 compiles for each, printed as code points.
+const PROBES = {
+  "a pair of \\u surrogates (🧘)": "x\\uD83E\\uDDD8y",
+  "a high surrogate alone": "x\\uD83Ey",
+  "a low surrogate alone": "x\\uDDD8y",
+  "\\u with two digits at the end": "x\\u41",
+  "a backslash at the end": "x\\",
+};
+const probe = aapt2({ "values/strings.xml": file(Object.values(PROBES).map((inner, i) => `    <string name="p${i}">${inner}</string>`).join("\n")) }, { legacy: true });
+const codepoints = (value) => [...value].map((c) => `U+${c.codePointAt(0).toString(16).toUpperCase().padStart(4, "0")}`).join(" ");
+if (!probe.ok) console.log(`probe: aapt2 refuses the file:\n${probe.log}`);
+else {
+  Object.keys(PROBES).forEach((what, i) => {
+    const entry = probe.table.find((e) => e.name === `p${i}`);
+    console.log(`probe: ${what}: aapt2 compiles ${entry ? `${JSON.stringify(entry.value.text)} (${codepoints(entry.value.text ?? "")})` : "nothing"}`);
+  });
+}
+
 // What autoglot refuses although aapt2 compiles it (fail closed): printed.
 const STRICTER = {
   "\\u with fewer than four digits at the end": "    <string name=\"a\">x\\u41</string>",

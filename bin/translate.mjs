@@ -496,6 +496,8 @@ function planCatalog(ctx) {
   // lost. It is reported, left untouched and kept pending in the lock file,
   // while the other locales go ahead.
   const unreadable = [];
+  // One line per target that keeps resources of its own (see keptIn).
+  const keptNotes = [];
   const foreign = new Set();
   const skippedFiles = [];
   const notAdopted = [];
@@ -549,6 +551,13 @@ function planCatalog(ctx) {
     const allowedFlat = flatten(filteredSource);
     // Keys only this target has and keeps (a language's extra plural forms).
     const kept = FORMAT.targetOnly?.(filteredSource, existing) ?? [];
+    // What the target holds of its own that the source does not translate
+    // (Android: its copy of a translatable="false" string), kept as written.
+    const own = existingMeta && FORMAT.keptIn?.({ meta: existingMeta, sourceMeta }, { file: displayPath(targetPath) });
+    if (own) {
+      kept.push(...own.paths);
+      if (own.note) keptNotes.push(own.note);
+    }
     const keptKeys = new Set(kept.map((path) => path.join(".")));
     const allowedKeys = Object.keys(allowedFlat);
     const keysToTranslate = allowedKeys.filter((key) =>
@@ -566,6 +575,7 @@ function planCatalog(ctx) {
   // files per locale it is one of the files that are not namespaces.
   const untranslated = ctx.namespace === null ? untranslatedNote(FORMAT, ctx.sourceFile, displayPath, sourceMeta) : "";
   if (untranslated) console.log(`[translate] ${untranslated}`);
+  for (const note of keptNotes) console.log(`[translate] ${note}`);
   // When the format looks to be what stopped translation, that is said
   // instead of suggesting `autoglot add`.
   const strandedNote = targets.length ? "" : strandedCatalogsNote(ctx, lock, source, sourceMeta);
@@ -603,7 +613,7 @@ function planCatalog(ctx) {
 
   return {
     ctx, source, sourceMeta, sourceFlat, lock, discovered, selected, targets, foreign, sourceForLocale, sourceHashes,
-    newDelta, changedDelta, removed, unreadable, skippedFiles, notAdopted, plans, unreadableNote, strandedNote, sortOutUnselected, untranslated,
+    newDelta, changedDelta, removed, unreadable, skippedFiles, notAdopted, plans, unreadableNote, strandedNote, sortOutUnselected, untranslated, keptNotes,
   };
 }
 
@@ -612,7 +622,7 @@ async function run(ctx) {
   const unit = planCatalog(ctx);
   const {
     lock, sourceFlat, sourceHashes, sourceForLocale, notAdopted, skippedFiles, unreadable, discovered, selected, foreign, targets,
-    newDelta, changedDelta, removed, plans, unreadableNote, strandedNote, sortOutUnselected, untranslated,
+    newDelta, changedDelta, removed, plans, unreadableNote, strandedNote, sortOutUnselected, untranslated, keptNotes,
   } = unit;
 
   if (ADOPT) {
@@ -670,7 +680,7 @@ async function run(ctx) {
     modifiedKeys: changedDelta.length,
     skippedFiles,
     warning: strandedNote,
-    notes: untranslated ? [untranslated] : [],
+    notes: [untranslated, ...keptNotes].filter(Boolean),
   });
   console.log("[translate] ──────────────────────────────────────");
   console.log(summary.stdout);
@@ -1753,7 +1763,8 @@ function renderSummary({ provider, endpoint, endpointInStdout, model, processed,
     `- **Cost:** ${formatCost(totalCost, 4)}`,
     ...(skippedFiles.length ? [`- **Skipped:** ${skippedNote(skippedFiles)}`] : []),
     ...(warning ? [`- **Warning:** ${warning}`] : []),
-    ...notes.map((note) => `- **Warning:** ${note}`),
+    // GitHub drops what reads as an HTML tag (<plurals>): shown as code.
+    ...notes.map((note) => `- **Warning:** ${note.replace(/<(plurals|string|string-array)>/g, "`<$1>`")}`),
     "",
     ...(namespaces
       ? ["| Namespace | Locale | Keys | Input tokens | Output tokens | Cost |", "|---|---|---|---|---|---|", rows || "| _none_ | | | | | |"]

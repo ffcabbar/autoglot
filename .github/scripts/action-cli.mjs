@@ -71,21 +71,30 @@ if (process.argv[2] === "stage") {
     if (namespaced.length) run("git", ["--literal-pathspecs", "add", "--", ...namespaced]);
     process.exit(0);
   }
-  const files = !existsSync(messagesDir) ? []
-    : layout.localeDirs
-      // One directory per locale: the catalog file in each directory named
-      // after a locale (de/, or de.lproj/ for Xcode). Only real directories
-      // and files: git cannot stage a path through a symbolic link.
-      ? readdirSync(messagesDir, { withFileTypes: true })
-        .filter((entry) => entry.isDirectory() && layout.localeOf(entry.name) !== null && inLocaleDirectory(entry.name))
-        .map((entry) => layout.localeOf(entry.name))
-        .filter((locale) => !layout.isSource(locale, source) && isCatalog(layout.pathFor(locale), locale))
-        .map((locale) => layout.pathFor(locale))
-      : readdirSync(messagesDir, { withFileTypes: true })
-        .filter((entry) => entry.isFile() && layout.localeOf(entry.name) !== null)
-        .map((entry) => join(messagesDir, entry.name))
-        .filter((path) => path !== source)
-        .filter((path) => isCatalog(path));
+  let files = [];
+  try {
+    files = !existsSync(messagesDir) ? []
+      : layout.localeDirs
+        // One directory per locale: the catalog file in each directory named
+        // after a locale (de/, or de.lproj/ for Xcode). Only real directories
+        // and files: git cannot stage a path through a symbolic link.
+        ? readdirSync(messagesDir, { withFileTypes: true })
+          .filter((entry) => entry.isDirectory() && layout.localeOf(entry.name) !== null && inLocaleDirectory(entry.name))
+          .map((entry) => layout.localeOf(entry.name))
+          .filter((locale) => !layout.isSource(locale, source) && isCatalog(layout.pathFor(locale), locale))
+          .map((locale) => layout.pathFor(locale))
+        : readdirSync(messagesDir, { withFileTypes: true })
+          .filter((entry) => entry.isFile() && layout.localeOf(entry.name) !== null)
+          .map((entry) => join(messagesDir, entry.name))
+          .filter((path) => path !== source)
+          .filter((path) => isCatalog(path));
+  } catch (error) {
+    // Two directories of one locale (values-iw and values-he): the
+    // translation step stopped on them, wrote nothing and said why.
+    if (process.env.TRANSLATE_OUTCOME === "failure") process.exit(0);
+    console.error(`[translate] ${error.message}`);
+    process.exit(1);
+  }
   function inLocaleDirectory(name) {
     try {
       return layout.rest.every((part, index) => {

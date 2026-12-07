@@ -248,7 +248,7 @@ test("Android: values directories are adopted, translated with their markup and 
 
   const run = passed(p.run(["--summary-path=summary.md"], { replies: [{ tag: "T" }, { tag: "T" }, { tag: "T" }, { tag: "T" }] }));
   assert.match(run.stdout, new RegExp(`\\[translate\\] ${escape(NOTE)}\n`));
-  assert.match(p.read("summary.md"), /- \*\*Warning:\*\* Not translated: the <plurals> items in /);
+  assert.match(p.read("summary.md"), /- \*\*Warning:\*\* Not translated: the `<plurals>` items in /);
   const sent = Object.fromEntries(p.requests().map(({ user, payload }) => [/\(([^)]+)\)\.\n/.exec(user)[1], payload]));
   assert.deepEqual(Object.keys(sent).sort(), ["de", "he", "pl", "pt-BR"]);
   assert.deepEqual(Object.keys(sent.de), ["apostrophe", "styled", "download", "not_formatted", "planets.0", "planets.1"]);
@@ -350,6 +350,38 @@ test("Android: placeholders without numbers pass when each keeps its argument, a
   assert.match(p.read(`${RES}/values-it/strings.xml`), /<string name="greeting">Ciao, %s! Hai %d nuovi messaggi\.<\/string>/);
 });
 
+test("Android: a translated file's own copy of an untranslated string is kept as written and reported", (t) => {
+  const p = app(t, { files: FILES, locales: ["fr"] });
+  // The source marks app_name translatable="false"; values-fr spells it its own way.
+  const fr = '<?xml version="1.0" encoding="utf-8"?>\n<resources>\n    <string name="app_name">MonAppli</string>\n    <string name="alias">Mon alias</string>\n    <plurals name="gone">\n        <item quantity="other">%d partis</item>\n    </plurals>\n</resources>\n';
+  p.write(`${RES}/values-fr/strings.xml`, fr);
+  const note = `Kept as written in ${shown(`${RES}/values-fr/strings.xml`)}: app_name (translatable="false" in the source), alias (a reference in the source), <plurals> gone (not in the source).`;
+  const plan = passed(p.run(["--dry-run"]));
+  assert.match(plan.stdout, new RegExp(`\\[translate\\] ${escape(note)}\n`));
+  // Not counted as keys the next run removes.
+  assert.doesNotMatch(passed(p.run(["--adopt", "--dry-run"])).stdout, /target-only key/);
+  const run = passed(p.run(["--summary-path=summary.md"], { replies: [{ tag: "T" }] }));
+  assert.match(run.stdout, new RegExp(`\\[translate\\] ${escape(note)}\n`));
+  assert.match(p.read("summary.md"), /- \*\*Warning:\*\* Kept as written in .*`<plurals>` gone \(not in the source\)\./);
+  const written = p.read(`${RES}/values-fr/strings.xml`);
+  assert.match(written, /\n {4}<string name="app_name">MonAppli<\/string>\n {4}<string name="welcome">\[T\] Welcome to MyApp!<\/string>\n/);
+  assert.match(written, /\n {4}<string name="alias">Mon alias<\/string>\n/);
+  assert.match(written, /<plurals name="gone">\n {8}<item quantity="other">%d partis<\/item>\n {4}<\/plurals>\n<\/resources>\n$/);
+  passed(p.run([]));
+  assert.deepEqual(p.requests(), []);
+});
+
+test("Android: tags that do not nest are retried, not written", (t) => {
+  const p = app(t, { files: FILES, locales: ["fr"] });
+  const reply = (styled) => ({ input: {
+    welcome: "Bienvenue !", greeting: "Bonjour, %1$s ! Vous avez %2$d nouveaux messages.", apostrophe: "Ne perdez pas votre travail", styled,
+    download: 'Télécharger <xliff:g id="size" example="5 MB">%1$s</xliff:g> maintenant', not_formatted: "50 % de réduction pour %s", "planets.0": "Mercure", "planets.1": "Vénus",
+  } });
+  passed(p.run([], { replies: [reply("Touchez </b>Enregistrer<b> pour garder <i>vos</i> modifications"), reply("Touchez <b>Enregistrer</b> pour garder <i>vos</i> modifications")] }));
+  assert.equal(p.requests().length, 2);
+  assert.match(p.read(`${RES}/values-fr/strings.xml`), /<string name="styled">Touchez <b>Enregistrer<\/b> pour garder <i>vos<\/i> modifications<\/string>/);
+});
+
 test("Android: a target that cannot be read or rewritten is reported and left untouched while the others go ahead", (t) => {
   const p = app(t, { files: FILES, locales: ["de", "pt-BR", "pl"] });
   const dimens = '<resources>\n    <string name="welcome">Bem-vindo</string>\n    <dimen name="margin">8dp</dimen>\n</resources>\n';
@@ -381,6 +413,10 @@ test("Android: add, doctor and init name new directories the way Android does", 
   assert.match(out, new RegExp(`${escape(shown(`${RES}/values-pt-rBR/strings.xml`))} already exists — leaving it alone\\.`));
   assert.equal(p.exists(`${RES}/values-he`), false);
   assert.match(passed(p.run(["--dry-run"])).stdout, /\[translate\] es-419 → 8 keys \(dry-run\)\n/);
+  // The build's pseudo-locales are never targets.
+  const pseudo = failed(cli(p, "add", "en-XA"));
+  assert.match(pseudo.stdout + pseudo.stderr, /en-XA is a pseudo-locale, which the Android build generates \(values-en-rXA, values-ar-rXB\); it is never a target\./);
+  assert.equal(failed(p.run(["--locales=ar-XB", "--dry-run"])).stderr, "[translate] ar-XB is a pseudo-locale, which the Android build generates (values-en-rXA, values-ar-rXB); it is never a target.\n");
 
   const doctor = passed(cli(p, "doctor"));
   assert.match(doctor.stdout, new RegExp(`Catalog format Android strings\\.xml, files named ${escape(shown("values-[locale]/strings.xml"))} in ${escape(shown(RES))}/\\.`));
@@ -395,6 +431,8 @@ test("Android: add, doctor and init name new directories the way Android does", 
   assert.equal(q.exists(`${RES}/values-he`), false);
   assert.match(q.read(".github/workflows/translate.yml"), /    paths:\n      - "app\/src\/main\/res\/values-\*\/strings\.xml"\n      - "app\/src\/main\/res\/values\/strings\.xml"\n      - "translate\.config\.json"\n\n/);
   assert.match(init.stdout, new RegExp(`autoglot will translate and commit the \`${escape(shown(`${RES}/values-<locale>/strings.xml`))}\` files\\.`));
+  assert.match(init.stdout, /Android reads them as string resources: no i18n library is needed\./);
+  assert.doesNotMatch(init.stdout, /reads JSON/);
 });
 
 test("Android: the Action stages the values/<locale> catalogs and the lock, nothing else", (t) => {
@@ -410,6 +448,12 @@ test("Android: the Action stages the values/<locale> catalogs and the lock, noth
   assert.equal(git("diff", "--cached", "--name-only"), [
     `${RES}/values-de/strings.xml`, `${RES}/values-iw/strings.xml`, `${RES}/values-pl/strings.xml`, `${RES}/values-pt-rBR/strings.xml`, "translate.lock",
   ].join("\n"));
+  // Two directories of one locale: the staging step says so in one line, as the run does.
+  p.write(`${RES}/values-he/strings.xml`, "<resources/>\n");
+  const twins = failed(spawnSync(process.execPath, [ACTION_CLI, "stage"], { cwd: p.cwd, env, encoding: "utf8", timeout: 15000 }));
+  assert.match(twins.stderr, /^\[translate\] \S*values-he[\\/]strings\.xml and \S*values-iw[\\/]strings\.xml are two files for the same locale \(he\)\. Keep one of them\.\n$/);
+  // After a failed translation step, which already said so, it stages nothing and stops quietly.
+  assert.equal(passed(spawnSync(process.execPath, [ACTION_CLI, "stage"], { cwd: p.cwd, env: { ...env, TRANSLATE_OUTCOME: "failure" }, encoding: "utf8", timeout: 15000 })).stderr, "");
 });
 
 test("examples/android-xml prints the dry run its README shows, with no key and no write", (t) => {

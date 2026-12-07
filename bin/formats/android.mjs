@@ -285,14 +285,15 @@ function readValue(node, text, ctx, lineAt, what) {
         spanned = true;
         // aapt2 names a span by its tag and attributes: "a;href=https://…".
         const tag = [child.name, ...child.attrs.filter((attr) => attr.ns !== XMLNS_NAMESPACE).map((attr) => `${attr.local}=${attr.value}`)].join(";");
-        seq.push({ t: "edge", reset: true, open: tag, token: inToken ? null : { text: lf(text.slice(child.start, child.openEnd)), span: true } });
+        // role and name let a translation's tags be checked for nesting.
+        seq.push({ t: "edge", reset: true, open: tag, token: inToken ? null : { text: lf(text.slice(child.start, child.openEnd)), span: true, role: child.selfClosing ? "empty" : "open", name: child.name } });
         walk(child, inToken);
-        seq.push({ t: "edge", reset: true, close: true, token: inToken || child.selfClosing ? null : { text: lf(text.slice(child.closeStart, child.end)), span: true } });
+        seq.push({ t: "edge", reset: true, close: true, token: inToken || child.selfClosing ? null : { text: lf(text.slice(child.closeStart, child.end)), span: true, role: "close", name: child.name } });
       } else if (child.ns === XLIFF_NAMESPACE && child.local === "g") {
         if (inToken) bad(child, "an <xliff:g> inside another <xliff:g> (aapt2 refuses it)");
         const inside = innerText(child);
         const token = {
-          text: lf(text.slice(child.start, child.end)), span: false, spans: hasSpan(child),
+          text: lf(text.slice(child.start, child.end)), span: false, role: "whole", spans: hasSpan(child),
           hasText: inside !== "", endsNonSpace: inside !== "" && !WHITE.test(inside[inside.length - 1]),
         };
         seq.push({ t: "edge", reset: false, token });
@@ -552,7 +553,13 @@ function serialize(messages, { meta, sourceMeta } = {}) {
   const ownPlurals = new Map((own?.plurals ?? []).map((entry) => [entry.name, entry]));
   const keptPlurals = new Set();
   for (const entry of source.entries) {
-    if (entry.type === "string" && entry.key !== null && hasOwnKey(messages, entry.key)) {
+    // The target's own copy of a string or array the source does not
+    // translate: kept as written (see keptIn).
+    const override = own && overrideOf(entry, own);
+    if (override && (override.type === "string" ? override.key === null || hasOwnKey(messages, override.key) : override.keys.every((key) => hasOwnKey(messages, key)))) {
+      need(override.prefixes);
+      write(entry, override.raw);
+    } else if (entry.type === "string" && entry.key !== null && hasOwnKey(messages, entry.key)) {
       need(entry.tagPrefixes);
       write(entry, element(entry, content(entry.key), "string"));
     } else if (entry.type === "string-array" && entry.keys.length && entry.keys.every((key) => hasOwnKey(messages, key))) {
@@ -579,6 +586,36 @@ function serialize(messages, { meta, sourceMeta } = {}) {
   const missing = [...needed].filter(([prefix]) => !declares.has(prefix));
   if (missing.length) rootTag = `${rootTag.slice(0, -1).replace(/[ \t\n]+$/, "")}${missing.map(([prefix, uri]) => ` xmlns:${prefix}="${escapeAttribute(uri)}"`).join("")}>`;
   return `${own ? own.prolog : PROLOG}${rootTag}${body.join("")}\n</resources>\n`;
+}
+
+// The target's entry for a source string or array that the source does
+// not translate (translatable="false", or a reference), or null.
+function overrideOf(entry, own) {
+  const untranslated = entry.type === "string" ? entry.key === null : entry.type === "string-array" && entry.keys.length === 0;
+  return untranslated ? own.entries.find((other) => other.type === entry.type && other.name === entry.name) ?? null : null;
+}
+
+// What a translated file keeps of its own that the source does not
+// translate: its copies of the source's untranslated strings and arrays (a
+// French support_url where the source marks it translatable="false"), and
+// <plurals> the source does not have. Returns the message keys among them,
+// which the run keeps as it keeps a target's extra plural forms, and one
+// line that names them, or null.
+function keptIn({ meta, sourceMeta }, ctx = {}) {
+  if (!meta || !sourceMeta) return null;
+  const paths = [];
+  const named = [];
+  for (const entry of sourceMeta.entries) {
+    const override = overrideOf(entry, meta);
+    if (!override) continue;
+    if (override.type === "string" && override.key !== null) paths.push([override.key]);
+    if (override.type === "string-array") for (const key of override.keys) paths.push([key]);
+    named.push(`${entry.name} (${entry.translatable ? "a reference" : 'translatable="false"'} in the source)`);
+  }
+  const sourcePlurals = new Set(sourceMeta.plurals.map((entry) => entry.name));
+  for (const entry of meta.plurals) if (!sourcePlurals.has(entry.name)) named.push(`<plurals> ${entry.name} (not in the source)`);
+  if (!named.length) return null;
+  return { paths, note: `Kept as written in ${ctx.file ?? "a translated file"}: ${named.join(", ")}.` };
 }
 
 // A source to follow when there is none: every message a <string>.
@@ -626,80 +663,165 @@ function sourceLocale(meta) {
 }
 
 // --- placeholders ----------------------------------------------------------
-// java.util.Formatter: %[index$|<][flags][width][.precision]conversion.
-const PRINTF = /%(?:([0-9]+)\$|(<))?([-#+ 0,(]*)([0-9]*)(?:\.([0-9]+))?([tT][A-Za-z]|[bBhHsScCdoxXeEfgGaA%n])/g;
+// java.util.Formatter conversions, as String.format() reads them:
+// %[index$|<][flags][width][.precision]conversion, %% (a percent sign) and
+// %n (a line separator). Each is read with its argument: the explicit n$,
+// the previous one for %<, or its place among the unnumbered ones. Flags,
+// width and precision are free; the conversion letter is kept (%s is not
+// %d, %tY is not %tm). A % that starts no conversion is read as "%". %%
+// is only ever two percent signs in a row: "Save 50%, 60%" holds none.
+const CONVERSION = /%(?:(%)|(?:(\d+)\$|(<))?([-#+ 0,(]*)(\d+)?(?:\.(\d+))?([tT][A-Za-z]|[bBhHsScCdoxXeEfgGaAn])|)/g;
+const WORD = /[\p{L}\p{N}]/u;
+// Percent signs that are not printf syntax: fullwidth, Arabic, small.
+const PERCENT_SIGNS = /[％٪﹪]/;
 // Markup when no source markup is known: <xliff:g …>…</xliff:g> and tags.
 const MARKUP = /<xliff:g\b[^<>]*\/>|<xliff:g\b[^<>]*>[\s\S]*?<\/xliff:g\s*>|<\/?[A-Za-z_][^<>]*>/g;
-const TAG = /<\/?[A-Za-z_][^<>]*>/g;
 
-// Each item once more for every repetition, so that a Set compares counts.
-function addCounted(set, item) {
-  let n = 1;
-  while (set.has(n === 1 ? item : `${item} #${n}`)) n++;
-  set.add(n === 1 ? item : `${item} #${n}`);
-}
-
-// The placeholders of a value: its markup tokens (a translation must keep
-// every one, as often as the source has it), {name} placeholders, and its
-// printf conversions with their argument numbers, so %1$s and %2$d may be
-// reordered but not changed, dropped or repeated. %% and %n count too.
-//
-// `context` is optional: { key, sourceMeta }. With it, the value is split at
-// the source string's own markup, and a string with formatted="false" is not
-// read for printf. Without it (the engine passes none yet), anything that
-// looks like a tag counts as markup and printf is read.
-//
-// Text such as "100% sure" holds "% s", a conversion with the space flag.
-// A value whose only conversions have that flag, and that has no %%, is
-// also read without printf, so "100 % sûr" or "sûr à 100 %" match it.
-export function placeholderSets(value, context = {}) {
-  const text = String(value);
-  const info = context.key !== undefined ? context.sourceMeta?.views?.get(context.key) : undefined;
-  const marks = new Set();
-  if (info) {
-    for (const part of splitByTokens(text, info.tokens)) {
-      if (part.token) addCounted(marks, part.token.text);
-      else for (const tag of part.text.match(TAG) ?? []) addCounted(marks, tag);
-    }
-  } else for (const tag of text.match(MARKUP) ?? []) addCounted(marks, tag);
-  for (const name of text.match(/\{[A-Za-z_][A-Za-z0-9_]*\}/g) ?? []) addCounted(marks, name);
-  if (info && info.formatted === false) return [marks];
-
-  const all = new Set(marks);
-  let strong = false;
-  let next = 0;
+// What the printf reading of a value holds, as .strings reads it (see
+// ./strings.mjs) but with Java's syntax:
+//   conversions  the numbered conversions ("%1$s", "%n"), with a stray % as "%"
+//   percent      whether it holds %%
+//   format       whether it is a format string: it holds %% or a conversion
+//                whose % is not followed by a space ("% d" in "100% done" is
+//                text)
+//   certain      the syntax only a format string holds, as written: %%, a
+//                numbered %1$… or relative %<… conversion, and a conversion
+//                written directly after the % (no flag, width or precision)
+//                that is not followed by a letter or digit: %d and %s are,
+//                but not "%-o" in Hungarian "50%-os", "%10d" in Turkish
+//                "%10dan" or "%ig" in German "100%ige"
+//   real         the conversions a format string surely has, in order: the
+//                numbered and relative ones, and those written directly
+//                after the % ("%sの" too), each as { numbered, key }
+function readPrintf(value) {
+  const conversions = new Set();
+  const certain = [];
+  const real = [];
+  let next = 1;
   let previous = 0;
-  let any = false;
-  for (const m of text.matchAll(PRINTF)) {
-    const [, explicit, relative, flags, width, precision, conversion] = m;
-    any = true;
-    if (conversion === "%" || conversion === "n") {
-      if (conversion === "%") strong = true;
-      addCounted(all, `%${conversion}`);
+  let percent = false;
+  let format = false;
+  const text = String(value);
+  for (const match of text.matchAll(CONVERSION)) {
+    const [whole, pct, number, relative, flags = "", width, precision, conversion] = match;
+    if (pct) {
+      percent = format = true;
+      certain.push(whole);
       continue;
     }
-    const index = explicit !== undefined ? Number(explicit) : relative ? previous : ++next;
-    previous = index;
-    if (!flags.includes(" ")) strong = true;
-    addCounted(all, `%${index}$${flags}${width}${precision === undefined ? "" : `.${precision}`}${conversion}`);
+    if (conversion === undefined) {
+      conversions.add("%");
+      continue;
+    }
+    const plain = !flags && width === undefined && precision === undefined && !number && !relative;
+    const after = text.codePointAt(match.index + whole.length);
+    const followed = after !== undefined && WORD.test(String.fromCodePoint(after));
+    if (conversion === "n") {
+      conversions.add("%n");
+      if (flags.includes(" ")) continue;
+      format = true;
+      if (plain && !followed) certain.push(whole);
+      continue;
+    }
+    const argument = number ? Number(number) : relative ? previous : next++;
+    previous = argument;
+    const key = `%${argument}$${conversion}`;
+    conversions.add(key);
+    if (flags.includes(" ")) continue;
+    format = true;
+    if (number || relative || (plain && !followed)) certain.push(whole);
+    if (number || relative) real.push({ numbered: true, key });
+    else if (plain) real.push({ numbered: false, key: `%${conversion}` });
   }
-  if (!any) return [marks];
-  return strong ? [all] : [all, marks];
+  return { conversions: [...conversions].sort(), percent, format, certain, real };
+}
+
+// A plain-text source ("Up to 50% off", "100% sure") may be translated with
+// % as the language writes it ("50%-os kedvezmény", "%50lik indirim",
+// "100 % lokal"), but not with what only a format string holds.
+function plainText(from, to) {
+  return to.certain.length ? `source=[] got=[${to.certain.join(",")}] (the source is plain text, not a format string)` : null;
+}
+
+// A format string must keep its conversions: the same arguments with the
+// same conversion letters, in any order when numbered, and no stray %. It
+// may drop the numbers when each conversion still gets its argument ("%s von
+// %d" for "%1$s of %2$d"): aapt2 warns, but the string builds, as the Android
+// Gradle plugin runs aapt2 with --legacy. When the source holds %%, the
+// translation must hold a percent sign: %%, or ％, ٪ or ﹪, which are not
+// printf syntax ("%d％オフ", "خصم %d٪"); a translation may add %% where the
+// source has none.
+function formatString(from, to, translation) {
+  const same = from.conversions.length === to.conversions.length && from.conversions.every((token, index) => token === to.conversions[index]);
+  const shown = ({ conversions, percent }) => [...conversions, ...(percent ? ["%%"] : [])].join(",");
+  if (same && from.percent && !to.percent && !PERCENT_SIGNS.test(translation)) return `source=[${shown(from)}] got=[${shown(to)}] (the translation drops the percent sign)`;
+  if (same && (to.format || to.conversions.length === 0)) return null;
+  return `source=[${shown(from)}] got=[${shown(to)}]`;
+}
+
+// formatted="false": aapt2 does not check the string, and %% is not a
+// percent sign unless the app formats it. Apps still pass such strings to
+// String.format() (aapt2 suggests formatted="false" for "%s %s"), so the
+// conversions the source surely has are kept: the numbered ones as a set,
+// the unnumbered ones in order, as each takes the next argument. A literal %
+// is text on both sides. A source without such conversions is plain text.
+function unformatted(from, to) {
+  if (!from.real.length) return plainText(from, to);
+  const numbered = (reading) => [...new Set(reading.real.filter((item) => item.numbered).map((item) => item.key))].sort().join(",");
+  const unnumbered = (reading) => reading.real.filter((item) => !item.numbered).map((item) => item.key).join(",");
+  if (numbered(from) === numbered(to) && unnumbered(from) === unnumbered(to)) return null;
+  const shown = (reading) => reading.real.map((item) => item.key).join(",");
+  return `source=[${shown(from)}] got=[${shown(to)}] (formatted="false", but the source's own conversions count)`;
+}
+
+// The markup of a value: with the source string's own markup known, its
+// tokens (real elements of the source, nothing that merely looks like a tag:
+// "Press &lt;Ctrl&gt;+S" holds none), else anything that looks like a tag.
+function markupOf(value, tokens) {
+  if (!tokens) return String(value).match(MARKUP) ?? [];
+  return splitByTokens(String(value), tokens).filter((part) => part.token).map((part) => part.token);
+}
+
+// Styling tags Android reads, written as text: a translation that holds one
+// its source does not (as markup or as text) would show "<i>" in the app.
+const STYLING = /<\/?(?:a|b|i|u|s|em|strong|big|small|sup|sub|strike|tt|font|annotation|li|ul|ol|br|p|span|xliff:g)\b[^<>]*>/gi;
+const stylingText = (value, tokens) => splitByTokens(String(value), tokens).filter((part) => part.text !== undefined).flatMap((part) => part.text.match(STYLING) ?? []);
+
+// Inline markup must come back as often as the source has it, and nest:
+// "</b>Speichern<b>" holds the right tags, but no XML file can.
+function checkMarkup(source, translation, tokens) {
+  const from = markupOf(source, tokens);
+  const to = markupOf(translation, tokens);
+  const text = (item) => item.text ?? item;
+  const counted = (list) => list.map(text).sort().join("\u0000");
+  const shown = (list) => list.map(text).join(",");
+  if (counted(from) !== counted(to)) return `source=[${shown(from)}] got=[${shown(to)}]`;
+  if (!tokens) return null;
+  const extraFrom = stylingText(source, tokens);
+  const extraTo = stylingText(translation, tokens);
+  if (counted(extraFrom) !== counted(extraTo)) return `source=[${shown([...from, ...extraFrom])}] got=[${shown([...to, ...extraTo])}] (tags that are not markup of the source)`;
+  const open = [];
+  for (const token of to) {
+    if (token.role === "open") open.push(token.name);
+    else if (token.role === "close" && open.pop() !== token.name) return `source=[${shown(from)}] got=[${shown(to)}] (the tags do not nest)`;
+  }
+  return open.length ? `source=[${shown(from)}] got=[${shown(to)}] (the tags do not nest)` : null;
 }
 
 // translate.mjs asks this in place of placeholderSets, with the message's
 // key and the source file's meta: null when the translation keeps the
-// placeholders, else what each side holds. A conversion is compared by the
-// argument it gets, so "%s von %d" keeps "%1$s of %2$d": aapt2 warns about
-// several placeholders without numbers, but builds the string (the Android
-// Gradle plugin runs it with --legacy). "%d von %s" gives the first
-// argument another conversion and is refused.
+// placeholders, else what each side holds. Markup first, then {name}
+// placeholders (each as often as the source has it), then printf.
 function checkPlaceholders(source, translation, context = {}) {
-  const from = placeholderSets(source, context);
-  const to = placeholderSets(translation, context);
-  const shown = (set) => [...set].map((item) => item.replace(/ #\d+$/, "")).join(",");
-  if (from.some((a) => to.some((b) => a.size === b.size && [...a].every((item) => b.has(item))))) return null;
-  return `source=[${shown(from[0])}] got=[${shown(to[0])}]`;
+  const info = context.key !== undefined ? context.sourceMeta?.views?.get(context.key) : undefined;
+  const markup = checkMarkup(source, translation, info?.tokens);
+  if (markup) return markup;
+  const names = (value) => (String(value).match(/\{[A-Za-z_][A-Za-z0-9_]*\}/g) ?? []).sort();
+  if (names(source).join() !== names(translation).join()) return `source=[${names(source).join(",")}] got=[${names(translation).join(",")}]`;
+  const from = readPrintf(source);
+  const to = readPrintf(translation);
+  if (info && info.formatted === false) return unformatted(from, to);
+  return from.format ? formatString(from, to, translation) : plainText(from, to);
 }
 
 // <plurals> of the source that a run leaves alone, for one line in the run,
@@ -718,12 +840,13 @@ export const android = {
   name: "android",
   label: "Android strings.xml",
   extensions: [".xml"],
-  promptHint: " These are Android string resources. Keep printf placeholders such as %s, %d, %1$s and %2$d with their numbers and letters (use %1$s-style numbers to reorder them), and write %% wherever the source writes %%. Keep XML tags such as <b>, </b> and <xliff:g …>…</xliff:g> exactly as written, and never translate inside <xliff:g>.",
+  promptHint: " These are Android string resources. Keep printf placeholders such as %s, %d, %1$s and %2$d with their numbers and letters (use %1$s-style numbers to reorder them), and write %% wherever the source writes %%. Keep XML tags such as <b>, </b> and <xliff:g …>…</xliff:g> exactly as written, and never translate inside <xliff:g>. Write plain text, without Android's backslash escapes: an apostrophe as ' and a quotation mark as \", never \\' or \\\" (the file is escaped when it is written).",
   checkPlaceholders,
   allKeys,
   checkTarget,
   sourceLocale,
   untranslatedIn,
+  keptIn,
   parse,
   serialize,
 };

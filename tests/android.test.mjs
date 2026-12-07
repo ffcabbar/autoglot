@@ -363,10 +363,15 @@ describe("Android strings.xml: writing", () => {
       .filter(([key]) => !Object.hasOwn(target.messages, key) || key === "spaces")
       .map(([key, value]) => [key, key === "spaces" ? "  En retrait   " : `FR ${value}`]));
     const merged = mergeOrdered(source.messages, target.messages, translations);
+    // As the run does: the target's own app_name (translatable="false" in the source) is kept.
+    const kept = android.keptIn({ meta: target.meta, sourceMeta: source.meta }, { file: "values-fr/strings.xml" });
+    assert.deepEqual(kept, { paths: [["app_name"]], note: 'Kept as written in values-fr/strings.xml: app_name (translatable="false" in the source), <plurals> gone (not in the source).' });
+    for (const [key] of kept.paths) merged[key] = target.messages[key];
     const text = android.serialize(merged, { meta: target.meta, sourceMeta: source.meta, locale: "fr" });
     assert.equal(text, `<?xml version="1.0" encoding="utf-8"?>
 <!-- Copyright (C) 2026 -->
 <resources xmlns:xliff="urn:oasis:names:tc:xliff:document:1.2">
+    <string name="app_name">MonApp</string>
     <string name="welcome"><![CDATA[Bienvenue dans MyApp !]]></string>
     <string name="greeting">FR Hello, %1$s! You have %2$d new messages.</string>
     <string name="apostrophe">FR Don\\'t lose your work</string>
@@ -476,77 +481,201 @@ test("Android keys and BCP 47 locale names are plain lines of the lock file", ()
 
 describe("Android placeholders", () => {
   // What translate.mjs asks: null when the translation keeps the placeholders.
-  const passes = (from, to, context) => android.checkPlaceholders(from, to, context) === null;
+  const check = (from, to, context) => android.checkPlaceholders(from, to, context);
+  const passes = (from, to, context) => check(from, to, context) === null;
   const context = (key) => ({ key, sourceMeta: source.meta });
+  // A source string as a file holds it, checked as the run checks it.
+  const inFile = (text, translation, attributes = "") => {
+    const escaped = text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/'/g, "\\'");
+    const { meta, messages } = read(`<resources><string name="k"${attributes}>${escaped}</string></resources>`, "f.xml");
+    return check(messages.k, translation, { key: "k", sourceMeta: meta });
+  };
 
-  test("printf conversions keep their numbers and types; they may be reordered", () => {
-    assert.ok(passes("Hello, %1$s! You have %2$d new messages.", "Du hast %2$d neue Nachrichten, %1$s!"));
-    // Numbers dropped, each conversion still getting its argument: aapt2
-    // warns, the Android Gradle plugin builds it (--legacy), and so it passes.
-    assert.ok(passes("%1$s of %2$d", "%s von %d"));
-    assert.ok(passes("%2$d of %1$s", "%s: %d"));
-    assert.ok(passes("%1$s, %2$s and %3$d", "%s, %s und %d"));
-    // Numbers dropped and an argument's conversion changed, or an argument shown twice turned into two: refused.
-    assert.equal(android.checkPlaceholders("%1$s of %2$d", "%d von %s"), "source=[%1$s,%2$d] got=[%1$d,%2$s]");
-    assert.ok(!passes("%2$d of %1$s", "%d: %s"));
-    assert.ok(!passes("%1$s and %1$s", "%s und %s"));
-    assert.ok(!passes("%1$s of %2$d", "%s von %s"));
-    assert.ok(passes("%s of %d", "%s von %d"));
-    assert.ok(passes("%1$s", "%s"));
-    assert.ok(passes("%1$tY %s", "%s %1$tY"));
-    assert.ok(passes("%s has %d", "%1$s hat %2$d"));
-    assert.ok(!passes("%d of %d", "%d"));
-    assert.ok(!passes("%s has %d", "%d hat %s"));
-    assert.ok(!passes("%1$s", "%1$d"));
-    assert.ok(!passes("%1$s and %1$s", "%1$s"));
-    assert.ok(!passes("%.2f", "%.1f"));
-    assert.ok(passes("%<s and %s", "%<s und %s"));
-    assert.ok(passes("100%% done", "100 %% terminé"));
-    assert.ok(!passes("100%% done", "100 % terminé"));
-    assert.ok(!passes("%d%% done", "%d % terminé"));
-    // "% s" in "100% sure" is text unless the value has a real conversion or %%.
-    assert.ok(passes("100% sure", "100 % sûr"));
-    assert.ok(passes("50% off", "sûr à 100 %"));
-    assert.ok(!passes("100% sure", "100 %% sûr"));
-    assert.ok(!passes("Save %s now", "Sauvez % s maintenant"));
-    assert.ok(passes("Line%nbreak", "Ligne%nsaut"));
-    // A known limit: in "20%off" printf reads "%o" with no space flag, so a
-    // translation without it is refused unless the string says formatted="false".
-    assert.ok(!passes("20%off", "20 % de réduction"));
+  test("printf conversions keep their argument and type; order may change only with numbers", () => {
+    const cases = [
+      ["%d of %d", "%d sur %d", true],
+      ["%d of %d", "%d", false],
+      ["%d of %d", "%2$d sur %1$d", true],
+      ["%s has %d", "%d hat %s", false],
+      ["%s has %d", "%2$d hat %1$s", true],
+      ["Hello, %1$s! You have %2$d new messages.", "Du hast %2$d neue Nachrichten, %1$s!", true],
+      ["Hello, %1$s! You have %2$d new messages.", "Hallo, %1$s!", false],
+      // Numbers dropped, each conversion still getting its argument: aapt2
+      // warns, the Android Gradle plugin builds it (--legacy), so it passes.
+      ["%1$s of %2$d", "%s von %d", true],
+      ["%2$d of %1$s", "%s: %d", true],
+      ["%1$s, %2$s and %3$d", "%s, %s und %d", true],
+      // Numbers dropped and an argument getting another conversion: refused.
+      ["%1$s of %2$d", "%d von %s", false],
+      ["%2$d of %1$s", "%d: %s", false],
+      ["%1$s of %2$d", "%s von %s", false],
+      // A numbered argument may be used once or several times; an unnumbered one is the next argument.
+      ["%1$s and %1$s", "%1$s", true],
+      ["%1$s and %1$s", "%s und %s", false],
+      ["%1$s %2$s", "%1$s %1$s", false],
+      ["Hello, %s!", "Hallo, %S!", false],
+      ["%s", "%1$s", true],
+      ["%1$tY %s", "%s %1$tY", true],
+      ["%1$tY", "%1$tm", false],
+      ["%<s and %s", "%<s und %s", true],
+      // Flags, width and precision are free; Java's , and ( are flags.
+      ["%.2f km", "%.1f km", true],
+      ["%5d items", "%d Artikel", true],
+      ["%,d users", "%d utilisateurs", true],
+      ["%(d", "%d", true],
+      // %n is a line separator, %% a percent sign; a format string must stay one.
+      ["Line%nbreak", "Ligne%nsaut", true],
+      ["First%n%s", "Erste %s", false],
+      ["100%% secure", "Sécurisé à 100 %%", true],
+      ["100%% secure", "Sécurisé à 100 %", false],
+      ["%d%% done", "%d % terminé", false],
+      ["%d%% done", "Fertig: %d %", false],
+      ["%1$s (%2$d%%)", "%1$s (%2$d %)", false],
+      ["Save %s now", "Sauvez % s maintenant", false],
+      // The percent sign of a source with %% stays, as %% or as a percent
+      // sign that is not printf syntax (％, ٪, ﹪).
+      ["%d%% off", "%d", false],
+      ["%d%% off", "%d de réduction", false],
+      ["%s is %d%% done", "%s ist zu %d fertig", false],
+      ["100%% secure", "Totalement sécurisé", false],
+      ["%d%% off", "%d％オフ", true],
+      ["%d%% off", "خصم %d٪", true],
+      ["%d%% off", "%d﹪ off", true],
+      ["100%% secure", "آمن 100٪", true],
+      ["100%% secure", "100％安全", true],
+      ["%d%% off", "-%d%%", true],
+      ["%d%% off", "%d %% de réduction", true],
+      // A percent written as a word is refused too; the retry usually fixes it.
+      ["%d%% off", "%d Prozent Rabatt", false],
+      // A translation may add %% where the source has none.
+      ["%d percent off", "%d %% de réduction", true],
+      // Plain text: a percent sign followed by a space, or one that starts
+      // nothing, is text. Its translation may hold any %, but none of the
+      // syntax only a format string holds.
+      ["100% sure", "100 % sûr", true],
+      ["100% sure", "100 % sûr", true],
+      ["50% off", "50%-os kedvezmény", true],
+      ["50% off", "50%-kal olcsóbb", true],
+      ["Up to 50%", "Akár 50%-os", true],
+      ["Save 10%", "Takarítson meg 10%-ot", true],
+      ["Reduced by 10%", "10%-tal csökkentve", true],
+      ["100% guarantee", "100%-Garantie", true],
+      ["Discount 10%", "%10dan fazla", true],
+      ["Up to 50% off", "%50lik indirim", true],
+      ["Up to 50% off", "Bis zu 50%iger Rabatt", true],
+      ["Save 50%, 60% or 70%", "Économisez 50 %, 60 % ou 70 %", true],
+      ["Save 50%, 60% or 70%", "Spare 50%, 60% oder 70%", true],
+      ["Battery at 20%", "Akkumulátor 20%-on", true],
+      ["Hello", "Hallo (100 %)", true],
+      ["Hello", "Hallo %s", false],
+      ["Hello", "Hallo %1$s", false],
+      ["Hello", "Hallo %d!", false],
+      ["Hello", "Hallo %<s", false],
+      ["100% sure", "100 %% sûr", false],
+      ["Hello", "Zeile%n", false],
+      // {name} placeholders stay, as often as the source has them.
+      ["Hi {name}", "Salut {name}", true],
+      ["Hi {name}", "Salut {nom}", false],
+      ["Hi {name}", "Salut", false],
+    ];
+    for (const [from, to, expected] of cases) assert.equal(passes(from, to), expected, `${from} → ${to}`);
+    // Read from the file: the source's own text, not a copy.
+    assert.equal(inFile("50% off", "50%-os kedvezmény"), null);
+    assert.equal(inFile("Save 50%, 60% or 70%", "Sparen Sie 50 %, 60 % oder 70 %"), null);
   });
 
-  test("markup must come back intact, as often as the source has it", () => {
+  test("plain text keeps every natural use of %: a generated guard and phrases in fourteen languages", () => {
+    // Words after a percent sign, starting with every letter: "100% local",
+    // "100 % lokal" (also with a no-break or narrow no-break space), Turkish
+    // "%50 indirim", German "50%ige", Hungarian "50%-os", Turkish "%50lik".
+    const letters = [..."abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"];
+    const forms = ["100% ", "100 % ", "100 % ", "100 % ", "%50 ", "50%", "50%-", "%50"];
+    const refused = [];
+    for (const letter of letters) {
+      for (const form of forms) {
+        const words = form.endsWith("%") || form === "%50" ? [`${letter}abc`] : [`${letter}abc`, `${letter}a`, letter];
+        for (const word of words) if (inFile("100% X", form + word) !== null) refused.push(form + word);
+      }
+    }
+    assert.deepEqual(refused, []);
+    const phrases = [
+      ["100% free", "100% gratis"], ["Up to 50% off", "Hasta un 50% de descuento"], ["100% local", "100% local"], ["100% ready", "100% listo"], // es
+      ["100% free", "100% livre"], ["Up to 50% off", "Até 50% de desconto"], ["100% legal", "100% legal"], // pt
+      ["100% sure", "100 % sûr"], ["Up to 30% on weekends", "Jusqu'à 30 % le week-end"], ["100% of files", "100 % les fichiers"], ["100% read", "100 % lu"], // fr
+      ["100% safe", "100% sicuro"], ["Up to 50% off", "Fino al 50% di sconto"], ["50% less", "50% libero"], // it
+      ["Up to 50% off", "Bis zu 50%iger Rabatt"], ["100% guaranteed", "100%ige Garantie"], ["100% local", "100 % lokal"], ["50% lighter", "50 % leichter"], // de
+      ["50% discount", "50% korting"], ["100% guaranteed", "100% gegarandeerd"], ["50% more", "50% langer"], // nl
+      ["50% more", "50 % lisää"], ["50% off", "50 %:n alennus"], ["50% less", "50 % liian"], // fi
+      ["50% better", "50% lepiej"], ["50% of people", "50% ludzi"], ["Up to 50% off", "Do 50% taniej"], // pl
+      ["Up to 50% off", "%50'ye varan indirim"], ["50% off", "%50 indirim"], ["Discount 10%", "%10dan fazla"], ["50% discount", "%50lik indirim"], ["100% free", "%100 ücretsiz"], // tr
+      ["50% off", "50%-os kedvezmény"], ["50% of users", "a felhasználók 50%-a"], ["20% of revenue", "a bevétel 20%-e"], ["100% sure", "100%-ig biztos"], // hu
+      ["Up to 50% off", "Скидка до 50%"], ["50% of users", "50% пользователей"], ["50% discount", "50%-ная скидка"], // ru
+      ["50% off", "خصم 50%"], ["50% off", "خصم 50٪"], // ar
+      ["50% off", "50%オフ"], ["100% sure", "100%確実"], // ja
+      ["50% off", "50%折扣"], ["100% free", "100% 免费"], // zh
+    ];
+    for (const [from, to] of phrases) assert.equal(inFile(from, to), null, `${from} → ${to}`);
+  });
+
+  test("a mismatch names what each side holds; plain text is not shown as a format string", () => {
+    assert.equal(check("%d of %d", "%d"), "source=[%1$d,%2$d] got=[%1$d]");
+    assert.equal(check("%1$s of %2$d", "%d von %s"), "source=[%1$s,%2$d] got=[%1$d,%2$s]");
+    assert.equal(check("%d%% done", "%d % terminé"), "source=[%1$d,%%] got=[%1$d,%2$te]");
+    assert.equal(check("100%% secure", "Sécurisé à 100 %"), "source=[%%] got=[%]");
+    assert.equal(check("%d%% off", "%d de réduction"), "source=[%1$d,%%] got=[%1$d] (the translation drops the percent sign)");
+    assert.equal(check("Hello", "Hallo %s und %1$d, 100 %%"), "source=[] got=[%s,%1$d,%%] (the source is plain text, not a format string)");
+    assert.equal(check(source.messages.styled, "Touchez Enregistrer", context("styled")), "source=[<b>,</b>,<i>,</i>] got=[]");
+    assert.equal(check("Hi {name}", "Salut {nom}"), "source=[{name}] got=[{nom}]");
+    // A known limit, as for .strings: "20%off" reads as a %o conversion, so the source counts as a format string.
+    assert.equal(check("20%off", "20 % de réduction"), "source=[%1$o] got=[%1$d]");
+  });
+
+  test("markup: the source string's own elements, as often as it has them, and nested", () => {
     assert.ok(passes(source.messages.styled, "Touchez <b>Enregistrer</b> pour garder <i>vos</i> modifications", context("styled")));
-    assert.ok(passes(source.messages.styled, "<i>Vos</i> modifications: touchez <b>Enregistrer</b>", context("styled")));
+    assert.ok(passes(source.messages.styled, "<i>Vos</i> modifications : touchez <b>Enregistrer</b>", context("styled")));
     assert.ok(!passes(source.messages.styled, "Touchez <b>Enregistrer</b> pour garder vos modifications", context("styled")));
     assert.ok(!passes(source.messages.styled, "Touchez <b>Enregistrer</b> pour <b>garder</b> <i>vos</i> modifications", context("styled")));
-    assert.ok(!passes(source.messages.styled, "Touchez <B>Enregistrer</B> pour garder <i>vos</i> modifications", context("styled")));
+    // Out of order or crossed: no file can hold that, so it is retried instead of failing the write.
+    assert.equal(check(source.messages.styled, "Touchez </b>Enregistrer<b> pour garder <i>vos</i> modifications", context("styled")),
+      "source=[<b>,</b>,<i>,</i>] got=[</b>,<b>,<i>,</i>] (the tags do not nest)");
+    assert.ok(!passes(source.messages.styled, "Touchez <b>Enregistrer <i>pour</b> garder</i> vos modifications", context("styled")));
     assert.ok(passes(source.messages.download, 'Télécharger <xliff:g id="size" example="5 MB">%1$s</xliff:g> maintenant', context("download")));
     assert.ok(!passes(source.messages.download, 'Télécharger <xliff:g id="taille" example="5 Mo">%1$s</xliff:g> maintenant', context("download")));
     assert.ok(!passes(source.messages.download, "Télécharger %1$s maintenant", context("download")));
-    // A tag the source does not have is caught too, with or without the source's markup.
-    assert.ok(!passes(source.messages.welcome, "<b>Bienvenue</b>", context("welcome")));
-    assert.ok(!passes(source.messages.welcome, "<b>Bienvenue</b>"));
-    // Text that looks like a tag counts, so it stays: "Terms & Conditions <v2>".
-    assert.ok(passes(source.messages.entities, "Conditions &amp; <v2>", context("entities")));
-    assert.ok(!passes(source.messages.entities, "Conditions & v2", context("entities")));
-    // HTML in CDATA is text to aapt2, but must stay as it is.
-    assert.ok(!passes(source.messages.cdata, "Gras et %1$s", context("cdata")));
-    assert.ok(passes("Hi {name}", "Salut {name}"));
-    assert.ok(!passes("Hi {name}", "Salut {nom}"));
+    // A styling tag the source does not have would show as text: refused.
+    assert.equal(check(source.messages.welcome, "<i>Bienvenue</i>", context("welcome")), "source=[] got=[<i>,</i>] (tags that are not markup of the source)");
+    assert.ok(!passes(source.messages.styled, "Touchez <b>Enregistrer</b> pour <u>garder</u> <i>vos</i> modifications", context("styled")));
+    // Text that only looks like markup is text: "Terms & Conditions <v2>", "Press <Ctrl>+S".
+    assert.ok(passes(source.messages.entities, "Conditions générales <v3>", context("entities")));
+    assert.equal(inFile("Press <Ctrl>+S", "Drücke <Strg>+S"), null);
+    // HTML in CDATA is text to aapt2 (for Html.fromHtml): not markup, but its styling tags must stay.
+    assert.ok(passes(source.messages.cdata, "<b>Gras</b> et <i>%1$s</i>", context("cdata")));
+    assert.ok(!passes(source.messages.cdata, "Gras et <i>%1$s</i>", context("cdata")));
+    // Without the source's markup (no key), anything that looks like a tag counts.
+    assert.ok(!passes("Welcome", "<b>Bienvenue</b>"));
   });
 
-  test("a mismatch names what each side holds", () => {
-    assert.equal(android.checkPlaceholders(source.messages.styled, "Touchez Enregistrer", context("styled")), "source=[<b>,</b>,<i>,</i>] got=[]");
-    assert.equal(android.checkPlaceholders("%1$s and %1$s", "%1$s"), "source=[%1$s,%1$s] got=[%1$s]");
-    assert.equal(android.checkPlaceholders(source.messages.not_formatted, "%s von %s", context("not_formatted")), null);
+  test("formatted=\"false\": the source's own conversions are kept; a literal % is text", () => {
+    // "50% off for %s users": %s is a conversion an app may still format; "50% o" is text.
+    assert.ok(passes(source.messages.not_formatted, "50 % de réduction pour les utilisateurs %s", context("not_formatted")));
+    assert.ok(passes(source.messages.not_formatted, "50%-os kedvezmény %s felhasználóknak", context("not_formatted")));
+    assert.ok(passes(source.messages.not_formatted, "%sのユーザーは50%オフ", context("not_formatted")));
+    assert.equal(check(source.messages.not_formatted, "50 % de réduction pour les utilisateurs %d", context("not_formatted")),
+      'source=[%s] got=[%d] (formatted="false", but the source\'s own conversions count)');
+    assert.ok(!passes(source.messages.not_formatted, "50 % de réduction pour tous", context("not_formatted")));
+    // "%s %s", which aapt2 refuses to check: the order of unnumbered conversions counts.
+    assert.equal(inFile("%s of %d", "%s von %d", ' formatted="false"'), null);
+    assert.notEqual(inFile("%s of %d", "%d von %s", ' formatted="false"'), null);
+    assert.equal(inFile("%1$s of %2$d", "%2$d von %1$s", ' formatted="false"'), null);
+    // Only literal %: plain text, so the translation may not add format syntax.
+    assert.equal(inFile("100% sure", "100 % sûr", ' formatted="false"'), null);
+    assert.notEqual(inFile("100% sure", "100 %% sûr", ' formatted="false"'), null);
+    assert.notEqual(inFile("100% sure", "%s sûr", ' formatted="false"'), null);
   });
 
-  test("formatted=\"false\" turns the printf check off, given the key", () => {
-    const value = source.messages.not_formatted;
-    assert.ok(passes(value, "50 % de réduction pour les utilisateurs %s", context("not_formatted")));
-    assert.ok(!passes(value, "50 % de réduction pour les utilisateurs %s"));
-    assert.ok(!passes(source.messages.greeting, "Bonjour %1$s", context("greeting")));
+  test("the system prompt names the syntax and asks for plain text without Android escapes", () => {
+    assert.match(android.promptHint, /^ These are Android string resources\./);
+    assert.match(android.promptHint, /without Android's backslash escapes/);
   });
 });
 

@@ -825,8 +825,11 @@ function fileLayout({ source, messagesDir, files = null, locales = null, pattern
   const resolveName = (locale) => {
     if (legacyJson) return locale;
     if (android) {
+      const name = spell(locale);
+      // en-XA and ar-XB are the pseudo-locales the build generates.
+      if (/-X[AB]$/i.test(name)) throw new Error(`${name} is a pseudo-locale, which the Android build generates (values-en-rXA, values-ar-rXB); it is never a target.`);
       androidEntries(locale);
-      return spell(locale);
+      return name;
     }
     if (!existsSync(dir)) return spell(locale);
     if (localeDirs) {
