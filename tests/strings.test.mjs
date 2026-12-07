@@ -568,6 +568,45 @@ test("a source of a format autoglot does not read stops every command instead of
   assert.match(passed(p.run(["--source=messages/en.txt", "--messages-dir=messages", "--dry-run"])).stdout, /\[translate\] de {5}→ 1 keys \(dry-run\)\n/);
 });
 
+test("a .strings source in an .lproj directory without files stops every command and names the files value to use", (t) => {
+  const p = project(t, { "translate.config.json": { source: "MyApp/en.lproj/Localizable.strings", messagesDir: "MyApp" }, "MyApp/de.lproj/Localizable.strings": "\n" });
+  p.write("MyApp/en.lproj/Localizable.strings", utf16le(EN));
+  const skip = ["replies.json", "requests.jsonl"];
+  const before = tree(p.cwd, skip);
+  const message = '"source" (MyApp/en.lproj/Localizable.strings) is in an .lproj directory, but "files" is not set. Set "files": "MyApp/[locale].lproj/Localizable.strings", so that each locale\'s file is found in its own .lproj directory.';
+  for (const args of [[], ["--dry-run"], ["--check"], ["--adopt"], ["--adopt", "--dry-run"], ["--import-languine"], ["--locales=de"]]) {
+    const result = failed(p.run(args, { replies: [] }));
+    assert.equal(result.stderr, `[translate] ${message}\n`, args.join(" "));
+    assert.equal(result.stdout, "");
+  }
+  for (const args of [["add", "es"], ["doctor"], ["extract", "--write"], ["init", "--locales=es"]]) {
+    const result = cli(p, ...args);
+    assert.equal(result.status, 1, result.stdout + result.stderr);
+    assert.ok((result.stdout + result.stderr).includes(message), args.join(" "));
+  }
+  // The Action's staging step stops on the same settings.
+  const staged = spawnSync(process.execPath, [ACTION_CLI, "stage"], { cwd: p.cwd, env: p.env({ SUMMARY_PATH: join(p.cwd, "summary.md") }), encoding: "utf8", timeout: 15000 });
+  assert.equal(staged.status, 1, staged.stdout + staged.stderr);
+  assert.equal(staged.stderr, `[translate] ${message}\n`);
+  assert.deepEqual(tree(p.cwd, skip), before);
+  assert.deepEqual(p.requests(), []);
+
+  // --source names --files; any separator and directory depth.
+  p.write("translate.config.json", "{}");
+  const flag = failed(p.run(["--source=MyApp/en.lproj/Localizable.strings", "--dry-run"]));
+  assert.equal(flag.stderr, "[translate] --source (MyApp/en.lproj/Localizable.strings) is in an .lproj directory, but \"files\" is not set. Pass --files=MyApp/[locale].lproj/Localizable.strings (or set \"files\" in the config), so that each locale's file is found in its own .lproj directory.\n");
+  p.write("translate.config.json", JSON.stringify({ source: "Base.lproj/InfoPlist.strings" }));
+  assert.match(failed(p.run(["--dry-run"])).stderr, /Set "files": "\[locale\]\.lproj\/InfoPlist\.strings"/);
+  // With files, the same source is fine; a .strings source outside an .lproj
+  // directory keeps the default layout, <messagesDir>/<locale>.strings.
+  p.write("translate.config.json", JSON.stringify({ source: "MyApp/en.lproj/Localizable.strings", files: "MyApp/[locale].lproj/Localizable.strings" }));
+  assert.match(passed(p.run(["--dry-run"])).stdout, /\[translate\] de {5}→ 7 keys \(dry-run\)\n/);
+  p.write("Strings/en.strings", '"a" = "A";\n');
+  p.write("Strings/de.strings", "\n");
+  p.write("translate.config.json", JSON.stringify({ source: "Strings/en.strings", messagesDir: "Strings" }));
+  assert.match(passed(p.run(["--dry-run"])).stdout, /\[translate\] de {5}→ 1 keys \(dry-run\)\n/);
+});
+
 // --- the example ---------------------------------------------------------------------
 test("examples/ios-strings prints the dry run its README shows, with no key and no write", (t) => {
   const example = fileURLToPath(new URL("../examples/ios-strings/", import.meta.url));

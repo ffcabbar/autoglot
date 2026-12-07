@@ -171,6 +171,7 @@ export function resolvePaths(args, cwd = process.cwd()) {
     throw new Error(`"files" must be a path with one ${LOCALE_PLACEHOLDER} placeholder, for example "lib/l10n/app_${LOCALE_PLACEHOLDER}.arb".`);
   }
   const files = args.files ? resolveAgainst(cwd, args.files) : config?.files || null;
+  if (!files) checkLprojSource(...(args.source ? ["--source", args.source] : ['"source"', raw("source")]));
   if (files) {
     checkPatternText(args.files ? args.files : config.__rawFiles);
     const pattern = parsePattern(files);
@@ -261,6 +262,23 @@ function namespacePaths(args, cwd, configPath, config, filesSetting, rawFiles, s
     cwd, configPath, config, source, messagesDir: pattern.dir, lockFile, files,
     locales: parseLocaleList(config?.locales), namespaced: true,
   };
+}
+
+// An Apple .strings source in an Xcode .lproj directory (MyApp/en.lproj/)
+// with no "files" would be read in the default layout, where every locale is
+// <messagesDir>/<locale>.strings: no target would be found, and `add` would
+// create files Xcode never reads. Throws a one-line error that gives the
+// "files" value to use, built from the source as written. `setting` names
+// the setting ("source" or --source); `value` is the path as written.
+function checkLprojSource(setting, value) {
+  if (typeof value !== "string" || extname(value).toLowerCase() !== ".strings") return;
+  const parts = value.split(/([\\/])/);
+  if (parts.length < 3 || !/.\.lproj$/i.test(parts[parts.length - 3])) return;
+  parts[parts.length - 3] = `${LOCALE_PLACEHOLDER}.lproj`;
+  const pattern = parts.join("");
+  throw new Error(setting === "--source"
+    ? `--source (${value}) is in an .lproj directory, but "files" is not set. Pass --files=${pattern} (or set "files" in the config), so that each locale's file is found in its own .lproj directory.`
+    : `"source" (${value}) is in an .lproj directory, but "files" is not set. Set "files": ${JSON.stringify(pattern)}, so that each locale's file is found in its own .lproj directory.`);
 }
 
 /**
