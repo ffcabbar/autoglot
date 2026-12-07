@@ -387,7 +387,6 @@ function localeDirectoryPattern(pattern, name) {
     if (format?.name !== "strings") {
       throw new Error(`"files" (${pattern}) has ${LOCALE_PLACEHOLDER} inside the directory name ${basename(at)}. As a directory, ${LOCALE_PLACEHOLDER} must be the whole name, as in "locales/${LOCALE_PLACEHOLDER}/common.json", except for Apple .strings files in "${LPROJ_DIRECTORY}" directories, as in "MyApp/${LPROJ_DIRECTORY}/Localizable.strings".`);
     }
-    formatForFile(pattern);
     return { dir: dirname(at), prefix: "", suffix: ".lproj", rest };
   }
   formatForFile(pattern);
