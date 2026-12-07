@@ -687,49 +687,19 @@ export function placeholderSets(value, context = {}) {
   return strong ? [all] : [all, marks];
 }
 
-// util::VerifyJavaStringFormat, which aapt2 runs on every formatted string:
-// false for more than one argument when any of them has no number ("%s of
-// %d"). aapt2 warns about such a string, and refuses it without --legacy
-// (the Android Gradle plugin passes --legacy).
-function javaFormatOk(text) {
-  let args = 0;
-  let nonpositional = false;
-  for (let i = 0; i < text.length; i++) {
-    if (text[i] !== "%" || i + 1 >= text.length) continue;
-    i++;
-    if (text[i] === "%" || text[i] === "n") continue;
-    args++;
-    const digits = /^[0-9]*/.exec(text.slice(i))[0].length;
-    if (digits) {
-      i += digits;
-      if (i < text.length && text[i] !== "$") nonpositional = true;
-    } else if (text[i] === "<") {
-      nonpositional = true;
-      i++;
-      if (text[i] === "$") i++;
-    } else nonpositional = true;
-    while (i < text.length && /[-#+ ,(0-9]/.test(text[i])) i++;
-    // A conversion of Time.format(), not String.format(): not checked.
-    if (i < text.length && "DFKMWZkmwyz".includes(text[i])) return true;
-  }
-  return !(args > 1 && nonpositional);
-}
-
 // translate.mjs asks this in place of placeholderSets, with the message's
 // key and the source file's meta: null when the translation keeps the
-// placeholders, else what each side holds.
+// placeholders, else what each side holds. A conversion is compared by the
+// argument it gets, so "%s von %d" keeps "%1$s of %2$d": aapt2 warns about
+// several placeholders without numbers, but builds the string (the Android
+// Gradle plugin runs it with --legacy). "%d von %s" gives the first
+// argument another conversion and is refused.
 function checkPlaceholders(source, translation, context = {}) {
   const from = placeholderSets(source, context);
   const to = placeholderSets(translation, context);
   const shown = (set) => [...set].map((item) => item.replace(/ #\d+$/, "")).join(",");
-  if (!from.some((a) => to.some((b) => a.size === b.size && [...a].every((item) => b.has(item))))) return `source=[${shown(from[0])}] got=[${shown(to[0])}]`;
-  // %1$s and %2$d written as %s and %d: the same arguments, but a string
-  // aapt2 warns about (and refuses without --legacy).
-  const formatted = context.sourceMeta?.views?.get(context.key)?.formatted !== false;
-  if (formatted && javaFormatOk(source) && !javaFormatOk(translation)) {
-    return `source=[${shown(from[0])}] got=[${shown(to[0])}] (several placeholders without numbers, which aapt2 flags: write %1$s, %2$d)`;
-  }
-  return null;
+  if (from.some((a) => to.some((b) => a.size === b.size && [...a].every((item) => b.has(item))))) return null;
+  return `source=[${shown(from[0])}] got=[${shown(to[0])}]`;
 }
 
 // <plurals> of the source that a run leaves alone, for one line in the run,

@@ -332,6 +332,24 @@ test("Android: markup and placeholders are checked, formatted=\"false\" turns pr
   assert.equal(p.read(`${RES}/values-fr/colors.xml`), '<resources>\n    <color name="accent">#ff0000</color>\n</resources>\n');
 });
 
+test("Android: placeholders without numbers pass when each keeps its argument, and are retried when one changes", (t) => {
+  const p = app(t, { files: FILES, locales: ["it"] });
+  const reply = (greeting) => ({ input: {
+    welcome: "Benvenuto!", greeting, apostrophe: "Non perdere il tuo lavoro", styled: "Tocca <b>Salva</b> per mantenere <i>le tue</i> modifiche",
+    download: 'Scarica <xliff:g id="size" example="5 MB">%1$s</xliff:g> ora', not_formatted: "50% di sconto per %s", "planets.0": "Mercurio", "planets.1": "Venere",
+  } });
+  // %1$s and %2$d written as %s and %d, in that order: the string builds (aapt2 warns), so it is kept.
+  passed(p.run([], { replies: [reply("Ciao, %s! Hai %d nuovi messaggi.")] }));
+  assert.equal(p.requests().length, 1);
+  assert.match(p.read(`${RES}/values-it/strings.xml`), /<string name="greeting">Ciao, %s! Hai %d nuovi messaggi\.<\/string>/);
+  // In the other order, %d would get the name: retried, then the locale fails and keeps what it had.
+  p.write(`${RES}/values/strings.xml`, EN.replace("Hello, %1$s!", "Hi, %1$s!"));
+  const bad = reply("Hai %d nuovi messaggi, %s.");
+  assert.match(failed(p.run([], { replies: [bad, bad] })).stderr, /placeholder mismatch on 'greeting'\. source=\[%1\$s,%2\$d\] got=\[%1\$d,%2\$s\]/);
+  assert.equal(p.requests().length, 2);
+  assert.match(p.read(`${RES}/values-it/strings.xml`), /<string name="greeting">Ciao, %s! Hai %d nuovi messaggi\.<\/string>/);
+});
+
 test("Android: a target that cannot be read or rewritten is reported and left untouched while the others go ahead", (t) => {
   const p = app(t, { files: FILES, locales: ["de", "pt-BR", "pl"] });
   const dimens = '<resources>\n    <string name="welcome">Bem-vindo</string>\n    <dimen name="margin">8dp</dimen>\n</resources>\n';

@@ -3,8 +3,10 @@
 //   node .github/scripts/aapt2-check.mjs [<work directory>]
 //
 // Finds aapt2 and android.jar in the Android SDK ($AAPT2 and $ANDROID_JAR,
-// or the newest build-tools and platform under $ANDROID_HOME or
-// $ANDROID_SDK_ROOT), then:
+// or under $ANDROID_HOME or $ANDROID_SDK_ROOT the newest build-tools and the
+// newest stable platform: platforms/android-<N> or android-<N>.<M>, never a
+// beta, preview or extension; $ANDROID_PLATFORM names one, as android-36),
+// then:
 //   1. compiles a source file of hostile strings, and files autoglot's
 //      writer produces (new text of every kind next to markup, a target
 //      rebuilt around kept bytes and <plurals>), and checks that aapt2
@@ -28,14 +30,25 @@ import { ADVERSARIAL, rng } from "../../tests/fixtures/seeded.mjs";
 const sdk = process.env.ANDROID_HOME || process.env.ANDROID_SDK_ROOT;
 const newest = (dir, pick) => (existsSync(dir) ? readdirSync(dir).filter(pick).sort((a, b) => a.localeCompare(b, "en", { numeric: true })).pop() : undefined);
 const AAPT2 = process.env.AAPT2 || (sdk && join(sdk, "build-tools", newest(join(sdk, "build-tools"), (name) => existsSync(join(sdk, "build-tools", name, "aapt2"))) ?? "", "aapt2"));
-const platform = sdk && newest(join(sdk, "platforms"), (name) => existsSync(join(sdk, "platforms", name, "android.jar")));
+// A stable platform: "android-36" or "android-36.1", not "android-37.2-beta3",
+// "android-Baklava" or "android-36-ext19". Ordered by number.
+const STABLE = /^android-(\d+)(?:\.(\d+))?$/;
+const platforms = sdk && existsSync(join(sdk, "platforms")) ? readdirSync(join(sdk, "platforms")).sort() : [];
+const stable = platforms.filter((name) => STABLE.test(name) && existsSync(join(sdk, "platforms", name, "android.jar")))
+  .sort((a, b) => { const [, x, y = "0"] = STABLE.exec(a); const [, u, v = "0"] = STABLE.exec(b); return Number(x) - Number(u) || Number(y) - Number(v); });
+const wanted = process.env.ANDROID_PLATFORM;
+if (wanted && !stable.includes(wanted)) {
+  console.error(`ANDROID_PLATFORM=${wanted}: no stable platform of that name with an android.jar under ${sdk}/platforms (there: ${platforms.join(", ") || "none"}).`);
+  process.exit(2);
+}
+const platform = wanted || stable[stable.length - 1];
 const ANDROID_JAR = process.env.ANDROID_JAR || (sdk && platform && join(sdk, "platforms", platform, "android.jar"));
 if (!AAPT2 || !existsSync(AAPT2) || !ANDROID_JAR || !existsSync(ANDROID_JAR)) {
   console.error("aapt2 or android.jar not found: set ANDROID_HOME, or AAPT2 and ANDROID_JAR.");
   process.exit(2);
 }
 const version = spawnSync(AAPT2, ["version"], { encoding: "utf8" });
-console.log(`aapt2: ${AAPT2}\n${(version.stdout + version.stderr).trim()}\nandroid.jar: ${ANDROID_JAR}`);
+console.log(`aapt2: ${AAPT2}\n${(version.stdout + version.stderr).trim()}\nandroid.jar: ${ANDROID_JAR}\nplatforms on this machine: ${platforms.join(", ") || "none"}`);
 
 const work = process.argv[2] || mkdtempSync(join(tmpdir(), "aapt2-check-"));
 mkdirSync(work, { recursive: true });
@@ -314,12 +327,15 @@ const REFUSED = {
   "a plural quantity aapt2 does not know": "    <plurals name=\"p\"><item quantity=\"several\">x</item></plurals>",
   "translatable that is not a boolean": "    <string name=\"a\" translatable=\"no\">x</string>",
 };
-// What aapt2 refuses without --legacy (the Android Gradle plugin passes it,
-// and aapt2 then only warns), and autoglot's placeholder check keeps a
-// translation from introducing (see checkPlaceholders).
-const result = aapt2({ "values/strings.xml": file("    <string name=\"a\">%s of %d</string>") });
-if (result.ok) fail("several placeholders without numbers: aapt2 compiles them, but autoglot retries a translation that has them");
-else console.log("ok refused by aapt2 without --legacy: several placeholders without numbers in a <string> (autoglot retries a translation that introduces them)");
+// Several placeholders without numbers: aapt2 refuses them without
+// --legacy and builds them with it, as the Android Gradle plugin runs it.
+// autoglot accepts a translation that drops the numbers when each conversion
+// keeps its argument (see checkPlaceholders).
+const unnumbered = file("    <string name=\"a\">%s of %d</string>");
+const strict = aapt2({ "values/strings.xml": unnumbered });
+const legacy = aapt2({ "values/strings.xml": unnumbered }, { legacy: true });
+if (strict.ok || !legacy.ok) fail(`several placeholders without numbers: aapt2 ${strict.ok ? "compiles them without --legacy" : "refuses them with --legacy"}`);
+else console.log("ok several placeholders without numbers: aapt2 refuses them without --legacy and builds them with it (a warning), so autoglot accepts them when each keeps its argument");
 for (const [what, body] of Object.entries(REFUSED)) {
   const xml = file(body);
   let mine = null;

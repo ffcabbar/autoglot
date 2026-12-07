@@ -481,8 +481,16 @@ describe("Android placeholders", () => {
 
   test("printf conversions keep their numbers and types; they may be reordered", () => {
     assert.ok(passes("Hello, %1$s! You have %2$d new messages.", "Du hast %2$d neue Nachrichten, %1$s!"));
-    // aapt2 flags several placeholders without numbers: a translation may not introduce them.
-    assert.equal(android.checkPlaceholders("%1$s of %2$d", "%s von %d"), "source=[%1$s,%2$d] got=[%1$s,%2$d] (several placeholders without numbers, which aapt2 flags: write %1$s, %2$d)");
+    // Numbers dropped, each conversion still getting its argument: aapt2
+    // warns, the Android Gradle plugin builds it (--legacy), and so it passes.
+    assert.ok(passes("%1$s of %2$d", "%s von %d"));
+    assert.ok(passes("%2$d of %1$s", "%s: %d"));
+    assert.ok(passes("%1$s, %2$s and %3$d", "%s, %s und %d"));
+    // Numbers dropped and an argument's conversion changed, or an argument shown twice turned into two: refused.
+    assert.equal(android.checkPlaceholders("%1$s of %2$d", "%d von %s"), "source=[%1$s,%2$d] got=[%1$d,%2$s]");
+    assert.ok(!passes("%2$d of %1$s", "%d: %s"));
+    assert.ok(!passes("%1$s and %1$s", "%s und %s"));
+    assert.ok(!passes("%1$s of %2$d", "%s von %s"));
     assert.ok(passes("%s of %d", "%s von %d"));
     assert.ok(passes("%1$s", "%s"));
     assert.ok(passes("%1$tY %s", "%s %1$tY"));
