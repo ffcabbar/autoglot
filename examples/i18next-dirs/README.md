@@ -40,4 +40,4 @@ Which directories are targets:
 
 Add another locale with `node ../../bin/cli.mjs add fr`. It creates `locales/fr/translation.json` containing `{}`.
 
-Several files per locale (`locales/[locale]/*.json`, one per namespace) are not supported yet.
+For several files per locale, one per namespace (`locales/[locale]/[namespace].json`), see [`examples/next-i18next`](../next-i18next).

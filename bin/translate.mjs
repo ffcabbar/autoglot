@@ -31,7 +31,9 @@
 //   --source=<path>             Override config.source.
 //   --messages-dir=<path>       Override config.messagesDir.
 //   --files=<pattern>           Catalog path pattern, e.g. lib/l10n/app_[locale].arb
-//                               or locales/[locale]/common.json.
+//                               or locales/[locale]/common.json, or for several
+//                               files per locale public/locales/[locale]/[namespace].json
+//                               (one catalog and lock file per namespace).
 //   --lock-file=<path>          Override config.lockFile.
 //   --import-languine[=<path>]  Import a languine.lock to seed our lock file.
 //   --adopt                     Record the translations already in the target
@@ -94,9 +96,12 @@ Flags
   --files=<pattern>           Catalog path pattern with one [locale] in the file
                               name, e.g. lib/l10n/app_[locale].arb, or as a
                               directory name, e.g. locales/[locale]/common.json.
+                              Several files per locale: [namespace] as the file
+                              name, e.g. public/locales/[locale]/[namespace].json.
                               Replaces --messages-dir. Formats: .json .arb .yaml
                               .yml .properties (chosen from the source file).
-  --lock-file=<path>          Override config.lockFile (default: translate.lock).
+  --lock-file=<path>          Override config.lockFile (default: translate.lock,
+                              or translate.[namespace].lock with [namespace]).
   --config=<path>             Custom config file path (default: translate.config.json).
   --import-languine[=<path>]  Seed our lock file from a languine.lock and exit.
   --adopt                     Record the translations already in your target files
