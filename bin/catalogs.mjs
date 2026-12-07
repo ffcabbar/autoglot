@@ -160,6 +160,9 @@ const PATTERN_EXAMPLES = `for example "lib/l10n/app_${LOCALE_PLACEHOLDER}.arb" o
 export function checkPatternText(pattern) {
   if (typeof pattern !== "string" || !pattern) return;
   const segments = pattern.split(sep === "\\" ? /[\\/]/ : "/");
+  if (segments.length > 1 && segments[segments.length - 1] === "" && segments[segments.length - 2] === LOCALE_PLACEHOLDER) {
+    throw new Error(`"files" (${pattern}) needs a file name after the ${LOCALE_PLACEHOLDER} directory, as in "locales/${LOCALE_PLACEHOLDER}/common.json".`);
+  }
   const wildcard = /[*?]/.exec(pattern);
   if (wildcard && !segments[segments.length - 1].includes(LOCALE_PLACEHOLDER)) {
     throw new Error(`"files" (${pattern}) contains a wildcard (${wildcard[0]}). Several files per locale are not supported yet: name one file, with ${LOCALE_PLACEHOLDER} in the file name or as a directory name, ${PATTERN_EXAMPLES}.`);

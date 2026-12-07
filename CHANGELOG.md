@@ -13,7 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- The errors for a `"files"` pattern without `[locale]`, or with `[locale]` twice, name both places it can go, and `--help` and the Action's `files` input describe the directory form. A pattern with `[locale]` in the file name is read as before.
+- The errors for a `"files"` pattern without `[locale]`, or with `[locale]` twice, name both places it can go, and `--help` and the Action's `files` input describe the directory form. A pattern with `*` or `?` and no `[locale]` (`locales/*.json`) now gets the wildcard error instead of the one about the missing placeholder. A pattern with `[locale]` in the file name is read as before.
 - `autoglot doctor`, and the hint of `doctor` and `init` to run `--adopt`, no longer count a link to the source file under a locale's name (`app_en_US.arb` linked to `app_en.arb`) as a target. The run already left such links out.
 - The README, `--help` and the Action's `provider` input description no longer label providers other than Anthropic as verified against simulated responses only.
 

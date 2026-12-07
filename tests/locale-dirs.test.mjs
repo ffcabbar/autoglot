@@ -419,7 +419,7 @@ test("JSON: next-i18next with one namespace, public/locales/[locale]/common.json
     "public/locales/en/common.json": { title: "Hello" },
     "public/locales/en/footer.json": { other: "namespace" },
   });
-  passed(spawnSync("git", ["init", "-q"], { cwd: p.cwd, encoding: "utf8" }));
+  passed(spawnSync("git", ["init", "-q"], { cwd: p.cwd, encoding: "utf8", timeout: 15000 }));
   const result = passed(spawnSync(process.execPath, [CLI, "init", "--locales=de,pt_BR"], { cwd: p.cwd, env: p.env(), encoding: "utf8", timeout: 15000 }));
   assert.equal(p.read("public/locales/de/common.json"), "{}\n");
   assert.equal(p.read("public/locales/pt-BR/common.json"), "{}\n");
@@ -444,7 +444,7 @@ test("the workflow filter for one directory per locale escapes the literal parts
 
 test("the Action stages the locale directories' catalogs and the lock, nothing else", (t) => {
   const p = i18next(t);
-  const git = (...args) => passed(spawnSync("git", args, { cwd: p.cwd, encoding: "utf8" })).stdout.trim();
+  const git = (...args) => passed(spawnSync("git", args, { cwd: p.cwd, encoding: "utf8", timeout: 15000 })).stdout.trim();
   git("init", "-q");
   p.write("replies.json", JSON.stringify([{ tag: "T" }, { tag: "T" }]));
   const env = p.env({
@@ -460,7 +460,7 @@ test("the Action stages the locale directories' catalogs and the lock, nothing e
 
   // The files input names the pattern the same way.
   const q = project(t, { "i18n/en/messages.properties": "title=Hello\n", "i18n/de/messages.properties": "", "i18n/docs/messages.properties": "x=y\n" });
-  const qgit = (...args) => passed(spawnSync("git", args, { cwd: q.cwd, encoding: "utf8" })).stdout.trim();
+  const qgit = (...args) => passed(spawnSync("git", args, { cwd: q.cwd, encoding: "utf8", timeout: 15000 })).stdout.trim();
   qgit("init", "-q");
   q.write("replies.json", JSON.stringify([{ tag: "T" }]));
   const qenv = q.env({ AUTOGLOT_FILES: "i18n/[locale]/messages.properties", AUTOGLOT_INPUT_ANTHROPIC_API_KEY: "simulated", SUMMARY_PATH: join(q.cwd, "summary.md") });
@@ -486,6 +486,7 @@ test("the run stops on a pattern it cannot use, before anything is read", (t) =>
   stops("locales/[locale]/../translation.json", '"files" (locales/[locale]/../translation.json) has ".." after [locale]. The path from the locale directory to the file must lead down into it, as in "locales/[locale]/common.json".');
   stops("locales/[locale]/[locale].json", /^\[translate\] "files" \(.*\[locale\]\.json\) has \[locale\] in a directory name and in the file name\. Use it once, in one of the two, for example "lib\/l10n\/app_\[locale\]\.arb" or "locales\/\[locale\]\/common\.json"\.\n$/);
   stops("[locale]/[locale]/translation.json", /^\[translate\] "files" \(.*translation\.json\) must contain \[locale\] exactly once: in the file name or as one directory name, /);
+  stops("locales/[locale]/", '"files" (locales/[locale]/) needs a file name after the [locale] directory, as in "locales/[locale]/common.json".');
   stops("locales/lang-[locale]/translation.json", /^\[translate\] "files" \(.*translation\.json\) has \[locale\] inside the directory name lang-\[locale\]\. As a directory, \[locale\] must be the whole name, as in "locales\/\[locale\]\/common\.json"\.\n$/);
   p.write("translate.config.json", JSON.stringify({ files: "locales/[locale]/translation.json", messagesDir: "locales/en" }));
   assert.match(failed(p.run(["--dry-run"])).stderr, /^\[translate\] "files" \(.*\) and "messagesDir" \(.*\) name different directories\. Remove "messagesDir": with "files", the directory is the pattern's, the one that holds the \[locale\] directories \(.*locales\)\.\n$/);
