@@ -152,7 +152,7 @@ jobs:
           anthropic-api-key: ${{ secrets.ANTHROPIC_API_KEY }}
 ```
 
-Add `ANTHROPIC_API_KEY` to your repo secrets, drop a `messages/en.json`, create one empty `messages/<locale>.json` per language. On every push the bot will diff, translate, commit the diff back, and post a cost summary.
+Add `ANTHROPIC_API_KEY` to your repo secrets, drop a `messages/en.json`, create one empty `messages/<locale>.json` per language. On every push the bot will diff, translate, commit the diff back, and post a cost summary. If a locale fails, the translations completed before the failure are still committed with the lock entries that record them, so the next run does not pay for them again, and the job still fails (no cost comment is posted for that run).
 
 ### Want it to run on pull requests instead?
 

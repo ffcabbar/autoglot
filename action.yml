@@ -36,7 +36,7 @@ inputs:
     description: 'Model id. Defaults to claude-haiku-4-5 for Anthropic; required for every other provider (here or as "model" in translate.config.json).'
     required: false
   commit:
-    description: 'If "true", commit and push translation changes back to the branch.'
+    description: 'If "true", commit and push translation changes back to the branch, also the translations a failed run completed before it stopped (the job still fails).'
     required: false
     default: 'true'
   pr-comment:
@@ -56,6 +56,7 @@ runs:
         node-version: 22
 
     - name: Run translation
+      id: translate
       shell: bash
       env:
         AUTOGLOT_INPUT_ANTHROPIC_API_KEY: ${{ inputs.anthropic-api-key }}
@@ -73,8 +74,11 @@ runs:
         AUTOGLOT_PACKAGE_VERSION: ${{ inputs.package-version }}
       run: node "$ACTION_PATH/.github/scripts/action-cli.mjs"
 
+    # Also after a failed run: the locales it translated before the failure
+    # are written and recorded in the lock, and were paid for. The job still
+    # fails, because the translation step did. Not when the run was cancelled.
     - name: Commit and push translations
-      if: inputs.commit == 'true'
+      if: ${{ !cancelled() && inputs.commit == 'true' }}
       id: commit
       shell: bash
       env:
@@ -85,6 +89,7 @@ runs:
         AUTOGLOT_LOCK_FILE: ${{ inputs.lock-file }}
         AUTOGLOT_CONFIG: ${{ inputs.config }}
         SUMMARY_PATH: ${{ runner.temp }}/translate-summary.md
+        TRANSLATE_OUTCOME: ${{ steps.translate.outcome }}
       run: |
         set -euo pipefail
         git config user.name "github-actions[bot]"
@@ -119,10 +124,19 @@ runs:
             exit 1
           fi
         fi
+        # A run that fails part way writes no summary.
         {
           echo "chore(i18n): update translations"
           echo
-          cat "$SUMMARY_PATH"
+          if [ "$TRANSLATE_OUTCOME" = "failure" ]; then
+            echo "The translation run failed before it finished. This commit keeps the translations it completed and the lock entries that record them, so the next run does not pay for them again. See the workflow run log for the error."
+          fi
+          if [ -f "$SUMMARY_PATH" ]; then
+            if [ "$TRANSLATE_OUTCOME" = "failure" ]; then
+              echo
+            fi
+            cat "$SUMMARY_PATH"
+          fi
         } > "$RUNNER_TEMP/translate-commit-msg.txt"
         git commit -F "$RUNNER_TEMP/translate-commit-msg.txt"
         for attempt in 1 2 3; do
@@ -138,6 +152,9 @@ runs:
         echo "::error::Failed to push translations after 3 attempts."
         exit 1
 
+    # Only after a run that succeeded (no status function here means
+    # success()): a run that fails part way writes no summary to post. The
+    # failed check and the commit message say what happened.
     - name: Post cost comment on open PR
       if: inputs.pr-comment == 'true' && steps.commit.outputs.changed == 'true'
       shell: bash
