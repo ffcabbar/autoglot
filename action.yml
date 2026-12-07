@@ -124,12 +124,13 @@ runs:
             exit 1
           fi
         fi
-        # A run that fails part way writes no summary.
+        # A run that stops on a failed request writes no summary; one that
+        # stops on an unreadable target catalog writes it first.
         {
           echo "chore(i18n): update translations"
           echo
           if [ "$TRANSLATE_OUTCOME" = "failure" ]; then
-            echo "The translation run failed before it finished. This commit keeps the translations it completed and the lock entries that record them, so the next run does not pay for them again. See the workflow run log for the error."
+            echo "The translation run failed. This commit keeps the translations it completed and the lock entries that record them, so the next run does not pay for them again. See the workflow run log for the error."
           fi
           if [ -f "$SUMMARY_PATH" ]; then
             if [ "$TRANSLATE_OUTCOME" = "failure" ]; then
@@ -153,8 +154,8 @@ runs:
         exit 1
 
     # Only after a run that succeeded (no status function here means
-    # success()): a run that fails part way writes no summary to post. The
-    # failed check and the commit message say what happened.
+    # success()): a run that stops on a failed request has no summary to
+    # post. The failed check and the commit message say what happened.
     - name: Post cost comment on open PR
       if: inputs.pr-comment == 'true' && steps.commit.outputs.changed == 'true'
       shell: bash

@@ -187,7 +187,7 @@ jobs:
             echo "::error::The lock records the failed locale."
             exit 1
           fi
-          git log -1 --format=%B | grep -F 'The translation run failed before it finished.'
+          git log -1 --format=%B | grep -F 'The translation run failed. This commit keeps the translations it completed'
           # No summary is written when a locale fails: neither an earlier
           # run's summary in the commit message nor a PR comment.
           if git log -1 --format=%B | grep -F 'Translation run summary' > /dev/null; then

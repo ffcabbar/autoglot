@@ -111,8 +111,8 @@ function present(path) {
 }
 
 // The commit step runs after a failed run too, and must not take the summary
-// of an earlier run in the same job for this one's: a run that fails writes
-// none.
+// of an earlier run in the same job for this one's: a run that stops on a
+// failed request writes none.
 if (process.env.SUMMARY_PATH) rmSync(process.env.SUMMARY_PATH, { force: true });
 
 const args = Object.entries(overrides)
