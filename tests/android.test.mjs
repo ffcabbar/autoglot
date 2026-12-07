@@ -250,7 +250,7 @@ describe("Android strings.xml: reading", () => {
     refuses(file("<string name=\"a\"><xliff:g>x</xliff:g></string>", "<resources>"), at(2, "not well-formed XML: the prefix xliff: of <xliff:g> is not declared (add xmlns:xliff=\"…\")"));
     refuses(() => read("<?xml version=\"1.0\"?>\n<string name=\"a\">x</string>", "values-fr/strings.xml"), at(2, "the root element is <string>, not <resources>"));
     refuses(() => read("<resources xmlns=\"urn:x\"/>", "values-fr/strings.xml"), at(1, "the root element is <resources>, not <resources>"));
-    refuses(() => read(`<resources>${"<b>".repeat(20000)}${"</b>".repeat(20000)}</resources>`, "values-fr/strings.xml"), "values-fr/strings.xml: unsupported strings.xml: markup nested too deeply to read");
+    refuses(() => read(`<resources>\n<string name="a">${"<b>".repeat(300)}x${"</b>".repeat(300)}</string></resources>`, "values-fr/strings.xml"), at(2, "unsupported XML: elements nested more than 256 deep"));
   });
 });
 
@@ -448,6 +448,8 @@ describe("Android strings.xml: writing", () => {
     refuses(check('<item type="string" name="x">y</item>'), 'values-de/strings.xml:2: <item name="x"> is not a string: autoglot rewrites this file from the source\'s strings and would drop it (move it to a file of its own)');
     refuses(check("<o:thing xmlns:o=\"urn:o\"/>"), "values-de/strings.xml:2: <o:thing> is not a string: autoglot rewrites this file from the source's strings and would drop it (move it to a file of its own)");
     refuses(check("", '<resources xmlns:xliff="urn:other">'), 'values-de/strings.xml:1: xmlns:xliff is "urn:other" here but "urn:oasis:names:tc:xliff:document:1.2" in the source file (use the source\'s)');
+    // The source turned the plural "welcome" into a string: the file would hold both.
+    refuses(check('<plurals name="welcome"><item quantity="other">x</item></plurals>'), 'values-de/strings.xml:2: <plurals name="welcome"> is a <string> in the source file (remove one of them: autoglot keeps this file\'s plurals and would write both)');
     check('<plurals name="items"><item quantity="other">x</item></plurals>\n<string name="app_name" translatable="false">x</string>\n<eat-comment/>')();
   });
 
@@ -498,6 +500,9 @@ describe("Android placeholders", () => {
     assert.ok(!passes("100% sure", "100 %% sûr"));
     assert.ok(!passes("Save %s now", "Sauvez % s maintenant"));
     assert.ok(passes("Line%nbreak", "Ligne%nsaut"));
+    // A known limit: in "20%off" printf reads "%o" with no space flag, so a
+    // translation without it is refused unless the string says formatted="false".
+    assert.ok(!passes("20%off", "20 % de réduction"));
   });
 
   test("markup must come back intact, as often as the source has it", () => {

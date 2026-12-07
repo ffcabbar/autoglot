@@ -124,6 +124,8 @@ describe("XML reader", () => {
     refuses('<r xmlns:p=""/>', '1: not well-formed XML: xmlns:p="" (a prefix cannot be undeclared in XML 1.0)');
     refuses('<r xmlns:xml="urn:x"/>', '1: not well-formed XML: the namespace declaration xmlns:xml="urn:x"');
     refuses("<a:b:c/>", "1: not well-formed XML: the name a:b:c (at most one \":\" between two names)");
+    refuses(`<r>\n${"<a>".repeat(256)}${"</a>".repeat(256)}</r>`, "2: unsupported XML: elements nested more than 256 deep");
+    assert.equal(parseXml(`<r>${"<a>".repeat(255)}${"</a>".repeat(255)}</r>`, ctx).root.children.length, 1);
   });
 
   test("line numbers count LF, CRLF and CR line breaks", () => {

@@ -18,7 +18,8 @@
 //   instruction, XML 1.1, an encoding other than UTF-8, a character XML does
 //   not allow (raw or as a reference), "--" in a comment, "]]>" in text, a
 //   "<" in an attribute value, a duplicate attribute, mismatched or unclosed
-//   tags, an undeclared prefix, text or a second element outside the root.
+//   tags, an undeclared prefix, text or a second element outside the root,
+//   elements nested more than 256 deep.
 
 import { fail } from "./shared.mjs";
 
@@ -35,6 +36,9 @@ const DECLARATION = /<\?xml[ \t\r\n]+version[ \t\r\n]*=[ \t\r\n]*(["'])([^"']*)\
 const ATTRIBUTE_VALUE = /"([^"]*)"|'([^']*)'/y;
 const REFERENCE = /&(?:#x([0-9A-Fa-f]+)|#([0-9]+)|([^\s&;<>"']*));/y;
 const ENTITIES = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'" };
+// No resource or interchange file nests elements this deep; readers of the
+// tree may recurse.
+const MAX_DEPTH = 256;
 
 const hex = (code) => `U+${code.toString(16).toUpperCase().padStart(4, "0")}`;
 
@@ -187,7 +191,10 @@ export function parseXml(text, ctx = {}) {
       if (stack.length) add(element);
       else if (root) bad(i, "not well-formed XML: a second root element");
       else root = element;
-      if (!element.selfClosing) stack.push(element);
+      if (!element.selfClosing) {
+        if (stack.length >= MAX_DEPTH) bad(i, `unsupported XML: elements nested more than ${MAX_DEPTH} deep`);
+        stack.push(element);
+      }
       i = element.openEnd;
     }
   }

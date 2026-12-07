@@ -33,7 +33,8 @@
 //   or out of an <xliff:g>; an element of another namespace inside a string;
 //   text that reads like the string's own markup (&lt;b&gt; next to <b>).
 //   In a translated file (checkTarget): any resource that is not a string,
-//   string array or plurals, because the file is rewritten from the source.
+//   string array or plurals, because the file is rewritten from the source;
+//   a <plurals> whose name is a <string> in the source.
 //
 // Writing a translated file
 //   The file's own text before <resources> and its <resources …> start tag
@@ -67,15 +68,6 @@ const lf = (text) => text.replace(/\r\n?/g, "\n");
 const opening = (tag) => tag.replace(/[ \t\n]*\/>$/, ">");
 
 function parse(text, ctx = {}) {
-  try {
-    return read(text, ctx);
-  } catch (error) {
-    if (error instanceof RangeError) fail(ctx, 0, "unsupported strings.xml: markup nested too deeply to read");
-    throw error;
-  }
-}
-
-function read(text, ctx) {
   const doc = parseXml(text, ctx);
   const { root, lineAt } = doc;
   const line = (node) => lineAt(node.start);
@@ -583,11 +575,16 @@ function looseMeta(messages) {
 }
 
 // A translated file is rewritten from the source's strings, so a resource
-// of another kind would be lost. Its <plurals> are kept.
+// of another kind would be lost. Its <plurals> are kept, so one may not have
+// the name of a source <string>: the file would hold both.
 function checkTarget({ meta, sourceMeta }, ctx) {
+  const strings = new Set((sourceMeta?.entries ?? []).filter((entry) => entry.type === "string").map((entry) => entry.name));
   for (const entry of meta.entries) {
     if (entry.type === "other" || entry.type === "foreign") {
       fail(ctx, entry.line, `<${entry.element}${entry.name === null ? "" : ` name="${entry.name}"`}> is not a string: autoglot rewrites this file from the source's strings and would drop it (move it to a file of its own)`);
+    }
+    if (entry.type === "plurals" && strings.has(entry.name)) {
+      fail(ctx, entry.line, `<plurals name="${entry.name}"> is a <string> in the source file (remove one of them: autoglot keeps this file's plurals and would write both)`);
     }
   }
   for (const [prefix, uri] of meta.rootDeclares) {
