@@ -129,10 +129,30 @@ export function resolvePaths(args, cwd = process.cwd()) {
   // locale, it is refused before any other check and before anything is
   // read. Checked in the values as written: the directory the project is in
   // may hold any name.
-  const setting = (flag, field) => (args[flag] ? [`--${flag}`, args[flag]] : [`"${field}"`, config?.[`__raw${field[0].toUpperCase()}${field.slice(1)}`]]);
+  const raw = (field) => config?.[`__raw${field[0].toUpperCase()}${field.slice(1)}`];
+  const setting = (flag, field) => (args[flag] ? [`--${flag}`, args[flag]] : [`"${field}"`, raw(field)]);
   const [filesSetting, rawFiles] = setting("files", "files");
-  if (checkNamespacePattern(filesSetting, typeof rawFiles === "string" ? rawFiles : undefined)) return namespacePaths(args, cwd, configPath, config, filesSetting, rawFiles, setting);
-  for (const [name, value] of [setting("source", "source"), setting("messages-dir", "messagesDir"), setting("lock-file", "lockFile")]) checkNamespaceToken(name, value);
+  const namespaced = checkNamespacePattern(filesSetting, typeof rawFiles === "string" ? rawFiles : undefined);
+  // The config's own "files" is checked also when --files replaces it, and a
+  // flag cannot switch a config between one file per locale and several: the
+  // lock files of the one are not read by the other, so every key would be
+  // sent again and every translation overwritten.
+  if (args.files && typeof args.files === "string" && typeof raw("files") === "string") {
+    const configured = checkNamespacePattern('"files"', raw("files"));
+    if (configured && !namespaced) {
+      throw new Error(`--files (${args.files}) names one file per locale, but "files" in ${configPath} (${raw("files")}) names one file per namespace, each with its own lock file, which a run with --files would not read: every key would be sent again. Remove --files (in the Action, the files input), or change "files" in the config.`);
+    }
+    if (namespaced && !configured) {
+      throw new Error(`--files (${args.files}) names one file per namespace, but "files" in ${configPath} (${raw("files")}) names one file per locale, whose lock file a run with --files would not read: every key would be sent again. Change "files" in the config instead, and remove --files (in the Action, the files input).`);
+    }
+  }
+  if (namespaced) return namespacePaths(args, cwd, configPath, config, filesSetting, rawFiles, setting, raw);
+  // Refused also in a config value that a flag overrides: the config is
+  // written for several files per locale.
+  for (const [flag, field] of [["source", "source"], ["messages-dir", "messagesDir"], ["lock-file", "lockFile"]]) {
+    checkNamespaceToken(`--${flag}`, args[flag]);
+    checkNamespaceToken(`"${field}"`, raw(field));
+  }
 
   const source = args.source
     ? resolveAgainst(cwd, args.source)
@@ -194,10 +214,11 @@ export function resolvePaths(args, cwd = process.cwd()) {
 // file name. `messagesDir` and the "namespaces" key do not apply: refused.
 // Returns what resolvePaths() returns, with `source` and `lockFile` holding
 // [namespace] and `namespaced: true`.
-function namespacePaths(args, cwd, configPath, config, filesSetting, rawFiles, setting) {
+function namespacePaths(args, cwd, configPath, config, filesSetting, rawFiles, setting, raw) {
   const files = args.files ? resolveAgainst(cwd, args.files) : config.files;
-  const [dirSetting, rawDir] = setting("messages-dir", "messagesDir");
-  if (rawDir) throw new Error(`${dirSetting} (${rawDir}) cannot be used with several files per locale. Remove it: with ${filesSetting} (${rawFiles}) the directory is the pattern's.`);
+  for (const [dirSetting, rawDir] of [["--messages-dir", args["messages-dir"]], ['"messagesDir"', raw("messagesDir")]]) {
+    if (rawDir) throw new Error(`${dirSetting} (${rawDir}) cannot be used with several files per locale. Remove it: with ${filesSetting} (${rawFiles}) the directory is the pattern's.`);
+  }
   const sections = config?.namespaces;
   if (sections && (typeof sections !== "object" || Array.isArray(sections) || Object.keys(sections).length)) {
     throw new Error(`"namespaces" in ${configPath} is not supported with several files per locale yet: it limits top-level keys of one catalog file to some locales. Remove it to translate every namespace into every target locale.`);

@@ -106,11 +106,16 @@ describe("[namespace] in a path setting", () => {
     assert.throws(() => resolvePaths({ source: "i18n/[namespace]/en.json" }, dir), { message: token("--source", "i18n/[namespace]/en.json") });
     assert.throws(() => resolvePaths({ "lock-file": "translate.[namespace].lock" }, dir), { message: token("--lock-file", "translate.[namespace].lock") });
     assert.throws(() => resolvePaths({ "messages-dir": "i18n/[namespace]" }, dir), { message: token("--messages-dir", "i18n/[namespace]") });
-    // A flag that drops [namespace] from "files" leaves a "lockFile" written
-    // for several files per locale with nothing to name.
-    assert.throws(() => config({ files: "locales/[locale]/[namespace].json", lockFile: "translate.[namespace].lock" }, { files: "locales/[locale]/common.json" }), { message: token('"lockFile"', "translate.[namespace].lock") });
-    // A flag that replaces the value is what counts.
-    assert.equal(config({ lockFile: "translate.[namespace].lock" }, { "lock-file": "translate.lock" }).lockFile, join(dir, "translate.lock"));
+    // Also in a config value that a flag overrides: the config is written
+    // for several files per locale.
+    assert.throws(() => config({ lockFile: "translate.[namespace].lock" }, { "lock-file": "translate.lock" }), { message: token('"lockFile"', "translate.[namespace].lock") });
+    assert.throws(() => config({ source: "i18n/[namespace]/en.json" }, { source: "i18n/en.json" }), { message: token('"source"', "i18n/[namespace]/en.json") });
+    // And a flag cannot drop [namespace] from "files", whatever "lockFile" says.
+    const switched = `--files (locales/[locale]/common.json) names one file per locale, but "files" in ${join(dir, "translate.config.json")} (locales/[locale]/[namespace].json) names one file per namespace, each with its own lock file, which a run with --files would not read: every key would be sent again. Remove --files (in the Action, the files input), or change "files" in the config.`;
+    assert.throws(() => config({ files: "locales/[locale]/[namespace].json" }, { files: "locales/[locale]/common.json" }), { message: switched });
+    assert.throws(() => config({ files: "locales/[locale]/[namespace].json", lockFile: "translate.[namespace].lock" }, { files: "locales/[locale]/common.json" }), { message: switched });
+    // A config "files" with [namespace] out of place is refused also under a flag.
+    assert.throws(() => config({ files: "locales/[namespace]/[locale].json" }, { files: "locales/[locale]/common.json" }), { message: PLACES[2][1]('"files"', "locales/[namespace]/[locale].json") });
   });
 
   test("is checked as written: a project in a directory named [namespace] is not refused, and only the exact token is", (t) => {
