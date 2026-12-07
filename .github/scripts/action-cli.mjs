@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, lstatSync, readFileSync, readdirSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { catalogLayout, isForeignTarget } from "../../bin/catalogs.mjs";
@@ -94,8 +94,25 @@ if (process.argv[2] === "stage") {
       return false;
     }
   }
-  run("git", ["--literal-pathspecs", "add", "--", lockFile, ...files]);
+  // A run that failed before it wrote the lock file (no API key on a first
+  // run, say) leaves none to stage, and git refuses a path that is not there.
+  const staged = [...(present(lockFile) ? [lockFile] : []), ...files];
+  if (!staged.length) process.exit(0);
+  run("git", ["--literal-pathspecs", "add", "--", ...staged]);
 }
+
+function present(path) {
+  try {
+    return lstatSync(path, { throwIfNoEntry: false }) !== undefined;
+  } catch {
+    return false;
+  }
+}
+
+// The commit step runs after a failed run too, and must not take the summary
+// of an earlier run in the same job for this one's: a run that fails writes
+// none.
+if (process.env.SUMMARY_PATH) rmSync(process.env.SUMMARY_PATH, { force: true });
 
 const args = Object.entries(overrides)
   .filter(([, value]) => value)
