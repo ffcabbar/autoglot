@@ -316,8 +316,10 @@ const PERCENT_SIGNS = /[\uff05\u066a\ufe6a]/;
 function readPrintf(value) {
   const conversions = new Set();
   const certain = [];
-  // Conversions without the space flag, as written ("%d", "%iger" gives "%i").
+  // Conversions without the space flag, as written ("%d", "%iger" gives "%i"),
+  // and among them the ones that look like a % in text (see natural).
   const written = [];
+  const natural = [];
   let next = 1;
   let percent = false;
   let format = false;
@@ -350,8 +352,16 @@ function readPrintf(value) {
     const after = text.codePointAt(match.index + whole.length);
     const followed = after !== undefined && WORD.test(String.fromCodePoint(after));
     if (number || (plain && (conversion === "@" || !followed))) certain.push(whole);
+    // A % of text that reads as a conversion: German "50%iger" (%i), "最大50%OFF"
+    // (%O), Hungarian "50%-os" and "50%-a" (%-o, %-a), Turkish "%50lik"
+    // (%50li). No precision or *, no flag but -, a width only before l; a
+    // conversion letter that format strings rarely use (not %d, %s, %u, %x,
+    // %f, %c or %p, as in "%dh" or "%dGB"); and a letter right after it, or
+    // the - flag.
+    const shaped = !number && !whole.includes(".") && width !== "*" && (flags === "" || flags === "-") && (width === undefined || length.startsWith("l"));
+    if (shaped && !"dsuxXfcp".includes(conversion) && (followed || flags === "-")) natural.push(whole);
   }
-  return { conversions: [...conversions].sort(), percent, format, certain, written };
+  return { conversions: [...conversions].sort(), percent, format, certain, written, natural };
 }
 
 // Whether a translation keeps the placeholders of its source: null when it
@@ -392,9 +402,10 @@ function checkPlaceholders(source, translation) {
   const lists = `source=[${shown(from)}] got=[${shown(to)}]`;
   if (same && from.percent && !to.percent && !PERCENT_SIGNS.test(translation)) return `${lists} (the translation drops the percent sign)`;
   if (same && (to.format || to.conversions.length === 0)) return null;
-  // A source whose only conversions are a % followed by a letter, as in
-  // "50%iger" or "最大50%OFF", may well be text that reads as a format string.
-  if (from.written.length && !from.certain.length) {
+  // A source whose only conversions look like a % in text, as in "50%iger"
+  // or "最大50%OFF" (see readPrintf), may well be text that reads as a format
+  // string.
+  if (from.written.length && from.natural.length === from.written.length && !from.certain.length) {
     return `${lists} (the source reads as a format string because of "${from.written[0]}" in it; if that % is text, translate this value by hand and record it with --adopt, as the README describes)`;
   }
   if (!same) return lists;

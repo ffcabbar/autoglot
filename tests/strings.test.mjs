@@ -449,6 +449,15 @@ describe(".strings placeholders", () => {
     // A source whose % reads as a conversion only because a letter follows.
     assert.equal(strings.checkPlaceholders("Bis zu 50%iger Rabatt", "Up to 50% discount"), 'source=[%1$d] got=[%1$d] (the source reads as a format string because of "%i" in it; if that % is text, translate this value by hand and record it with --adopt, as the README describes)');
     assert.equal(strings.checkPlaceholders("%50lik indirim", "50 % de réduction"), 'source=[%1$ld] got=[%1$d] (the source reads as a format string because of "%50li" in it; if that % is text, translate this value by hand and record it with --adopt, as the README describes)');
+    assert.match(strings.checkPlaceholders("最大50%OFF", "Up to 50% off"), /because of "%O" in it;/);
+    assert.match(strings.checkPlaceholders("50%-os kedvezmény", "50% discount"), /because of "%-o" in it;/);
+    // Not for real format strings: a precision, a flag, a width, a *, or %d before a unit.
+    assert.equal(strings.checkPlaceholders("%.1f km", "%d km"), "source=[%1$f] got=[%1$d]");
+    assert.equal(strings.checkPlaceholders("%02d:%02d", "%02d"), "source=[%1$d,%2$d] got=[%1$d]");
+    assert.equal(strings.checkPlaceholders("%dh %dm", "%d Std."), "source=[%1$d,%2$d] got=[%1$d]");
+    assert.equal(strings.checkPlaceholders("%dGB free", "%@ GB libres"), "source=[%1$d] got=[%1$@]");
+    assert.equal(strings.checkPlaceholders("%*d", "%d"), "source=[%1$*,%2$d] got=[%1$d]");
+    assert.match(strings.checkPlaceholders("%5d items", "% 5d Artikel"), /\(every conversion of the translation has a space after the %/);
     // A translation with a stray % and no conversion is not shown as a space-flag one.
     assert.equal(strings.checkPlaceholders("%%: 5%", "％: 5 %"), "source=[%,%%] got=[%] (the translation's % starts no conversion, and it holds no %% or conversion beside it)");
     // The same lists: every conversion of the translation has the space flag.
