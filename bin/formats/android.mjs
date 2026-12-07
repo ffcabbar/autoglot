@@ -1,0 +1,670 @@
+// Android string resources (res/values*/strings.xml), read with the XML
+// subset of xml.mjs and the string rules of aapt2 (AOSP tools/aapt2:
+// ResourceParser::FlattenXmlSubtree and ResourceUtils StringBuilder).
+//
+// What is a message
+//   <string name="x">           the key x
+//   <string-array name="x">     one key per item: x.0, x.1, ... (as YAML
+//                               lists). An item that is a reference is kept
+//                               in its place and is not a message.
+//   Not messages, never sent and never written to a translation:
+//   translatable="false", a value that is a resource reference (@string/x,
+//   @null, ?attr/x; see isReference), resources of other types (<dimen>,
+//   <color>, <integer>, ...) and elements of other namespaces.
+//   <plurals> are read, item by item with their bytes, but are not messages
+//   yet. A translated file keeps its own <plurals> exactly as written.
+//
+// The text of a message is what aapt2 compiles: escapes (\' \" \\ \n \t \@
+// \? \# \uXXXX) read, white space outside "…" collapsed, the ends trimmed
+// when the string has no styling tags. Inline markup is kept as tokens the
+// model must return unchanged: each start and end tag of a styling element
+// (<b>, </b>, <a href="…">, <annotation …>) with its text translated, and
+// each <xliff:g>…</xliff:g> as one token, content included. CDATA is text,
+// read with the same rules (aapt2 has no special case for it).
+// "Tap <b>Save</b> to keep l\'état" is seen as  Tap <b>Save</b> to keep l'état
+//
+// Refused, with the file and line
+//   anything xml.mjs refuses (a DOCTYPE, entities, ...); a root other than
+//   <resources>; text directly inside <resources>; product="…" variants; a
+//   second resource of one type and name; two messages with one key; a
+//   <string> and a <plurals> of one name (both would be keyed by the name);
+//   an unescaped apostrophe; \u without four hex digits or naming half of a
+//   surrogate pair; a backslash that ends the text; a "…" part that runs into
+//   or out of an <xliff:g>; an element of another namespace inside a string;
+//   text that reads like the string's own markup (&lt;b&gt; next to <b>).
+//   In a translated file (checkTarget): any resource that is not a string,
+//   string array or plurals, because the file is rewritten from the source.
+//
+// Writing a translated file
+//   The file's own text before <resources> and its <resources …> start tag
+//   are kept (a new file gets an XML declaration and the source's start tag
+//   without tools:locale). Then the messages in source order, each with the
+//   source's start tag. A message whose text is unchanged keeps its bytes as
+//   written in the file; new text is escaped (\' \" \\ \n \t, \@ and \? at
+//   the start, \u0020 for a space that aapt2 would drop, \uXXXX for control
+//   and invisible characters, &amp; &lt; &gt;). The file's own <plurals>
+//   follow in source order, then any the source does not have. Comments are
+//   not copied. A namespace prefix the written content needs is declared on
+//   <resources> when the kept start tag lacks it.
+
+import { hasOwnKey, setOwn } from "../helpers.mjs";
+import { canonicalLocale, qualifierLocale } from "./android-locale.mjs";
+import { fail } from "./shared.mjs";
+import { attribute, escapeAttribute, escapeText, parseXml } from "./xml.mjs";
+
+export const XLIFF_NAMESPACE = "urn:oasis:names:tc:xliff:document:1.2";
+export const TOOLS_NAMESPACE = "http://schemas.android.com/tools";
+const PROLOG = '<?xml version="1.0" encoding="utf-8"?>\n';
+const QUANTITIES = new Set(["zero", "one", "two", "few", "many", "other"]);
+// Resource types a reference can name (aapt2 Resource.cpp).
+const TYPES = new Set(["anim", "animator", "array", "attr", "^attr-private", "bool", "color", "configVarying", "dimen", "drawable", "font", "fraction", "id", "integer", "interpolator", "layout", "macro", "menu", "mipmap", "navigation", "plurals", "raw", "string", "style", "styleable", "transition", "xml"]);
+// The type aapt2 gives each element, for "a second resource of one type".
+const ARRAYS = new Set(["string-array", "integer-array", "array"]);
+const WHITE = /[ \t\n\r]/;
+
+const lf = (text) => text.replace(/\r\n?/g, "\n");
+// A start tag with "/>" written as an opening tag.
+const opening = (tag) => tag.replace(/[ \t\n]*\/>$/, ">");
+
+function parse(text, ctx = {}) {
+  try {
+    return read(text, ctx);
+  } catch (error) {
+    if (error instanceof RangeError) fail(ctx, 0, "unsupported strings.xml: markup nested too deeply to read");
+    throw error;
+  }
+}
+
+function read(text, ctx) {
+  const doc = parseXml(text, ctx);
+  const { root, lineAt } = doc;
+  const line = (node) => lineAt(node.start);
+  const bad = (node, message) => fail(ctx, line(node), message);
+  if (root.ns !== "" || root.local !== "resources") bad(root, `the root element is <${root.name}>, not <resources>`);
+
+  const messages = {};
+  const views = new Map();
+  const entries = [];
+  const plurals = [];
+  const owners = new Map();
+  const typed = new Map();
+  const claim = (key, value, what, node) => {
+    if (owners.has(key)) bad(node, `two messages share the key ${JSON.stringify(key)}: ${owners.get(key)} and ${what}`);
+    owners.set(key, what);
+    setOwn(messages, key, value.view);
+    views.set(key, value);
+  };
+  const flag = (node, name, what) => {
+    const attr = attribute(node, name);
+    if (!attr) return true;
+    if (/^true$/i.test(attr.value)) return true;
+    if (/^false$/i.test(attr.value)) return false;
+    return bad(node, `${what} has ${name}="${attr.value}" (write true or false)`);
+  };
+
+  let previousEnd = root.openEnd;
+  for (const node of root.children) {
+    if (node.type === "comment") continue;
+    if (node.type !== "element") {
+      if (/[^ \t\n\r]/.test(node.value)) bad(node, "text directly inside <resources> (aapt2 refuses it)");
+      continue;
+    }
+    const layout = { indent: indentOf(text, node.start), blank: /\n[ \t]*\n/.test(lf(text.slice(previousEnd, node.start))) };
+    previousEnd = node.end;
+    const element = node.local;
+    const name = attribute(node, "name")?.value;
+    const what = `<${element}${name === undefined ? "" : ` name="${name}"`}>`;
+    const base = { ...layout, line: line(node), element: node.name, name: name ?? null, raw: lf(text.slice(node.start, node.end)), prefixes: outsidePrefixes(node) };
+    if (node.ns !== "") {
+      entries.push({ ...base, type: "foreign" });
+      continue;
+    }
+    if (element === "eat-comment" || element === "skip") {
+      entries.push({ ...base, type: "ignored" });
+      continue;
+    }
+    if (name !== undefined) {
+      const type = ARRAYS.has(element) ? "array" : element === "item" ? attribute(node, "type")?.value ?? "item" : element;
+      const id = `${type} ${name}`;
+      if (typed.has(id)) bad(node, `a second ${what} (the first is on line ${typed.get(id)})`);
+      typed.set(id, line(node));
+    }
+    const resource = element === "string" || element === "string-array" || element === "plurals";
+    if (!resource) {
+      entries.push({ ...base, type: "other" });
+      continue;
+    }
+    if (!name) bad(node, `<${element}> without a name`);
+    const product = attribute(node, "product");
+    if (product && product.value !== "") bad(node, `${what} has product="${product.value}" (product variants are not supported)`);
+    const tag = opening(lf(text.slice(node.start, node.openEnd)));
+    const translatable = flag(node, "translatable", what);
+
+    if (element === "string") {
+      const formatted = flag(node, "formatted", what);
+      const value = readValue(node, text, ctx, lineAt, what);
+      const entry = { ...base, type: "string", key: null, tag, selfClosing: node.selfClosing, translatable };
+      if (translatable && !value.reference) {
+        entry.key = name;
+        claim(name, { ...value, formatted }, what, node);
+      }
+      entries.push(entry);
+    } else if (element === "string-array") {
+      const items = [];
+      for (const child of node.children) {
+        if (child.type !== "element") continue;
+        if (child.ns !== "" || child.local !== "item") bad(child, `<${child.name}> inside ${what} (only <item> is read)`);
+        const index = items.length;
+        const itemWhat = `item ${index} of ${what}`;
+        const value = readValue(child, text, ctx, lineAt, itemWhat);
+        const item = {
+          key: null, line: line(child), indent: indentOf(text, child.start), tag: opening(lf(text.slice(child.start, child.openEnd))),
+          selfClosing: child.selfClosing, raw: lf(text.slice(child.start, child.end)),
+        };
+        if (translatable && !value.reference) {
+          item.key = `${name}.${index}`;
+          claim(item.key, { ...value, formatted: true }, itemWhat, child);
+        }
+        items.push(item);
+      }
+      entries.push({ ...base, type: "string-array", tag, translatable, items, keys: items.filter((item) => item.key !== null).map((item) => item.key) });
+    } else {
+      const items = [];
+      for (const child of node.children) {
+        if (child.type !== "element") continue;
+        if (child.ns !== "" || child.local !== "item") bad(child, `<${child.name}> inside ${what} (only <item quantity="…"> is read)`);
+        const quantity = attribute(child, "quantity")?.value;
+        if (!QUANTITIES.has(quantity)) bad(child, `an <item> of ${what} with quantity="${quantity ?? ""}" (write zero, one, two, few, many or other)`);
+        if (items.some((item) => item.quantity === quantity)) bad(child, `a second <item quantity="${quantity}"> in ${what}`);
+        const itemWhat = `<item quantity="${quantity}"> of ${what}`;
+        const value = readValue(child, text, ctx, lineAt, itemWhat);
+        items.push({ quantity, line: line(child), reference: value.reference, view: value.reference ? null : value.view, tokens: value.tokens ?? [], inner: lf(text.slice(child.openEnd, child.closeStart)) });
+      }
+      const entry = { ...base, type: "plurals", translatable, items };
+      entries.push(entry);
+      plurals.push(entry);
+    }
+  }
+  for (const entry of plurals) {
+    if (entries.some((other) => other.type === "string" && other.name === entry.name)) {
+      fail(ctx, entry.line, `the name "${entry.name}" is used by a <string> and a <plurals> (rename one of them: autoglot keys both by the name)`);
+    }
+  }
+
+  // Without "/>" and, for a new translated file, without tools:locale.
+  const rootTag = opening(lf(text.slice(root.start, root.openEnd)));
+  const locale = attribute(root, "locale", TOOLS_NAMESPACE);
+  let newRootTag = rootTag;
+  if (locale) {
+    let from = locale.start;
+    while (from > root.start && WHITE.test(text[from - 1])) from--;
+    newRootTag = opening(lf(text.slice(root.start, from) + text.slice(locale.end, root.openEnd)));
+  }
+  return {
+    messages,
+    meta: {
+      prolog: lf(text.slice(doc.bom ? 1 : 0, root.start)),
+      rootTag,
+      newRootTag,
+      rootLine: line(root),
+      rootDeclares: new Map([...root.declares].filter(([prefix]) => prefix !== "")),
+      toolsLocale: locale?.value ?? null,
+      entries,
+      views,
+      plurals,
+    },
+  };
+}
+
+// The white space before an element on its line, or null when other text
+// comes first on that line.
+function indentOf(text, at) {
+  const start = Math.max(text.lastIndexOf("\n", at - 1), text.lastIndexOf("\r", at - 1)) + 1;
+  const lead = text.slice(start, at);
+  return /^[ \t]*$/.test(lead) ? lead : null;
+}
+
+// The namespace prefixes that `element` (or with `inner`, only its content)
+// uses and does not declare itself, with the URI each one stands for.
+function outsidePrefixes(element, inner = false) {
+  const out = new Map();
+  (function walk(node, declared, self) {
+    const here = new Set(declared);
+    if (!self) for (const prefix of node.declares.keys()) here.add(prefix);
+    const use = (prefix, ns) => {
+      if (prefix && prefix !== "xml" && prefix !== "xmlns" && !here.has(prefix) && !out.has(prefix)) out.set(prefix, ns);
+    };
+    if (!self) {
+      use(node.prefix, node.ns);
+      for (const attr of node.attrs) use(attr.prefix, attr.ns);
+    }
+    for (const child of node.children) if (child.type === "element") walk(child, here, false);
+  })(element, new Set(), inner);
+  return out;
+}
+
+// --- reading a value -------------------------------------------------------
+// The content of a <string> or <item> as aapt2 reads it. Returns
+//   { reference: true } for a resource reference, else
+//   { reference: false, view, tokens, inner, prefixes, line }
+// where `view` is the text with inline markup as tokens, `tokens` the
+// markup of the value ({ text, span, ... }), `inner` the content as written.
+function readValue(node, text, ctx, lineAt, what) {
+  const bad = (at, problem) => fail(ctx, lineAt(at.start), `${what}: ${problem}`);
+  // The content as FlattenXmlSubtree sees it: text (not split by comments),
+  // and element boundaries. A styling element is a span: its start and end
+  // reset the quote and white space state. <xliff:g> is untranslatable text
+  // that resets nothing.
+  const seq = [];
+  let spanned = false;
+  let all = "";
+  const pushText = (value, own) => {
+    if (value === "") return;
+    const last = seq[seq.length - 1];
+    if (last?.t === "text") last.value += value;
+    else seq.push({ t: "text", value, own });
+    all += value;
+  };
+  (function walk(parent, inToken) {
+    for (const child of parent.children) {
+      if (child.type === "comment") continue;
+      if (child.type !== "element") {
+        pushText(child.value, !inToken);
+        continue;
+      }
+      if (child.ns === "") {
+        spanned = true;
+        seq.push({ t: "edge", reset: true, token: inToken ? null : { text: lf(text.slice(child.start, child.openEnd)), span: true } });
+        walk(child, inToken);
+        seq.push({ t: "edge", reset: true, token: inToken || child.selfClosing ? null : { text: lf(text.slice(child.closeStart, child.end)), span: true } });
+      } else if (child.ns === XLIFF_NAMESPACE && child.local === "g") {
+        if (inToken) bad(child, "an <xliff:g> inside another <xliff:g> (aapt2 refuses it)");
+        const inside = innerText(child);
+        const token = {
+          text: lf(text.slice(child.start, child.end)), span: false, spans: hasSpan(child),
+          hasText: inside !== "", endsNonSpace: inside !== "" && !WHITE.test(inside[inside.length - 1]),
+        };
+        seq.push({ t: "edge", reset: false, token });
+        walk(child, true);
+        seq.push({ t: "edge", reset: false, token: null });
+      } else {
+        bad(child, `the element <${child.name}> (inside a string only styling tags such as <b> and <xliff:g> are read)`);
+      }
+    }
+  })(node, false);
+
+  // Without styling, the first piece of text loses its leading white space
+  // and the last its trailing white space, before escapes are read.
+  if (!spanned) {
+    const texts = seq.filter((item) => item.t === "text");
+    if (texts.length) {
+      texts[0].value = texts[0].value.replace(/^[ \t\n\r]+/, "");
+      texts[texts.length - 1].value = texts[texts.length - 1].value.replace(/[ \t\n\r]+$/, "");
+    }
+  }
+
+  const state = { quote: false, space: false };
+  const parts = [];
+  let run = "";
+  for (const item of seq) {
+    if (item.t === "text") {
+      const out = appendText(item.value, state, (problem) => bad(node, problem));
+      if (item.own) run += out;
+      continue;
+    }
+    if (!item.reset && state.quote) bad(node, 'a part in double quotes that runs into or out of an <xliff:g> (close the quotes before it)');
+    if (item.reset) {
+      state.quote = false;
+      state.space = false;
+    }
+    if (item.token) {
+      if (run) parts.push({ text: run });
+      run = "";
+      parts.push({ token: item.token });
+    }
+  }
+  if (run) parts.push({ text: run });
+
+  if (!spanned && isReference(all)) return { reference: true };
+
+  const tokens = [];
+  for (const part of parts) if (part.token && !tokens.some((token) => token.text === part.token.text)) tokens.push(part.token);
+  const view = parts.map((part) => part.token?.text ?? part.text).join("");
+  // Written back, the view is split at its tokens; that must give these parts.
+  const again = splitByTokens(view, tokens);
+  if (again.length !== parts.length || again.some((part, i) => (part.token?.text ?? part.text) !== (parts[i].token?.text ?? parts[i].text))) {
+    const clash = tokens.find((token) => parts.some((part) => part.text?.includes(token.text))) ?? tokens[0];
+    bad(node, `its text contains ${clash.text}, which is also markup in it (write the text differently)`);
+  }
+  return {
+    reference: false, view, tokens, line: lineAt(node.start),
+    inner: node.selfClosing ? "" : lf(text.slice(node.openEnd, node.closeStart)),
+    prefixes: outsidePrefixes(node, true),
+  };
+}
+
+function innerText(element) {
+  let out = "";
+  for (const child of element.children) out += child.type === "element" ? innerText(child) : child.type === "comment" ? "" : child.value;
+  return out;
+}
+
+function hasSpan(element) {
+  return element.children.some((child) => child.type === "element" && (child.ns === "" || hasSpan(child)));
+}
+
+// ResourceUtils StringBuilder::AppendText. `state` carries the quote and
+// white space state from one piece of text to the next.
+function appendText(value, state, bad) {
+  let out = "";
+  for (let i = 0; i < value.length; i++) {
+    const c = value[i];
+    if (!state.quote && WHITE.test(c)) {
+      if (!state.space) out += " ";
+      state.space = true;
+      continue;
+    }
+    state.space = false;
+    if (c === "\\") {
+      if (i + 1 >= value.length) bad("a backslash at the end of the text (write \\\\ for a backslash)");
+      const e = value[++i];
+      if (e === "t") out += "\t";
+      else if (e === "n") out += "\n";
+      else if (e === "u") {
+        const digits = value.slice(i + 1, i + 5);
+        if (!/^[0-9A-Fa-f]{4}$/.test(digits)) bad(`the escape \\u${digits.replace(/[^0-9A-Za-z][\s\S]*$/, "")} (write \\u and four hex digits)`);
+        const code = parseInt(digits, 16);
+        if (code >= 0xd800 && code <= 0xdfff) bad(`the escape \\u${digits}, half of a surrogate pair, which aapt2 drops (write the character itself)`);
+        out += String.fromCharCode(code);
+        i += 4;
+      } else if (/[\ud800-\udbff]/.test(e) && /[\udc00-\udfff]/.test(value[i + 1] ?? "")) out += e + value[++i];
+      // \' \" \\ \@ \? \# and any other character after a backslash: the character.
+      else out += e;
+    } else if (c === '"') state.quote = !state.quote;
+    else if (!state.quote && c === "'") bad("an unescaped apostrophe (write \\' or put the text in double quotes; aapt2 refuses it)");
+    else out += c;
+  }
+  return out;
+}
+
+// android::ExtractResourceName: [package:][type/]entry.
+function resourceName(text) {
+  let start = text[0] === "@" ? 1 : 0;
+  let pkg = "";
+  let type = "";
+  let hasPkg = false;
+  let hasType = false;
+  for (let i = start; i < text.length; i++) {
+    if (type === "" && text[i] === "/") {
+      hasType = true;
+      type = text.slice(start, i);
+      start = i + 1;
+    } else if (pkg === "" && text[i] === ":") {
+      hasPkg = true;
+      pkg = text.slice(start, i);
+      start = i + 1;
+    }
+  }
+  if ((hasPkg && pkg === "") || (hasType && type === "")) return null;
+  return { type, entry: text.slice(start) };
+}
+
+// ResourceUtils TryParseNullOrEmpty and TryParseReference on the text of a
+// string without styling: @null, @empty, @[+][*][package:]type/name, or
+// ?[package:][attr/]name. "@username is taken" is text; "?anything" is a
+// reference unless the "?" is escaped.
+export function isReference(raw) {
+  const text = raw.replace(/^[ \t\n\r]+|[ \t\n\r]+$/g, "");
+  if (text === "@null" || text === "@empty") return true;
+  if (text[0] === "@") {
+    const create = text[1] === "+";
+    let rest = text.slice(create ? 2 : 1);
+    const isPrivate = rest[0] === "*";
+    if (isPrivate) rest = rest.slice(1);
+    if (rest === "") return false;
+    const name = resourceName(rest);
+    if (!name || name.entry === "") return false;
+    const dot = name.type.indexOf(".");
+    const type = dot !== -1 && dot !== name.type.length - 1 ? name.type.slice(0, dot) : name.type;
+    if (!TYPES.has(type)) return false;
+    return !(create && (isPrivate || type !== "id"));
+  }
+  if (text[0] === "?") {
+    const name = resourceName(text.slice(1));
+    return name !== null && (name.type === "" || name.type === "attr") && name.entry !== "";
+  }
+  return false;
+}
+
+// --- writing a value -------------------------------------------------------
+// Splits a value at the given tokens: at each "<", the longest token that
+// starts there. Returns { text } and { token } parts.
+export function splitByTokens(value, tokens) {
+  const parts = [];
+  let from = 0;
+  for (let at = value.indexOf("<"); at !== -1; at = value.indexOf("<", at)) {
+    let best = null;
+    for (const token of tokens) if ((!best || token.text.length > best.text.length) && value.startsWith(token.text, at)) best = token;
+    if (!best) {
+      at++;
+      continue;
+    }
+    if (at > from) parts.push({ text: value.slice(from, at) });
+    parts.push({ token: best });
+    at += best.text.length;
+    from = at;
+  }
+  if (from < value.length) parts.push({ text: value.slice(from) });
+  return parts;
+}
+
+// Characters written as \uXXXX: controls, no-break and other Unicode spaces,
+// direction marks and the byte order mark, so they stay visible in review.
+const ESCAPED = /[\x00-\x08\x0b-\x1f\x7f-\xa0\u1680\u2000-\u200b\u200e\u200f\u2028-\u202f\u205f-\u2064\u2066-\u2069\u3000\ufeff]/;
+
+// The content of a <string> or <item> that aapt2 reads as `value`, with
+// `tokens` (the source's markup) written as they are. A space is written
+// as it is only where aapt2 keeps it: after another character of the same
+// text, and at the edge of a text next to a styling tag or after an
+// <xliff:g> that ends in text. Anywhere else it is \u0020.
+export function writeValue(value, tokens = []) {
+  const parts = splitByTokens(value, tokens);
+  const spanned = parts.some((part) => part.token && (part.token.span || part.token.spans));
+  let out = "";
+  parts.forEach((part, k) => {
+    if (part.token) {
+      out += part.token.text;
+      return;
+    }
+    const before = parts[k - 1]?.token;
+    const after = parts[k + 1]?.token;
+    const leading = before ? before.span || before.endsNonSpace : false;
+    const trailing = Boolean(after) && (spanned || parts.slice(k + 1).some((next) => (next.token ? next.token.hasText : next.text !== "")));
+    // The first text aapt2 reads would make "@…" or "?…" a reference.
+    const first = parts.slice(0, k).every((earlier) => earlier.token && !earlier.token.span && !earlier.token.hasText);
+    const s = part.text;
+    for (let i = 0; i < s.length; i++) {
+      const c = s[i];
+      const code = c.charCodeAt(0);
+      if (c === " ") {
+        let plain = i === 0 ? leading : s[i - 1] !== " ";
+        if (i === s.length - 1) plain &&= trailing;
+        out += plain ? " " : "\\u0020";
+      } else if (c === "\\") out += "\\\\";
+      else if (c === '"') out += '\\"';
+      else if (c === "'") out += "\\'";
+      else if (c === "\n") out += "\\n";
+      else if (c === "\t") out += "\\t";
+      else if (first && i === 0 && (c === "@" || c === "?")) out += `\\${c}`;
+      else if (ESCAPED.test(c)) out += `\\u${code.toString(16).padStart(4, "0")}`;
+      else out += escapeText(c);
+    }
+  });
+  return out;
+}
+
+function serialize(messages, { meta, sourceMeta } = {}) {
+  const source = sourceMeta ?? looseMeta(messages);
+  const own = meta ?? null;
+  const needed = new Map();
+  const need = (prefixes) => {
+    for (const [prefix, uri] of prefixes) if (!needed.has(prefix)) needed.set(prefix, uri);
+  };
+  const body = [];
+  const write = (layout, text) => body.push(`${layout.blank && body.length ? "\n" : ""}\n${layout.indent ?? "    "}${text}`);
+  // The content of a message: the file's own bytes when its text is the
+  // same, else the text escaped around the source's markup.
+  const content = (key) => {
+    const mine = own?.views.get(key);
+    if (mine && mine.view === messages[key]) {
+      need(mine.prefixes);
+      return mine.inner;
+    }
+    return writeValue(String(messages[key]), source.views.get(key)?.tokens ?? []);
+  };
+  const element = (entry, inner, name) => (inner === "" && entry.selfClosing ? entry.raw : `${entry.tag}${inner}</${name}>`);
+
+  const ownPlurals = new Map((own?.plurals ?? []).map((entry) => [entry.name, entry]));
+  const keptPlurals = new Set();
+  for (const entry of source.entries) {
+    if (entry.type === "string" && entry.key !== null && hasOwnKey(messages, entry.key)) {
+      need(entry.prefixes);
+      write(entry, element(entry, content(entry.key), "string"));
+    } else if (entry.type === "string-array" && entry.keys.length && entry.keys.every((key) => hasOwnKey(messages, key))) {
+      need(entry.prefixes);
+      const indent = entry.indent ?? "    ";
+      const items = entry.items.map((item) => `\n${item.indent ?? `${indent}    `}${item.key === null ? item.raw : element(item, content(item.key), "item")}`);
+      write(entry, `${entry.tag}${items.join("")}\n${indent}</string-array>`);
+    } else if (entry.type === "plurals" && ownPlurals.has(entry.name)) {
+      const kept = ownPlurals.get(entry.name);
+      need(kept.prefixes);
+      write(entry, kept.raw);
+      keptPlurals.add(kept);
+    }
+  }
+  for (const kept of own?.plurals ?? []) {
+    if (keptPlurals.has(kept)) continue;
+    need(kept.prefixes);
+    write(kept, kept.raw);
+  }
+
+  let rootTag = own ? own.rootTag : source.newRootTag;
+  const declares = own ? own.rootDeclares : source.rootDeclares;
+  const missing = [...needed].filter(([prefix]) => !declares.has(prefix));
+  if (missing.length) rootTag = `${rootTag.slice(0, -1).replace(/[ \t\n]+$/, "")}${missing.map(([prefix, uri]) => ` xmlns:${prefix}="${escapeAttribute(uri)}"`).join("")}>`;
+  return `${own ? own.prolog : PROLOG}${rootTag}${body.join("")}\n</resources>\n`;
+}
+
+// A source to follow when there is none: every message a <string>.
+function looseMeta(messages) {
+  const entries = Object.keys(messages).map((key) => ({
+    type: "string", key, name: key, tag: `<string name="${escapeAttribute(key)}">`, selfClosing: false, indent: "    ", blank: false, prefixes: new Map(),
+  }));
+  return { entries, views: new Map(), newRootTag: "<resources>", rootDeclares: new Map() };
+}
+
+// A translated file is rewritten from the source's strings, so a resource
+// of another kind would be lost. Its <plurals> are kept.
+function checkTarget({ meta, sourceMeta }, ctx) {
+  for (const entry of meta.entries) {
+    if (entry.type === "other" || entry.type === "foreign") {
+      fail(ctx, entry.line, `<${entry.element}${entry.name === null ? "" : ` name="${entry.name}"`}> is not a string: autoglot rewrites this file from the source's strings and would drop it (move it to a file of its own)`);
+    }
+  }
+  for (const [prefix, uri] of meta.rootDeclares) {
+    const theirs = sourceMeta?.rootDeclares.get(prefix);
+    if (theirs !== undefined && theirs !== uri) fail(ctx, meta.rootLine, `xmlns:${prefix} is "${uri}" here but "${theirs}" in the source file (use the source's)`);
+  }
+}
+
+// Every resource of a file by its key: strings and plurals by name, array
+// items as name.0, name.1, ..., other resources by name.
+function allKeys(meta) {
+  return meta.entries.flatMap((entry) => {
+    if (entry.type === "string-array") return entry.items.map((_, index) => `${entry.name}.${index}`);
+    return entry.name === null || entry.type === "foreign" || entry.type === "ignored" ? [] : [entry.name];
+  });
+}
+
+// The language of the source file, from <resources tools:locale="en">: a
+// BCP 47 name, or null when the file does not say.
+function sourceLocale(meta) {
+  const value = meta?.toolsLocale;
+  if (!value) return null;
+  return canonicalLocale(value) ?? qualifierLocale(value) ?? null;
+}
+
+// --- placeholders ----------------------------------------------------------
+// java.util.Formatter: %[index$|<][flags][width][.precision]conversion.
+const PRINTF = /%(?:([0-9]+)\$|(<))?([-#+ 0,(]*)([0-9]*)(?:\.([0-9]+))?([tT][A-Za-z]|[bBhHsScCdoxXeEfgGaA%n])/g;
+// Markup when no source markup is known: <xliff:g …>…</xliff:g> and tags.
+const MARKUP = /<xliff:g\b[^<>]*\/>|<xliff:g\b[^<>]*>[\s\S]*?<\/xliff:g\s*>|<\/?[A-Za-z_][^<>]*>/g;
+const TAG = /<\/?[A-Za-z_][^<>]*>/g;
+
+// Each item once more for every repetition, so that a Set compares counts.
+function addCounted(set, item) {
+  let n = 1;
+  while (set.has(n === 1 ? item : `${item} #${n}`)) n++;
+  set.add(n === 1 ? item : `${item} #${n}`);
+}
+
+// The placeholders of a value: its markup tokens (a translation must keep
+// every one, as often as the source has it), {name} placeholders, and its
+// printf conversions with their argument numbers, so %1$s and %2$d may be
+// reordered but not changed, dropped or repeated. %% and %n count too.
+//
+// `context` is optional: { key, sourceMeta }. With it, the value is split at
+// the source string's own markup, and a string with formatted="false" is not
+// read for printf. Without it (the engine passes none yet), anything that
+// looks like a tag counts as markup and printf is read.
+//
+// Text such as "100% sure" holds "% s", a conversion with the space flag.
+// A value whose only conversions have that flag, and that has no %%, is
+// also read without printf, so "100 % sûr" or "sûr à 100 %" match it.
+function placeholderSets(value, context = {}) {
+  const text = String(value);
+  const info = context.key !== undefined ? context.sourceMeta?.views?.get(context.key) : undefined;
+  const marks = new Set();
+  if (info) {
+    for (const part of splitByTokens(text, info.tokens)) {
+      if (part.token) addCounted(marks, part.token.text);
+      else for (const tag of part.text.match(TAG) ?? []) addCounted(marks, tag);
+    }
+  } else for (const tag of text.match(MARKUP) ?? []) addCounted(marks, tag);
+  for (const name of text.match(/\{[A-Za-z_][A-Za-z0-9_]*\}/g) ?? []) addCounted(marks, name);
+  if (info && info.formatted === false) return [marks];
+
+  const all = new Set(marks);
+  let strong = false;
+  let next = 0;
+  let previous = 0;
+  let any = false;
+  for (const m of text.matchAll(PRINTF)) {
+    const [, explicit, relative, flags, width, precision, conversion] = m;
+    any = true;
+    if (conversion === "%" || conversion === "n") {
+      if (conversion === "%") strong = true;
+      addCounted(all, `%${conversion}`);
+      continue;
+    }
+    const index = explicit !== undefined ? Number(explicit) : relative ? previous : ++next;
+    previous = index;
+    if (!flags.includes(" ")) strong = true;
+    addCounted(all, `%${index}$${flags}${width}${precision === undefined ? "" : `.${precision}`}${conversion}`);
+  }
+  if (!any) return [marks];
+  return strong ? [all] : [all, marks];
+}
+
+export const android = {
+  name: "android",
+  label: "Android strings.xml",
+  extensions: [".xml"],
+  promptHint: " These are Android string resources. Keep printf placeholders such as %s, %d, %1$s and %2$d with their numbers and letters (use %1$s-style numbers to reorder them), and write %% wherever the source writes %%. Keep XML tags such as <b>, </b> and <xliff:g …>…</xliff:g> exactly as written, and never translate inside <xliff:g>.",
+  placeholderSets,
+  allKeys,
+  checkTarget,
+  sourceLocale,
+  parse,
+  serialize,
+};
