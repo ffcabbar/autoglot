@@ -1,6 +1,6 @@
 {
   "name": "autoglot",
-  "version": "0.6.2",
+  "version": "0.7.0",
   "description": "AI-powered i18n translation bot. Diff your source catalog on every push, translate only what changed, commit the translated files back. JSON, Flutter ARB, YAML and Java .properties. Open-source alternative to Languine, Lokalise, and Crowdin.",
   "type": "module",
   "bin": {

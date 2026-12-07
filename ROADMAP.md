@@ -2,7 +2,7 @@
 
 Public plan for what's shipped, what's queued, and what we deliberately won't build. Issues and discussions welcome — [open one](https://github.com/ffcabbar/autoglot/issues).
 
-## Now — v0.6.0 ✅
+## Now — v0.7.0 ✅
 
 - `autoglot` translation engine
   - Anthropic Claude with forced tool use (structured output), the default provider
@@ -14,6 +14,7 @@ Public plan for what's shipped, what's queued, and what we deliberately won't bu
   - Gemini (forced function calling)
   - These are verified against simulated responses only. None has been run against its live API yet.
 - File formats: JSON, Flutter ARB, YAML and Java `.properties`, one file per locale, with a `[locale]` file name pattern (`files`) and a `locales` list
+- `autoglot --adopt` — record the translations a project already has as current in the lock file, with no provider request, so the first run sends only what is missing
 - `autoglot init` — interactive scaffold for 6 frameworks (Next.js App + Pages Router, Expo, React Native, Vite + React, Vue / Nuxt)
 - `autoglot init --locales=de,pt-BR` — unattended setup (CI / Codespaces / Replit scaffolding)
 - `autoglot init --install` — optional auto-install with package-manager auto-detect (npm / yarn / pnpm / bun)
@@ -26,7 +27,6 @@ Public plan for what's shipped, what's queued, and what we deliberately won't bu
 ## Next
 
 - [ ] Run each non-Anthropic provider against its live API
-- [ ] Adopt existing translations into the lock without translating them again (in development)
 - [ ] One directory per locale (`locales/de/messages.json`)
 - [ ] More formats: PO, `.strings` / `.xcstrings`, Android XML
 - [ ] Built-in prices for non-Anthropic models (today: set `pricing` in the config)
