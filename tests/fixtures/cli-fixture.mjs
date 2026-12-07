@@ -4,7 +4,10 @@
 //
 // Each reply answers one request, in order:
 //   { input: {...} }   the translations to return
-//   { tag: "de" }      every value translated as "[de] <source value>"
+//   { tag: "de" }      every value translated as "[de] <source value>", and
+//                      in a request with plural groups each group as a plural
+//                      message with the categories the request asks for,
+//                      "[de] <the source's form of that category, or other>"
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -16,9 +19,11 @@ export const CLI = fileURLToPath(new URL("../../bin/cli.mjs", import.meta.url));
 export const ACTION_CLI = fileURLToPath(new URL("../../.github/scripts/action-cli.mjs", import.meta.url));
 const NO_NETWORK = `--import=${new URL("./no-network.mjs", import.meta.url).href}`;
 
+const PLURALS = new URL("../../bin/plurals.mjs", import.meta.url).href;
 const preload = `
 import assert from "node:assert/strict";
 import { appendFileSync, readFileSync } from "node:fs";
+import { joinPlural, readPlural } from ${JSON.stringify(PLURALS)};
 
 const replies = JSON.parse(readFileSync("replies.json", "utf8"));
 let cursor = 0;
@@ -29,8 +34,16 @@ globalThis.fetch = async (url, { body }) => {
   appendFileSync("requests.jsonl", JSON.stringify({ system: request.system, user: request.messages[0].content, payload }) + "\\n");
   const reply = replies[cursor++];
   assert.ok(reply, "unexpected provider call");
+  // The categories a request with plural groups asks for.
+  const categories = /exactly one branch for each of these categories, in this order: ([a-z, ]+)\\./.exec(request.system)?.[1].split(", ");
+  const tagged = (value) => {
+    const group = categories && readPlural(value);
+    if (!group || group.error) return "[" + reply.tag + "] " + value;
+    const forms = new Map(group.branches);
+    return joinPlural(categories.map((category) => [category, "[" + reply.tag + "] " + (forms.get(category) ?? forms.get("other"))]));
+  };
   const input = reply.tag
-    ? Object.fromEntries(Object.entries(payload).map(([key, value]) => [key, "[" + reply.tag + "] " + value]))
+    ? Object.fromEntries(Object.entries(payload).map(([key, value]) => [key, tagged(value)]))
     : reply.input;
   return Response.json({
     content: [{ type: "tool_use", name: "emit_translations", input }],

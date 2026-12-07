@@ -9,7 +9,8 @@ import { ok, warn, err, info, step } from "./prompts.mjs";
 import { resolvePaths, parseSharedFlags, findRepoRoot } from "./config.mjs";
 import { adoptHint, catalogLayout, excludedNote, isForeignTarget, leftoverLock, namespaceAdoptHints, nestedDirectoriesNote, noTargetsMessage, orphansNote, sameFile, unadoptedTargets } from "./catalogs.mjs";
 import { readCatalog, untranslatedNote } from "./formats/index.mjs";
-import { parseLockYaml } from "./helpers.mjs";
+import { flatten, parseLockYaml } from "./helpers.mjs";
+import { lackingNote, missingCategories, pluralCategories } from "./plurals.mjs";
 import { GENERIC_KEY_ENV, keyNames, resolveApiKey, resolveProvider } from "./providers/index.mjs";
 
 export async function run(argv = []) {
@@ -132,6 +133,9 @@ export async function run(argv = []) {
     // 3b. Translations that exist but that no lock file knows about.
     const unadopted = sourceCatalog ? unadoptedTargets({ layout, lockFile: paths.lockFile, source: sourceCatalog, sourcePath: paths.source }) : [];
     if (unadopted.length) w(adoptHint(unadopted));
+    // 3c. Plural groups of the targets that lack categories their language uses.
+    const lacking = sourceCatalog ? lackingCategories(layout, sourceCatalog, targets) : "";
+    if (lacking) info(lacking);
   }
 
   // 4. Workflow — walk up to repo root, scan all .github/workflows/*.{yml,yaml}
@@ -216,6 +220,31 @@ export async function run(argv = []) {
   } else {
     ok("All clear. autoglot is healthy.");
   }
+}
+
+// One line about the plural groups that target files hold without every
+// category their language uses (see lackingNote), or "". A file that cannot
+// be read is the run's to report.
+function lackingCategories(layout, source, targets) {
+  const keys = layout.format.pluralKeys?.(source.meta) ?? [];
+  if (!keys.length) return "";
+  const found = [];
+  for (const locale of targets) {
+    const categories = pluralCategories(locale);
+    if (!categories) continue;
+    let messages;
+    try {
+      messages = flatten(readCatalog(layout.format, layout.pathFor(locale), { locale }).messages);
+    } catch {
+      continue;
+    }
+    for (const key of keys) {
+      if (!Object.hasOwn(messages, key) || typeof messages[key] !== "string") continue;
+      const missing = missingCategories(messages[key], categories);
+      if (missing.length) found.push(`${locale} ${key} (${missing.join(", ")})`);
+    }
+  }
+  return lackingNote(found);
 }
 
 function countLeafKeys(obj) {

@@ -4,13 +4,14 @@
 // "aapt2" compiles what the writer produces with the real aapt2.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
+import { cpSync, existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { describe, test } from "node:test";
 import { catalogLayout, checkNamespacePattern, parsePattern } from "../bin/catalogs.mjs";
 import { resolvePaths } from "../bin/config.mjs";
 import { android } from "../bin/formats/android.mjs";
+import { cldrVersion } from "../bin/plurals.mjs";
 import { ACTION_CLI, CLI, project } from "./fixtures/cli-fixture.mjs";
 import { safeEnv } from "./fixtures/test-env.mjs";
 
@@ -79,8 +80,9 @@ const DE = `<?xml version="1.0" encoding="utf-8"?>
 </resources>
 `;
 const PL = `<?xml version="1.0" encoding="utf-8"?>\r\n<resources>\r\n    <string name="welcome">Witamy w MyApp!</string>\r\n    <plurals name="items">\r\n        <item quantity="one">%d element</item>\r\n        <item quantity="few">%d elementy</item>\r\n        <item quantity="many">%d elementów</item>\r\n        <item quantity="other">%d elementu</item>\r\n    </plurals>\r\n</resources>\r\n`;
-const KEYS = ["welcome", "greeting", "apostrophe", "styled", "download", "not_formatted", "planets.0", "planets.1"];
-const NOTE = `Not translated: the <plurals> items in ${shown(`${RES}/values/strings.xml`)} (plural groups are not translated yet: each translated file keeps its own <plurals> as they are).`;
+const KEYS = ["welcome", "greeting", "apostrophe", "styled", "download", "not_formatted", "plurals/items", "planets.0", "planets.1"];
+// Where the plural categories come from: the Node.js that runs the tests runs the CLI too.
+const CLDR = cldrVersion();
 
 // An Android project: targets that are locales, and directories of other
 // qualifiers, which never are.
@@ -195,7 +197,7 @@ describe("values-[locale] in the files pattern", () => {
     assert.equal(plain.sourceLocale, null);
     // Then values-en is a target like any other.
     assert.equal(plain.isSource("en", join(p.cwd, RES, "values", "strings.xml")), false);
-    assert.match(passed(p.run(["--dry-run"])).stdout, /\[translate\] en {5}→ 8 keys \(dry-run\)\n/);
+    assert.match(passed(p.run(["--dry-run"])).stdout, /\[translate\] en {5}→ 9 keys \(dry-run\)\n/);
   });
 
   test("an .xml source without files stops every command and names the files value to use", (t) => {
@@ -227,35 +229,40 @@ describe("values-[locale] in the files pattern", () => {
       '[translate] "source" (messages/en.xml) is an .xml file, which autoglot reads as Android string resources, but "files" is not set. Set "files" to the values-[locale] directories of your resources, as in "app/src/main/res/values-[locale]/strings.xml".\n');
     // With files, it runs; --files on the command line works as well.
     p.write("translate.config.json", JSON.stringify({ source: `${RES}/values/strings.xml`, files: FILES }));
-    assert.match(passed(p.run(["--dry-run"])).stdout, /\[translate\] de {5}→ 8 keys \(dry-run\)\n/);
+    assert.match(passed(p.run(["--dry-run"])).stdout, /\[translate\] de {5}→ 9 keys \(dry-run\)\n/);
     p.write("translate.config.json", "{}");
-    assert.match(passed(p.run([`--files=${FILES}`, "--dry-run"])).stdout, /\[translate\] de {5}→ 8 keys \(dry-run\)\n/);
+    assert.match(passed(p.run([`--files=${FILES}`, "--dry-run"])).stdout, /\[translate\] de {5}→ 9 keys \(dry-run\)\n/);
   });
 });
 
-test("Android: values directories are adopted, translated with their markup and plurals kept, and pruned", (t) => {
+test("Android: values directories are adopted, translated with their markup and plurals, and pruned", (t) => {
   const p = app(t);
   const plan = passed(p.run(["--dry-run"]));
   assert.equal(plan.stdout.split("\n").slice(0, 6).join("\n"), [
-    "[translate] source: 8 new keys, 0 modified (8 total delta)",
-    `[translate] ${NOTE}`,
-    "[translate] de     → 8 keys (dry-run)",
-    "[translate] he     → 8 keys (dry-run)",
-    "[translate] pl     → 8 keys (dry-run)",
-    "[translate] pt-BR  → 8 keys (dry-run)",
+    "[translate] source: 9 new keys, 0 modified (9 total delta)",
+    `[translate] Plural categories (${CLDR}): de one, other; he one, two, other; pl one, few, many, other; pt-BR one, many, other`,
+    "[translate] de     → 9 keys (dry-run)",
+    "[translate] he     → 9 keys (dry-run)",
+    "[translate] pl     → 9 keys (dry-run)",
+    "[translate] pt-BR  → 9 keys (dry-run)",
   ].join("\n"));
   assert.match(failed(p.run(["--check"])).stdout, new RegExp(`Delta keys: ${KEYS.map(escape).join(", ")}\n`));
 
+  // The plural groups de and pl already have are adopted with their strings.
   const adopt = passed(p.run(["--adopt"]));
-  assert.match(adopt.stdout, /Adopted 4 translations in 3 locales → translate\.lock/);
+  assert.match(adopt.stdout, /Adopted 6 translations in 3 locales → translate\.lock/);
   assert.equal(p.read(`${RES}/values-de/strings.xml`), DE);
 
   const run = passed(p.run(["--summary-path=summary.md"], { replies: [{ tag: "T" }, { tag: "T" }, { tag: "T" }, { tag: "T" }] }));
-  assert.match(run.stdout, new RegExp(`\\[translate\\] ${escape(NOTE)}\n`));
-  assert.match(p.read("summary.md"), /- \*\*Warning:\*\* Not translated: the `<plurals>` items in /);
+  assert.doesNotMatch(run.stdout, /Not translated/);
+  assert.doesNotMatch(p.read("summary.md"), /Warning/);
+  // Only the locales that send a group name their categories in a run.
+  assert.match(run.stdout, new RegExp(`\\[translate\\] Plural categories \\(${escape(CLDR)}\\): he one, two, other; pt-BR one, many, other\n`));
   const sent = Object.fromEntries(p.requests().map(({ user, payload }) => [/\(([^)]+)\)\.\n/.exec(user)[1], payload]));
   assert.deepEqual(Object.keys(sent).sort(), ["de", "he", "pl", "pt-BR"]);
   assert.deepEqual(Object.keys(sent.de), ["apostrophe", "styled", "download", "not_formatted", "planets.0", "planets.1"]);
+  assert.deepEqual(Object.keys(sent.he), ["greeting", "apostrophe", "styled", "download", "not_formatted", "plurals/items", "planets.0", "planets.1"]);
+  assert.equal(sent.he["plurals/items"], "{count, plural, one {%d item} other {%d items}}");
   // The model sees text as aapt2 reads it, markup as written.
   assert.equal(sent.de.apostrophe, "Don't lose your work");
   assert.equal(sent.de.styled, "Tap <b>Save</b> to keep <i>your</i> changes");
@@ -263,6 +270,9 @@ test("Android: values directories are adopted, translated with their markup and 
   const german = p.requests().find(({ user }) => user.includes("(de)"));
   assert.match(german.system, /These are Android string resources\. Keep printf placeholders/);
   assert.match(german.system, /from English into German/);
+  // Only a request with a plural group asks for categories.
+  assert.doesNotMatch(german.system, /plural messages/);
+  assert.match(p.requests().find(({ user }) => user.includes("(he)")).system, /translate each one into a plural message for Hebrew with exactly one branch for each of these categories, in this order: one, two, other\./);
   assert.match(p.requests().find(({ user }) => user.includes("(he)")).user, /Target locale: Hebrew \(he\)/);
 
   // de: its own prolog, start tag, bytes and plurals; the source's order;
@@ -288,9 +298,11 @@ test("Android: values directories are adopted, translated with their markup and 
 </resources>
 `);
   // pl keeps its four plural forms, with LF line breaks; he and pt-BR get
-  // the declaration the xliff:g token needs.
+  // the declaration the xliff:g token needs, and their own categories.
   assert.match(p.read(`${RES}/values-pl/strings.xml`), /<plurals name="items">\n {8}<item quantity="one">%d element<\/item>\n {8}<item quantity="few">%d elementy<\/item>\n {8}<item quantity="many">%d elementów<\/item>\n {8}<item quantity="other">%d elementu<\/item>\n {4}<\/plurals>/);
   assert.doesNotMatch(p.read(`${RES}/values-pl/strings.xml`), /\r/);
+  assert.match(p.read(`${RES}/values-iw/strings.xml`), /\n\n {4}<plurals name="items">\n {8}<item quantity="one">\[T\] %d item<\/item>\n {8}<item quantity="two">\[T\] %d items<\/item>\n {8}<item quantity="other">\[T\] %d items<\/item>\n {4}<\/plurals>\n {4}<string-array name="planets">/);
+  assert.match(p.read(`${RES}/values-pt-rBR/strings.xml`), /<item quantity="one">\[T\] %d item<\/item>\n {8}<item quantity="many">\[T\] %d items<\/item>\n {8}<item quantity="other">\[T\] %d items<\/item>/);
   assert.match(p.read(`${RES}/values-iw/strings.xml`), new RegExp(`^<resources ${escape(XLIFF)}>\n {4}<string name="welcome">ברוכים`));
   assert.match(p.read(`${RES}/values-pt-rBR/strings.xml`), new RegExp(`^<resources ${escape(XLIFF)}>\n {4}<string name="welcome">\\[T\\] Welcome to MyApp!</string>`));
   // The other directories are never touched.
@@ -318,7 +330,7 @@ test("Android: markup and placeholders are checked, formatted=\"false\" strings 
   const reply = (overrides) => ({ input: {
     welcome: "Bienvenue !", greeting: "Bonjour, %1$s ! Vous avez %2$d nouveaux messages.", apostrophe: "Ne perdez pas votre travail",
     styled: "Touchez <b>Enregistrer</b> pour garder <i>vos</i> modifications", download: 'Télécharger <xliff:g id="size" example="5 MB">%1$s</xliff:g> maintenant',
-    not_formatted: "%2$s a été invité par %1$s", "planets.0": "Mercure", "planets.1": "Vénus", ...overrides,
+    not_formatted: "%2$s a été invité par %1$s", "planets.0": "Mercure", "planets.1": "Vénus", "plurals/items": "{count, plural, one {%d élément} many {%d d'éléments} other {%d éléments}}", ...overrides,
   } });
   // A dropped tag fails twice: nothing is written.
   const bad = reply({ styled: "Touchez Enregistrer pour garder vos modifications" });
@@ -341,6 +353,7 @@ test("Android: placeholders without numbers pass when each keeps its argument, a
   const reply = (greeting) => ({ input: {
     welcome: "Benvenuto!", greeting, apostrophe: "Non perdere il tuo lavoro", styled: "Tocca <b>Salva</b> per mantenere <i>le tue</i> modifiche",
     download: 'Scarica <xliff:g id="size" example="5 MB">%1$s</xliff:g> ora', not_formatted: "%s ha invitato %s", "planets.0": "Mercurio", "planets.1": "Venere",
+    "plurals/items": "{count, plural, one {%d elemento} many {%d di elementi} other {%d elementi}}",
   } });
   // %1$s and %2$d written as %s and %d, in that order: the string builds (aapt2 warns), so it is kept.
   passed(p.run([], { replies: [reply("Ciao, %s! Hai %d nuovi messaggi.")] }));
@@ -380,6 +393,7 @@ test("Android: tags that do not nest are retried, not written", (t) => {
   const reply = (styled) => ({ input: {
     welcome: "Bienvenue !", greeting: "Bonjour, %1$s ! Vous avez %2$d nouveaux messages.", apostrophe: "Ne perdez pas votre travail", styled,
     download: 'Télécharger <xliff:g id="size" example="5 MB">%1$s</xliff:g> maintenant', not_formatted: "%2$s a été invité par %1$s", "planets.0": "Mercure", "planets.1": "Vénus",
+    "plurals/items": "{count, plural, one {%d élément} many {%d d'éléments} other {%d éléments}}",
   } });
   passed(p.run([], { replies: [reply("Touchez </b>Enregistrer<b> pour garder <i>vos</i> modifications"), reply("Touchez <b>Enregistrer</b> pour garder <i>vos</i> modifications")] }));
   assert.equal(p.requests().length, 2);
@@ -436,7 +450,14 @@ test("Android: add, doctor and init name new directories the way Android does", 
   assert.equal(p.exists(`${RES}/values-b+car/strings.xml`), true);
   assert.match(out, new RegExp(`${escape(shown(`${RES}/values-pt-rBR/strings.xml`))} already exists — leaving it alone\\.`));
   assert.equal(p.exists(`${RES}/values-he`), false);
-  assert.match(passed(p.run(["--dry-run"])).stdout, /\[translate\] es-419 → 8 keys \(dry-run\)\n/);
+  const plan = passed(p.run(["--dry-run"])).stdout;
+  assert.match(plan, /\[translate\] es-419 → 9 keys \(dry-run\)\n/);
+  // Carib (values-b+car) has no plural rules in Node's CLDR: a dry run says
+  // what a run would do, which stops before anything is sent.
+  assert.match(plan, new RegExp(`\\[translate\\] Plural categories \\(${escape(CLDR)}\\): car unknown; de one, other; es-419 one, many, other; he one, two, other; id other; pl one, few, many, other; pt-BR one, many, other; pt-PT one, many, other\n\\[translate\\] A run would stop here: this Node\\.js has no plural rules for car\\.\n`));
+  const stopped = failed(p.run([], { replies: [] }));
+  assert.equal(stopped.stderr, `[translate] This Node.js has no plural rules for car (Intl.PluralRules, ${CLDR}), so the plural groups to translate into it cannot be checked. Nothing was sent or written. Use a Node.js with full ICU (the default build), or leave that locale out with --locales or "locales".\n`);
+  assert.deepEqual(p.requests(), []);
   // The build's pseudo-locales are never targets.
   const pseudo = failed(cli(p, "add", "en-XA"));
   assert.match(pseudo.stdout + pseudo.stderr, /en-XA is a pseudo-locale, which the Android build generates \(values-en-rXA, values-ar-rXB\); it is never a target\./);
@@ -444,7 +465,8 @@ test("Android: add, doctor and init name new directories the way Android does", 
 
   const doctor = passed(cli(p, "doctor"));
   assert.match(doctor.stdout, new RegExp(`Catalog format Android strings\\.xml, files named ${escape(shown("values-[locale]/strings.xml"))} in ${escape(shown(RES))}/\\.`));
-  assert.match(doctor.stdout, new RegExp(`strings\\.xml parses with 8 keys\\.\n.*${escape(NOTE)}`));
+  assert.match(doctor.stdout, /strings\.xml parses with 9 keys\./);
+  assert.doesNotMatch(doctor.stdout, /Not translated/);
   assert.match(doctor.stdout, /8 target locales: /);
 
   const q = app(t);
@@ -490,9 +512,21 @@ test("examples/android-xml prints the dry run its README shows, with no key and 
   }));
   // A Windows checkout may have CRLF line endings.
   const readme = readFileSync(join(example, "README.md"), "utf8").replaceAll("\r\n", "\n");
-  const expected = /The dry run exits with status `0` and prints these lines\.\n\n```text\n([^`]+)```/.exec(readme)[1];
-  assert.equal(result.stdout, expected.replace("app/src/main/res/values/strings.xml", shown("app/src/main/res/values/strings.xml")));
+  const expected = /The dry run exits with status `0` and prints these lines\.[^\n]*\n\n```text\n([^`]+)```/.exec(readme)[1];
+  // The README shows one Node.js; the line names the one that runs.
+  assert.equal(result.stdout, expected.replace(/\(Node [^,]+, CLDR [^)]+\)/, `(${CLDR})`));
   assert.equal(result.stderr, "");
   assert.equal(existsSync(join(example, "translate.lock")), false);
   assert.deepEqual(readFileSync(target), before);
+
+  // Adopted, the hand-written Polish group is kept and named, as the README says.
+  const copy = join(temp, "example");
+  cpSync(example, copy, { recursive: true });
+  const run = (...args) => spawnSync(process.execPath, [CLI, ...args], { cwd: copy, env: safeEnv({ TMPDIR: temp, TEMP: temp, CI: "", GITHUB_STEP_SUMMARY: "" }), encoding: "utf8", timeout: 15000 });
+  passed(run("--adopt"));
+  const note = /`(Plural groups without every category their language uses, kept as written: [^`]+)`/.exec(readme)[1];
+  for (const args of [["--dry-run"], ["--check"], ["doctor"]]) {
+    const result = run(...args);
+    assert.ok(result.stdout.includes(note), `${args}: ${result.stdout}`);
+  }
 });

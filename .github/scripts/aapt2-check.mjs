@@ -8,14 +8,18 @@
 // beta, preview or extension; $ANDROID_PLATFORM names one, as android-36),
 // then:
 //   1. compiles a source file of hostile strings, and files autoglot's
-//      writer produces (new text of every kind next to markup, a target
-//      rebuilt around kept bytes and <plurals>), and checks that aapt2
-//      compiles each string to exactly what autoglot's reader says it is:
-//      text, spans, references, array items and plural items;
+//      writer produces (new text of every kind next to markup, plural
+//      groups written in the categories of Polish, Arabic, Japanese and
+//      French, a target rebuilt around kept bytes and <plurals>), and checks
+//      that aapt2 compiles each string to exactly what autoglot's reader says
+//      it is: text, spans, references, array items and plural items, and
+//      nothing that autoglot does not read;
 //   2. checks that every directory qualifier the codec reads as a locale is
 //      exactly that locale for aapt2, and every other one is not;
 //   3. checks that what the reader refuses as aapt2 would is refused by
-//      aapt2 too, and prints what aapt2 accepts but autoglot refuses.
+//      aapt2 too, that aapt2 refuses a "/" in a resource name (so a plural
+//      group's key, plurals/<name>, is no other resource's), and prints what
+//      aapt2 accepts but autoglot refuses.
 // Exits 1 on any mismatch. Needs no network.
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
@@ -24,6 +28,7 @@ import { join } from "node:path";
 import { android } from "../../bin/formats/android.mjs";
 import { qualifierLocale } from "../../bin/formats/android-locale.mjs";
 import { mergeOrdered } from "../../bin/helpers.mjs";
+import { joinPlural, pluralCategories, readPlural } from "../../bin/plurals.mjs";
 import { ADVERSARIAL, rng } from "../../tests/fixtures/seeded.mjs";
 
 // --- the SDK ----------------------------------------------------------------
@@ -175,9 +180,10 @@ function readTable(buffer) {
 const show = (value) => JSON.stringify(value);
 const expected = (value) => (value.reference ? { kind: "reference" } : { kind: "string", text: value.compiled.text, spans: value.compiled.spans });
 
-// Compiles one strings.xml as the default resources and compares every
+// Compiles one strings.xml as the default resources, or with `locale` as
+// values-<locale>/strings.xml next to `base` in values/, and compares every
 // string, array item and plural item with what autoglot reads.
-function compare(label, xml, options) {
+function compare(label, xml, options, { locale = "", base = null } = {}) {
   let parsed;
   try {
     parsed = android.parse(xml, { file: label });
@@ -185,12 +191,12 @@ function compare(label, xml, options) {
     fail(`${label}: autoglot does not read it: ${error.message}`);
     return;
   }
-  const result = aapt2({ "values/strings.xml": xml }, options);
+  const result = aapt2(locale ? { "values/strings.xml": base, [`values-${locale}/strings.xml`]: xml } : { "values/strings.xml": xml }, options);
   if (!result.ok) {
     fail(`${label}: aapt2 refuses a file autoglot reads:\n${result.log}`);
     return;
   }
-  const compiled = new Map(result.table.filter((entry) => entry.locale === "" && !entry.otherQualifiers).map((entry) => [`${entry.type}/${entry.name}`, entry.value]));
+  const compiled = new Map(result.table.filter((entry) => entry.locale === locale && !entry.otherQualifiers).map((entry) => [`${entry.type}/${entry.name}`, entry.value]));
   let checked = 0;
   const check = (what, mine, theirs) => {
     checked++;
@@ -234,11 +240,17 @@ compare("hostile source", file([
   '    <string name="not_formatted" formatted="false">50% off for %s users and %s more</string>',
   "    <string-array name=\"planets\">\n        <item>Mercury</item>\n        <item>@string/h0</item>\n        <item>Don\\'t <b>go</b></item>\n    </string-array>",
   "    <plurals name=\"items\">\n        <item quantity=\"one\">%d item</item>\n        <item quantity=\"few\">%d <b>items</b></item>\n        <item quantity=\"other\">%d items</item>\n    </plurals>",
+  // A <string> and a <plurals> of one name are two resources (Signal has them).
+  "    <string name=\"items\">Items</string>",
+  "    <plurals name=\"hostile\">\n        <item quantity=\"zero\">\"  no  items \"</item>\n        <item quantity=\"two\">Don\\'t <xliff:g id=\"n\">%d</xliff:g> <![CDATA[<b>x</b>]]></item>\n        <item quantity=\"many\">\\@%1$d #%2$s {name}\\n&#8230;</item>\n        <item quantity=\"other\"><a href=\"https://example.com/?a=1&amp;b=2\">%d</a> items</item>\n    </plurals>",
 ].join("\n")));
 
 // 1b. What the writer makes of hostile translations, with and without markup.
+const STYLED = 'Tap <b>Save</b> or <a href="x">link</a> <br/> <xliff:g id="n">%1$s</xliff:g> <xliff:g id="e"/> <xliff:g id="sp"> x </xliff:g> <xliff:g id="t"><b>B</b></xliff:g> <u>d</u>';
 const sourceText = file([
-  '    <string name="styled">Tap <b>Save</b> or <a href="x">link</a> <br/> <xliff:g id="n">%1$s</xliff:g> <xliff:g id="e"/> <xliff:g id="sp"> x </xliff:g> <xliff:g id="t"><b>B</b></xliff:g> <u>d</u></string>',
+  `    <string name="styled">${STYLED}</string>`,
+  // A plural group with the same markup: its branches are written with it.
+  `    <plurals name="group">\n        <item quantity="one">One: ${STYLED}</item>\n        <item quantity="other">%d: ${STYLED}</item>\n    </plurals>`,
   ...Array.from({ length: 120 }, (_, i) => `    <string name="k${i}">text ${i}</string>`),
   "    <string-array name=\"list\">\n        <item>one</item>\n        <item>@string/k0</item>\n        <item>three</item>\n    </string-array>",
 ].join("\n"));
@@ -265,6 +277,8 @@ for (let round = 0; round < 4; round++) {
   const messages = {};
   for (const key of Object.keys(source.messages)) {
     if (key === "styled") messages[key] = value();
+    // The categories of each round's language, with markup and hostile text.
+    else if (key === "plurals/group") messages[key] = joinPlural(pluralCategories(["pl", "ar", "ja", "fr"][round]).map((category) => [category, value()]));
     else {
       // Every hostile text once on its own, then random mixes.
       const index = Number(key.slice(1));
@@ -285,9 +299,43 @@ const target = android.parse([
   '    <plurals name="items">', '        <item quantity="one">%d élément</item>', '        <item quantity="many">%d d\\\'éléments</item>', '        <item quantity="other">%d éléments</item>', "    </plurals>",
   '    <string name="obsolete">x</string>', "</resources>", "",
 ].join("\r\n"), { file: "target" });
-const merged = mergeOrdered(source.messages, target.messages, Object.fromEntries(Object.entries(source.messages).filter(([key]) => !["k1", "k2"].includes(key)).map(([key, text]) => [key, `FR ${text}`])));
+const merged = mergeOrdered(source.messages, target.messages, Object.fromEntries(Object.entries(source.messages).filter(([key]) => !["k1", "k2"].includes(key)).map(([key, text]) => [key, key === "plurals/group" ? joinPlural([["one", `FR ${STYLED}`], ["many", `FR %d ${STYLED}`], ["other", `FR %d ${STYLED}`]]) : `FR ${text}`])));
+// As the run does: the target's own groups the source does not have are kept.
+for (const [key] of android.keptIn({ meta: target.meta, sourceMeta: source.meta })?.paths ?? []) merged[key] = target.messages[key];
 compare("rebuilt target with kept plurals", android.serialize(merged, { meta: target.meta, sourceMeta: source.meta, locale: "fr" }), { legacy: true });
 compare("new empty target", android.serialize({}, { meta: null, sourceMeta: source.meta, locale: "es" }));
+
+// 1d. Plural groups written for Polish, Arabic, Japanese (other only) and
+// French, compiled as values-<locale>/strings.xml next to the source: aapt2
+// compiles exactly the items of each language's categories, with the text
+// the reader reads, and nothing more.
+const pluralSource = file([
+  '    <string name="items">Items</string>',
+  "    <plurals name=\"items\">\n        <item quantity=\"one\">%d item</item>\n        <item quantity=\"other\">%d items</item>\n    </plurals>",
+  "    <plurals name=\"styled\">\n        <item quantity=\"one\"><b>One</b> file in <xliff:g id=\"dir\">%2$s</xliff:g></item>\n        <item quantity=\"other\"><b>%1$d</b> files in <xliff:g id=\"dir\">%2$s</xliff:g></item>\n    </plurals>",
+].join("\n"));
+const pluralMeta = android.parse(pluralSource, { file: "plural source" }).meta;
+const REPLIES = {
+  pl: { items: { one: "Jeden element", few: "%d elementy", many: "%d elementów", other: "%d elementu" }, styled: { one: "<b>Jeden</b> plik w <xliff:g id=\"dir\">%2$s</xliff:g>", few: "<b>%1$d</b> pliki w <xliff:g id=\"dir\">%2$s</xliff:g>", many: "<b>%1$d</b> plików w <xliff:g id=\"dir\">%2$s</xliff:g>", other: "<b>%1$d</b> pliku w <xliff:g id=\"dir\">%2$s</xliff:g>" } },
+  ar: { items: { zero: "لا عناصر", one: "عنصر واحد", two: "عنصران", few: "%d عناصر", many: "%d عنصرًا", other: "%d عنصر" }, styled: Object.fromEntries(["zero", "one", "two", "few", "many", "other"].map((c) => [c, `<b>%1$d</b> ملف (${c}) في <xliff:g id="dir">%2$s</xliff:g>`])) },
+  ja: { items: { other: "%d 個の項目" }, styled: { other: "<xliff:g id=\"dir\">%2$s</xliff:g> に <b>%1$d</b> 個のファイル" } },
+  fr: { items: { one: "%d élément", many: "%d d'éléments", other: "%d éléments" }, styled: { one: "<b>%1$d</b> fichier dans « <xliff:g id=\"dir\">%2$s</xliff:g> »", many: "<b>%1$d</b> de fichiers dans <xliff:g id=\"dir\">%2$s</xliff:g>", other: "<b>%1$d</b> fichiers dans <xliff:g id=\"dir\">%2$s</xliff:g>\n  l'aperçu \"x\"" } },
+};
+for (const [locale, groups] of Object.entries(REPLIES)) {
+  const messages = { items: `${locale} items` };
+  for (const [name, forms] of Object.entries(groups)) {
+    if (Object.keys(forms).join() !== pluralCategories(locale).join()) fail(`${locale}: the replies of this check are not in this Node's categories (${pluralCategories(locale).join(", ")})`);
+    messages[`plurals/${name}`] = joinPlural(Object.entries(forms));
+  }
+  const written = android.serialize(messages, { meta: null, sourceMeta: pluralMeta, locale });
+  const back = android.parse(written, { file: "written" });
+  if (show(back.messages) !== show(messages)) fail(`plurals for ${locale}: autoglot does not read back what it wrote`);
+  for (const entry of back.meta.plurals) {
+    const quantities = entry.items.map((item) => item.quantity).join(", ");
+    if (quantities !== readPlural(messages[entry.key]).branches.map(([category]) => category).join(", ")) fail(`plurals for ${locale}: <plurals name="${entry.name}"> was written with ${quantities}`);
+  }
+  compare(`plurals written for ${locale} (${pluralCategories(locale).join(", ")})`, written, {}, { locale, base: pluralSource });
+}
 
 // --- 2. directory qualifiers --------------------------------------------------
 const QUALIFIERS = [
@@ -385,6 +433,16 @@ else {
   });
 }
 
+// A plural group's key is plurals/<name>, a string's its name and an array
+// item's name.N: no resource name holds a "/", so the keys cannot meet.
+for (const body of ['    <string name="plurals/items">x</string>', '    <plurals name="a/b"><item quantity="other">x</item></plurals>', '    <string-array name="plurals/a"><item>x</item></string-array>']) {
+  const result = aapt2({ "values/strings.xml": file(body) });
+  const reason = result.ok ? null : result.log.split("\n").find((line) => line.includes("invalid entry name"));
+  if (result.ok) fail(`a resource name with a "/": aapt2 compiles ${body.trim()}, so it could share a plural group's key`);
+  else if (!reason) fail(`a resource name with a "/": aapt2 refuses ${body.trim()} for another reason:\n${result.log}`);
+  else console.log(`ok aapt2 refuses a resource name with a "/": ${reason.replace(/^.*?error: /, "")}`);
+}
+
 // What autoglot refuses although aapt2 compiles it (fail closed): printed.
 const STRICTER = {
   "\\u with fewer than four digits at the end": "    <string name=\"a\">x\\u41</string>",
@@ -394,7 +452,6 @@ const STRICTER = {
   "product variants": "    <string name=\"a\" product=\"tablet\">x</string>\n    <string name=\"a\" product=\"default\">y</string>",
   "an element of another namespace": "    <string name=\"a\" xmlns:o=\"urn:o\">x <o:b>y</o:b></string>",
   "text that reads like its own markup": "    <string name=\"a\">&lt;b&gt; <b>x</b></string>",
-  "a <string> and a <plurals> of one name": "    <string name=\"a\">x</string>\n    <plurals name=\"a\"><item quantity=\"other\">y</item></plurals>",
   "a DOCTYPE with an entity": null,
 };
 for (const [what, body] of Object.entries(STRICTER)) {

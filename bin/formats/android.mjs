@@ -7,12 +7,18 @@
 //   <string-array name="x">     one key per item: x.0, x.1, ... (as YAML
 //                               lists). An item that is a reference is kept
 //                               in its place and is not a message.
+//   <plurals name="x">          one message, the key plurals/x: its items
+//                               as one ICU plural message, {count, plural,
+//                               one {%d item} other {%d items}} (see
+//                               ../plurals.mjs), translated into the
+//                               categories the target language uses.
 //   Not messages, never sent and never written to a translation:
 //   translatable="false", a value that is a resource reference (@string/x,
 //   @null, ?attr/x; see isReference), resources of other types (<dimen>,
-//   <color>, <integer>, ...) and elements of other namespaces.
-//   <plurals> are read, item by item with their bytes, but are not messages
-//   yet. A translated file keeps its own <plurals> exactly as written.
+//   <color>, <integer>, ...) and elements of other namespaces. A <plurals>
+//   is no message when it is translatable="false", has no items, or has an
+//   item that is a reference or whose { and } do not pair up (the run names
+//   the last two: see untranslatedIn).
 //
 // The text of a message is what aapt2 compiles: escapes (\' \" \\ \n \t \@
 // \? \# \uXXXX) read, white space outside "…" collapsed, the ends trimmed
@@ -26,15 +32,16 @@
 // Refused, with the file and line
 //   anything xml.mjs refuses (a DOCTYPE, entities, ...); a root other than
 //   <resources>; text directly inside <resources>; product="…" variants; a
-//   second resource of one type and name; two messages with one key; a
-//   <string> and a <plurals> of one name (both would be keyed by the name);
-//   an unescaped apostrophe; \u without four hex digits or naming half of a
+//   second resource of one type and name; two messages with one key; an
+//   unescaped apostrophe; \u without four hex digits or naming half of a
 //   surrogate pair; a backslash that ends the text; a "…" part that runs into
 //   or out of an <xliff:g>; an element of another namespace inside a string;
-//   text that reads like the string's own markup (&lt;b&gt; next to <b>).
+//   text that reads like the string's own markup (&lt;b&gt; next to <b>), or
+//   like the markup of another item of its <plurals>.
 //   In a translated file (checkTarget): any resource that is not a string,
 //   string array or plurals, because the file is rewritten from the source;
-//   a <plurals> whose name is a <string> in the source.
+//   a <plurals> with { or } that do not pair up whose source group is
+//   translated (a run would replace it).
 //
 // Writing a translated file
 //   The file's own text before <resources> and its <resources …> start tag
@@ -43,12 +50,15 @@
 //   source's start tag. A message whose text is unchanged keeps its bytes as
 //   written in the file; new text is escaped (\' \" \\ \n \t, \@ and \? at
 //   the start, \u0020 for a space that aapt2 would drop, \uXXXX for control
-//   and invisible characters, &amp; &lt; &gt;). The file's own <plurals>
-//   follow in source order, then any the source does not have. Comments are
-//   not copied. A namespace prefix the written content needs is declared on
+//   and invisible characters, &amp; &lt; &gt;). A <plurals> whose message is
+//   unchanged keeps its whole element as written; a new one gets the
+//   source's start tag and one <item> per category of the message, in the
+//   order zero, one, two, few, many, other. The file's own <plurals> the
+//   source does not have follow, as written. Comments are not copied. A namespace prefix the written content needs is declared on
 //   <resources> when the kept start tag lacks it.
 
 import { hasOwnKey, setOwn } from "../helpers.mjs";
+import { balanced, joinPlural, readPlural } from "../plurals.mjs";
 import { canonicalLocale, qualifierLocale } from "./android-locale.mjs";
 import { fail } from "./shared.mjs";
 import { XMLNS_NAMESPACE, attribute, escapeAttribute, escapeText, parseXml } from "./xml.mjs";
@@ -62,6 +72,8 @@ const TYPES = new Set(["anim", "animator", "array", "attr", "^attr-private", "bo
 // The type aapt2 gives each element, for "a second resource of one type".
 const ARRAYS = new Set(["string-array", "integer-array", "array"]);
 const WHITE = /[ \t\n\r]/;
+// Why a group whose text has unpaired braces is not a message.
+const BRACES = "{ or } that do not pair up";
 
 const lf = (text) => text.replace(/\r\n?/g, "\n");
 // A start tag with "/>" written as an opening tag.
@@ -174,17 +186,43 @@ function parse(text, ctx = {}) {
         if (items.some((item) => item.quantity === quantity)) bad(child, `a second <item quantity="${quantity}"> in ${what}`);
         const itemWhat = `<item quantity="${quantity}"> of ${what}`;
         const value = readValue(child, text, ctx, lineAt, itemWhat);
-        items.push({ quantity, line: line(child), reference: value.reference, view: value.reference ? null : value.view, tokens: value.tokens ?? [], inner: lf(text.slice(child.openEnd, child.closeStart)), value });
+        items.push({
+          quantity, line: line(child), indent: indentOf(text, child.start), reference: value.reference, view: value.reference ? null : value.view,
+          tokens: value.tokens ?? [], inner: lf(text.slice(child.openEnd, child.closeStart)), value,
+        });
       }
-      const entry = { ...base, type: "plurals", translatable, items };
+      const entry = { ...base, type: "plurals", key: null, why: null, tag, tagPrefixes: tagPrefixes(node), translatable, items };
+      // One message per group: its forms as one plural message (see
+      // ../plurals.mjs), keyed plurals/<name>, as Android itself names the
+      // resource (@plurals/name): a <string> may have the same name, and no
+      // resource name holds a "/".
+      entry.why = !translatable ? 'translatable="false"'
+        : items.some((item) => item.reference) ? "an item is a reference"
+          : !items.length ? "no items"
+            : items.some((item) => !balanced(item.view)) ? BRACES
+              : null;
+      if (entry.why === null) {
+        const tokens = [];
+        const prefixes = new Map();
+        for (const item of items) {
+          for (const token of item.tokens) if (!tokens.some((other) => other.text === token.text)) tokens.push(token);
+          for (const [prefix, uri] of item.value.prefixes) if (!prefixes.has(prefix)) prefixes.set(prefix, uri);
+        }
+        // Each form is written back with the markup of all of them: none may
+        // hold another form's markup as text.
+        for (const item of items) {
+          const own = splitByTokens(item.view, item.tokens);
+          const all = splitByTokens(item.view, tokens);
+          if (all.length !== own.length || all.some((part, i) => (part.token?.text ?? part.text) !== (own[i].token?.text ?? own[i].text))) {
+            const clash = tokens.find((token) => !item.tokens.some((mine) => mine.text === token.text) && item.view.includes(token.text));
+            fail(ctx, item.line, `<item quantity="${item.quantity}"> of ${what}: its text contains ${clash?.text ?? "markup"}, which is markup in another item (write the text differently)`);
+          }
+        }
+        entry.key = `plurals/${name}`;
+        claim(entry.key, { view: joinPlural(items.map((item) => [item.quantity, item.view])), tokens, prefixes, formatted: true, group: true }, what, node);
+      }
       entries.push(entry);
       plurals.push(entry);
-    }
-  }
-  const strings = new Set(entries.filter((entry) => entry.type === "string").map((entry) => entry.name));
-  for (const entry of plurals) {
-    if (strings.has(entry.name)) {
-      fail(ctx, entry.line, `the name "${entry.name}" is used by a <string> and a <plurals> (rename one of them: autoglot keys both by the name)`);
     }
   }
 
@@ -558,14 +596,30 @@ function serialize(messages, { meta, sourceMeta } = {}) {
   const element = (entry, inner, name) => (inner === "" && entry.selfClosing ? entry.raw : `${entry.tag}${inner}</${name}>`);
 
   const ownPlurals = new Map((own?.plurals ?? []).map((entry) => [entry.name, entry]));
-  const keptPlurals = new Set();
   for (const entry of source.entries) {
-    // The target's own copy of a string or array the source does not
-    // translate: kept as written (see keptIn).
+    // The target's own copy of a string, array or plurals the source does
+    // not translate: kept as written (see keptIn).
     const override = own && overrideOf(entry, own);
-    if (override && (override.type === "string" ? override.key === null || hasOwnKey(messages, override.key) : override.keys.every((key) => hasOwnKey(messages, key)))) {
+    if (override && (override.type === "string-array" ? override.keys.every((key) => hasOwnKey(messages, key)) : override.key === null || hasOwnKey(messages, override.key))) {
       need(override.prefixes);
       write(entry, override.raw);
+    } else if (entry.type === "plurals" && entry.key !== null && hasOwnKey(messages, entry.key)) {
+      const mine = ownPlurals.get(entry.name);
+      if (mine?.key && own.views.get(mine.key).view === messages[entry.key]) {
+        // Unchanged: the file's own <plurals> as written.
+        need(mine.prefixes);
+        write(entry, mine.raw);
+        continue;
+      }
+      // New: the source's start tag, then one item per form of the message,
+      // in the order of the categories, each escaped around the source's markup.
+      const theirs = source.views.get(entry.key);
+      need(entry.tagPrefixes);
+      need(theirs.prefixes);
+      const indent = entry.indent ?? "    ";
+      const itemIndent = entry.items[0]?.indent ?? `${indent}    `;
+      const items = readPlural(messages[entry.key]).branches.map(([quantity, text]) => `\n${itemIndent}<item quantity="${quantity}">${writeValue(text, theirs.tokens)}</item>`);
+      write(entry, `${entry.tag}${items.join("")}\n${indent}</plurals>`);
     } else if (entry.type === "string" && entry.key !== null && hasOwnKey(messages, entry.key)) {
       need(entry.tagPrefixes);
       write(entry, element(entry, content(entry.key), "string"));
@@ -575,15 +629,13 @@ function serialize(messages, { meta, sourceMeta } = {}) {
       const indent = entry.indent ?? "    ";
       const items = entry.items.map((item) => `\n${item.indent ?? `${indent}    `}${item.key === null ? item.raw : element(item, content(item.key), "item")}`);
       write(entry, `${entry.tag}${items.join("")}\n${indent}</string-array>`);
-    } else if (entry.type === "plurals" && ownPlurals.has(entry.name)) {
-      const kept = ownPlurals.get(entry.name);
-      need(kept.prefixes);
-      write(entry, kept.raw);
-      keptPlurals.add(kept);
     }
   }
+  // The file's own <plurals> the source does not have: kept as written,
+  // after the source's (see keptIn).
+  const sourcePlurals = new Set(source.entries.filter((entry) => entry.type === "plurals").map((entry) => entry.name));
   for (const kept of own?.plurals ?? []) {
-    if (keptPlurals.has(kept)) continue;
+    if (sourcePlurals.has(kept.name) || (kept.key !== null && !hasOwnKey(messages, kept.key))) continue;
     need(kept.prefixes);
     write(kept, kept.raw);
   }
@@ -595,19 +647,20 @@ function serialize(messages, { meta, sourceMeta } = {}) {
   return `${own ? own.prolog : PROLOG}${rootTag}${body.join("")}\n</resources>\n`;
 }
 
-// The target's entry for a source string or array that the source does
-// not translate (translatable="false", or a reference), or null.
+// The target's entry for a source string, array or plurals that the source
+// does not translate (translatable="false", a reference, or a group that is
+// no message), or null.
 function overrideOf(entry, own) {
-  const untranslated = entry.type === "string" ? entry.key === null : entry.type === "string-array" && entry.keys.length === 0;
+  const untranslated = entry.type === "string-array" ? entry.keys.length === 0 : (entry.type === "string" || entry.type === "plurals") && entry.key === null;
   return untranslated ? own.entries.find((other) => other.type === entry.type && other.name === entry.name) ?? null : null;
 }
 
 // What a translated file keeps of its own that the source does not
-// translate: its copies of the source's untranslated strings and arrays (a
-// French support_url where the source marks it translatable="false"), and
-// <plurals> the source does not have. Returns the message keys among them,
-// which the run keeps as it keeps a target's extra plural forms, and one
-// line that names them, or null.
+// translate: its copies of the source's untranslated strings, arrays and
+// plurals (a French support_url where the source marks it
+// translatable="false"), and <plurals> the source does not have. Returns the
+// message keys among them, which the run keeps as it keeps a target's extra
+// plural forms, and one line that names them, or null.
 function keptIn({ meta, sourceMeta }, ctx = {}) {
   if (!meta || !sourceMeta) return null;
   const paths = [];
@@ -615,12 +668,17 @@ function keptIn({ meta, sourceMeta }, ctx = {}) {
   for (const entry of sourceMeta.entries) {
     const override = overrideOf(entry, meta);
     if (!override) continue;
-    if (override.type === "string" && override.key !== null) paths.push([override.key]);
+    if (override.type !== "string-array" && override.key !== null) paths.push([override.key]);
     if (override.type === "string-array") for (const key of override.keys) paths.push([key]);
-    named.push(`${entry.name} (${entry.translatable ? "a reference" : 'translatable="false"'} in the source)`);
+    if (entry.type === "plurals") named.push(`<plurals> ${entry.name} (${entry.why} in the source)`);
+    else named.push(`${entry.name} (${entry.translatable ? "a reference" : 'translatable="false"'} in the source)`);
   }
   const sourcePlurals = new Set(sourceMeta.plurals.map((entry) => entry.name));
-  for (const entry of meta.plurals) if (!sourcePlurals.has(entry.name)) named.push(`<plurals> ${entry.name} (not in the source)`);
+  for (const entry of meta.plurals) {
+    if (sourcePlurals.has(entry.name)) continue;
+    if (entry.key !== null) paths.push([entry.key]);
+    named.push(`<plurals> ${entry.name} (not in the source)`);
+  }
   if (!named.length) return null;
   return { paths, note: `Kept as written in ${ctx.file ?? "a translated file"}: ${named.join(", ")}.` };
 }
@@ -634,16 +692,17 @@ function looseMeta(messages) {
 }
 
 // A translated file is rewritten from the source's strings, so a resource
-// of another kind would be lost. Its <plurals> are kept, so one may not have
-// the name of a source <string>: the file would hold both.
+// of another kind would be lost. A group of its own whose text cannot be one
+// plural message, where the source's group is translated, would be replaced
+// by a translation: it is refused too.
 function checkTarget({ meta, sourceMeta }, ctx) {
-  const strings = new Set((sourceMeta?.entries ?? []).filter((entry) => entry.type === "string").map((entry) => entry.name));
+  const translated = new Set((sourceMeta?.plurals ?? []).filter((entry) => entry.key !== null).map((entry) => entry.name));
   for (const entry of meta.entries) {
     if (entry.type === "other" || entry.type === "foreign") {
       fail(ctx, entry.line, `<${entry.element}${entry.name === null ? "" : ` name="${entry.name}"`}> is not a string: autoglot rewrites this file from the source's strings and would drop it (move it to a file of its own)`);
     }
-    if (entry.type === "plurals" && strings.has(entry.name)) {
-      fail(ctx, entry.line, `<plurals name="${entry.name}"> is a <string> in the source file (remove one of them: autoglot keeps this file's plurals and would write both)`);
+    if (entry.type === "plurals" && entry.why === BRACES && translated.has(entry.name)) {
+      fail(ctx, entry.line, `<plurals name="${entry.name}"> has an item with ${BRACES}, so it cannot be read as one plural message, and a run would replace it with a new translation (write the braces in pairs)`);
     }
   }
   for (const [prefix, uri] of meta.rootDeclares) {
@@ -652,11 +711,12 @@ function checkTarget({ meta, sourceMeta }, ctx) {
   }
 }
 
-// Every resource of a file by its key: strings and plurals by name, array
-// items as name.0, name.1, ..., other resources by name.
+// Every resource of a file by its key: strings by name, plurals as
+// plurals/name, array items as name.0, name.1, ..., other resources by name.
 function allKeys(meta) {
   return meta.entries.flatMap((entry) => {
     if (entry.type === "string-array") return entry.items.map((_, index) => `${entry.name}.${index}`);
+    if (entry.type === "plurals") return [`plurals/${entry.name}`];
     return entry.name === null || entry.type === "foreign" || entry.type === "ignored" ? [] : [entry.name];
   });
 }
@@ -887,7 +947,9 @@ function checkMarkup(source, translation, tokens) {
 // translate.mjs asks this in place of placeholderSets, with the message's
 // key and the source file's meta: null when the translation keeps the
 // placeholders, else what each side holds. Markup first, then {name}
-// placeholders (each as often as the source has it), then printf.
+// placeholders (each as often as the source has it), then printf. For a
+// plural group it is asked once per branch, with the source's markup of the
+// whole group and, for a branch that stands for one number, mayOmit.
 function checkPlaceholders(source, translation, context = {}) {
   const info = context.key !== undefined ? context.sourceMeta?.views?.get(context.key) : undefined;
   const markup = checkMarkup(source, translation, info?.tokens);
@@ -904,19 +966,32 @@ function checkPlaceholders(source, translation, context = {}) {
   if (info && info.formatted === false) {
     return from.certain.some((item) => item !== "%%") ? formatString(from, to, translation) : plainText(from, to, from.percent);
   }
+  // A plural form that stands for one number (Polish one: 1) may write the
+  // number as a word, "jeden element" for "%d items": it may leave out
+  // conversions of the source, never add or change one.
+  if (context.mayOmit && from.format) {
+    return formatString({ ...from, conversions: from.conversions.filter((token) => token === "%" || to.conversions.includes(token)) }, to, translation);
+  }
   return from.format ? formatString(from, to, translation) : plainText(from, to);
 }
 
-// <plurals> of the source that a run leaves alone, for one line in the run,
-// its summary and doctor.
+// <plurals> of the source that a run leaves alone although they are
+// translatable (an item is a reference, or has { or } that do not pair up),
+// for one line in the run, its summary and doctor.
 function untranslatedIn(meta) {
-  const names = (meta?.plurals ?? []).filter((entry) => entry.translatable).map((entry) => entry.name);
-  if (!names.length) return null;
-  const listed = names.length > 5 ? `${names.slice(0, 5).join(", ")} and ${names.length - 5} more` : names.join(", ");
+  const groups = (meta?.plurals ?? []).filter((entry) => entry.translatable && entry.key === null);
+  if (!groups.length) return null;
+  const named = groups.map((entry) => `${entry.name} (${entry.why})`);
+  const listed = named.length > 5 ? `${named.slice(0, 5).join(", ")} and ${named.length - 5} more` : named.join(", ");
   return {
-    what: `${names.length === 1 ? "the <plurals>" : `${names.length} <plurals>`} ${listed}`,
-    note: "plural groups are not translated yet: each translated file keeps its own <plurals> as they are",
+    what: `${groups.length === 1 ? "the <plurals>" : `${groups.length} <plurals>`} ${listed}`,
+    note: "such a group cannot be sent as one plural message: each translated file keeps its own copy as written",
   };
+}
+
+// The keys of the messages that are plural groups (see ../plurals.mjs).
+function pluralKeys(meta) {
+  return (meta?.plurals ?? []).filter((entry) => entry.key !== null).map((entry) => entry.key);
 }
 
 export const android = {
@@ -930,6 +1005,7 @@ export const android = {
   sourceLocale,
   untranslatedIn,
   keptIn,
+  pluralKeys,
   parse,
   serialize,
 };

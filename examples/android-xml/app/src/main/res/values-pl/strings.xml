@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="welcome">Witamy w MyApp!</string>
+    <!-- Written by hand with two forms; Polish uses four. -->
+    <plurals name="new_messages">
+        <item quantity="one">%d nowa wiadomość</item>
+        <item quantity="other">%d nowych wiadomości</item>
+    </plurals>
+</resources>
