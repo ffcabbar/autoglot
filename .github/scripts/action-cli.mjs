@@ -51,7 +51,8 @@ if (process.argv[2] === "stage") {
     paths = resolvePaths(overrides);
     layout = catalogLayout(paths);
   } catch (error) {
-    console.error(error.message);
+    // Worded and prefixed as the translation step printed it.
+    console.error(`[translate] ${error.message}`);
     process.exit(1);
   }
   const { source, messagesDir, lockFile } = paths;

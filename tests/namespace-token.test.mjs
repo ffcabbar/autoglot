@@ -186,7 +186,7 @@ describe("every command refuses [namespace] with one line, sending and writing n
       const env = p.env({ ...inputs, AUTOGLOT_INPUT_ANTHROPIC_API_KEY: "simulated", SUMMARY_PATH: join(p.cwd, "summary.md") });
       env.NODE_OPTIONS = `${env.NODE_OPTIONS} --import=${pathToFileURL(join(p.cwd, "provider.mjs")).href}`;
       refused(p, before, spawnSync(process.execPath, [ACTION_CLI], { cwd: p.cwd, env, encoding: "utf8", timeout: 15000 }), `[translate] ${message(setting, value)}`);
-      refused(p, before, spawnSync(process.execPath, [ACTION_CLI, "stage"], { cwd: p.cwd, env, encoding: "utf8", timeout: 15000 }), message(setting, value));
+      refused(p, before, spawnSync(process.execPath, [ACTION_CLI, "stage"], { cwd: p.cwd, env, encoding: "utf8", timeout: 15000 }), `[translate] ${message(setting, value)}`);
       assert.equal(spawnSync("git", ["diff", "--cached", "--name-only"], { cwd: p.cwd, encoding: "utf8" }).stdout, "");
     }
   });
