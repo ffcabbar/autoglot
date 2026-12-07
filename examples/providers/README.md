@@ -18,8 +18,6 @@ The dry run needs no API key and sends no request. It exits with status `0` and 
 
 The cost is `n/a` because autoglot has no built-in price for this model. Add `"pricing": { "input": <usd>, "output": <usd> }` (USD per 1M tokens) to `translate.config.json` to get an estimate.
 
-Providers other than Anthropic are verified against simulated responses only. They have not yet been run against the live APIs, so try one small locale first.
-
 ## How the provider is chosen
 
 `translate.config.json` in this directory has six fields. These two select the provider and the model.

@@ -18,7 +18,7 @@ Plain-English comparison so people choosing between tools can pick fast. Pasteab
 | npm dependencies | 0 | 30 in the CLI package |
 | File formats | JSON, ARB, YAML (a documented subset), Java `.properties`; one file per locale | 17 parsers (JSON, YAML, PO, XLIFF, Xcode strings, Android XML, ARB, Markdown/MDX, ...) |
 | Lock file | YAML, md5 per source key | YAML, md5 per source key, grouped by file |
-| Provider | Anthropic by default. OpenAI, Gemini, xAI, DeepSeek, OpenRouter, Groq, Mistral, Together AI, Ollama and OpenAI-compatible endpoints are selectable, but so far verified against simulated responses only | One configurable model through Vercel AI Gateway (default `openai/gpt-4.1`) |
+| Provider | Anthropic by default. OpenAI, Gemini, xAI, DeepSeek, OpenRouter, Groq, Mistral, Together AI, Ollama and OpenAI-compatible endpoints are selectable | One configurable model through Vercel AI Gateway (default `openai/gpt-4.1`) |
 | GitHub Action | yes, runs the CLI in the job | yes, sends strings to your deployment |
 | Bot commits + PR comment | yes | commits to the branch or opens a pull request |
 | Dashboard | none | yes, on your deployment |
@@ -64,7 +64,7 @@ Plain-English comparison so people choosing between tools can pick fast. Pasteab
 | | **autoglot** | **i18n-ai-translate** |
 |---|---|---|
 | License | MIT | MIT |
-| Providers | Anthropic (run live). OpenAI, Gemini, xAI, DeepSeek, OpenRouter, Groq, Mistral, Together AI, Ollama (local) and OpenAI-compatible endpoints (verified against simulated responses only so far) | ChatGPT, Gemini, DeepSeek, Llama, Claude, Ollama (local) |
+| Providers | Anthropic, OpenAI, Gemini, xAI, DeepSeek, OpenRouter, Groq, Mistral, Together AI, Ollama (local) and OpenAI-compatible endpoints | ChatGPT, Gemini, DeepSeek, Llama, Claude, Ollama (local) |
 | GitHub Action with bot commits | yes (built-in) | not built-in |
 | PR cost summary | yes | no |
 | Lock file diffing | yes | similar |
@@ -74,7 +74,7 @@ Plain-English comparison so people choosing between tools can pick fast. Pasteab
 
 **Pick autoglot if:** you specifically want the "edit en.json, push, get a bot commit" workflow with cost reporting on PRs.
 
-**Pick i18n-ai-translate if:** you need a non-Anthropic provider, including local Ollama, and do not want to rely on autoglot's, which have not yet been run against the live APIs, and you don't need the GitHub Action commit-back ritual.
+**Pick i18n-ai-translate if:** you don't need the GitHub Action commit-back ritual.
 
 ---
 

@@ -12,7 +12,6 @@ Public plan for what's shipped, what's queued, and what we deliberately won't bu
   - OpenAI and xAI (Responses API with a forced function call)
   - OpenAI-compatible endpoints (Chat Completions with a forced function call): DeepSeek, OpenRouter, Groq, Mistral, Together AI, Ollama, and any other endpoint through `--base-url`
   - Gemini (forced function calling)
-  - These are verified against simulated responses only. None has been run against its live API yet.
 - File formats: JSON, Flutter ARB, YAML and Java `.properties`, one file per locale, with a `[locale]` file name pattern (`files`) and a `locales` list
 - `autoglot --adopt` — record the translations a project already has as current in the lock file, with no provider request, so the first run sends only what is missing
 - `autoglot init` — interactive scaffold for 6 frameworks (Next.js App + Pages Router, Expo, React Native, Vite + React, Vue / Nuxt)
@@ -26,7 +25,6 @@ Public plan for what's shipped, what's queued, and what we deliberately won't bu
 
 ## Next
 
-- [ ] Run each non-Anthropic provider against its live API
 - [ ] One directory per locale (`locales/de/messages.json`)
 - [ ] More formats: PO, `.strings` / `.xcstrings`, Android XML
 - [ ] Built-in prices for non-Anthropic models (today: set `pricing` in the config)

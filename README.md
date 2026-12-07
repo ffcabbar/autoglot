@@ -188,7 +188,7 @@ The action detects pull_request events automatically and pushes translations to 
 |---|---|---|
 | `anthropic-api-key` | | Anthropic API key. Needed when the provider is `anthropic`. |
 | `api-key` | | Unbound key for a gateway or an `openai-compatible` endpoint. It is sent to whatever `base-url` / `baseUrl` is configured. For a vendor at its own endpoint, use step `env:` with the vendor variable instead (see below). |
-| `provider` | `anthropic` | One of the [providers](#providers). Falls back to `provider` in the config. Providers other than `anthropic` are verified against simulated responses only. |
+| `provider` | `anthropic` | One of the [providers](#providers). Falls back to `provider` in the config. |
 | `model` | `claude-haiku-4-5` for Anthropic | Model id. Every other provider needs one, here or in the config. |
 | `base-url` | the provider's endpoint | API base URL. Needed for `openai-compatible`. |
 | `config` | `translate.config.json` | Path to the config file. |
@@ -233,7 +233,7 @@ If the selected provider needs a key and none is passed, the run stops with an e
 | Bot commits the diff back | **Yes** | Yes | Manual | No |
 | Cost | Model usage at provider rates | Model usage via Vercel AI Gateway, plus hosting | $5–$50 per ~1k-key PR | Model usage at provider rates |
 | Dependencies | **0** | 30 (CLI) | n/a (SaaS) | several |
-| Multi-provider | **Yes** (Anthropic run live; others simulated-only) | One model, any Vercel AI Gateway provider | n/a | Yes |
+| Multi-provider | **Yes** | One model, any Vercel AI Gateway provider | n/a | Yes |
 | Formats | JSON, ARB, YAML, `.properties` | 15+ | 15+ | JSON |
 | Self-hosted | **Yes** | Yes | No | Yes |
 
@@ -257,21 +257,19 @@ Or keep the choice in `translate.config.json`.
 }
 ```
 
-> **Status.** Only `anthropic` has been run against its live API. Every other provider in this table is verified against simulated responses written from the vendor's documentation, and has not yet been run against the live API. Start with `--dry-run`, then try one small locale with `--locales=<code>` before a full run.
-
-| Provider | API key variable | Example | Status | Notes |
-|---|---|---|---|---|
-| `anthropic` *(default)* | `ANTHROPIC_API_KEY` | `--model=claude-haiku-4-5` | Live | Default model `claude-haiku-4-5`. |
-| `openai` | `OPENAI_API_KEY` | `--provider=openai --model=<model-id>` | Simulated only | Responses API, with `store: false` (see the note below). |
-| `gemini` | `GEMINI_API_KEY` or `GOOGLE_API_KEY` | `--provider=gemini --model=<model-id>` | Simulated only | `generateContent` API. If both variables are set, `GOOGLE_API_KEY` wins. |
-| `xai` | `XAI_API_KEY` | `--provider=xai --model=<model-id>` | Simulated only | Responses API, with `store: false`. |
-| `deepseek` | `DEEPSEEK_API_KEY` | `--provider=deepseek --model=<model-id>` | Simulated only | Thinking mode is turned off for the request, because it rejects a forced tool call. |
-| `openrouter` | `OPENROUTER_API_KEY` | `--provider=openrouter --model=<vendor/model-id>` | Simulated only | Pick a model that supports tool calling. |
-| `groq` | `GROQ_API_KEY` | `--provider=groq --model=<model-id>` | Simulated only | |
-| `mistral` | `MISTRAL_API_KEY` | `--provider=mistral --model=<model-id>` | Simulated only | |
-| `together` | `TOGETHER_API_KEY` | `--provider=together --model=<model-id>` | Simulated only | |
-| `ollama` | none | `--provider=ollama --model=<local-model>` | Simulated only | Local server at `http://localhost:11434/v1`. No key. |
-| `openai-compatible` | `AUTOGLOT_API_KEY` (optional) | `--provider=openai-compatible --base-url=<url> --model=<model-id>` | Simulated only | Any endpoint that speaks the OpenAI Chat Completions format. |
+| Provider | API key variable | Example | Notes |
+|---|---|---|---|
+| `anthropic` *(default)* | `ANTHROPIC_API_KEY` | `--model=claude-haiku-4-5` | Default model `claude-haiku-4-5`. |
+| `openai` | `OPENAI_API_KEY` | `--provider=openai --model=<model-id>` | Responses API, with `store: false` (see the note below). |
+| `gemini` | `GEMINI_API_KEY` or `GOOGLE_API_KEY` | `--provider=gemini --model=<model-id>` | `generateContent` API. If both variables are set, `GOOGLE_API_KEY` wins. |
+| `xai` | `XAI_API_KEY` | `--provider=xai --model=<model-id>` | Responses API, with `store: false`. |
+| `deepseek` | `DEEPSEEK_API_KEY` | `--provider=deepseek --model=<model-id>` | Thinking mode is turned off for the request, because it rejects a forced tool call. |
+| `openrouter` | `OPENROUTER_API_KEY` | `--provider=openrouter --model=<vendor/model-id>` | Pick a model that supports tool calling. |
+| `groq` | `GROQ_API_KEY` | `--provider=groq --model=<model-id>` | |
+| `mistral` | `MISTRAL_API_KEY` | `--provider=mistral --model=<model-id>` | |
+| `together` | `TOGETHER_API_KEY` | `--provider=together --model=<model-id>` | |
+| `ollama` | none | `--provider=ollama --model=<local-model>` | Local server at `http://localhost:11434/v1`. No key. |
+| `openai-compatible` | `AUTOGLOT_API_KEY` (optional) | `--provider=openai-compatible --base-url=<url> --model=<model-id>` | Any endpoint that speaks the OpenAI Chat Completions format. |
 
 Use the model ids from your provider's own documentation. Only Anthropic has a default model; every other provider needs `--model` or `"model"` in the config, and autoglot says so if it is missing.
 
@@ -590,7 +588,7 @@ JSON, Flutter ARB, YAML (Rails and i18next style) and Java `.properties`, one fi
 <details>
 <summary><strong>Can I use OpenAI, Gemini, Grok, DeepSeek, or a local model?</strong></summary>
 
-Yes. Anthropic is the default, and `--provider` selects OpenAI, Gemini, xAI, DeepSeek, OpenRouter, Groq, Mistral, Together AI, Ollama, or any OpenAI-compatible endpoint. You bring the key and the model id. These providers are verified against simulated responses only and have not yet been run against the live APIs. See [Providers](#providers).
+Yes. Anthropic is the default, and `--provider` selects OpenAI, Gemini, xAI, DeepSeek, OpenRouter, Groq, Mistral, Together AI, Ollama, or any OpenAI-compatible endpoint. You bring the key and the model id. See [Providers](#providers).
 
 </details>
 
@@ -618,10 +616,9 @@ Add them to `glossary` in `translate.config.json`. They'll be passed to the mode
 ## Roadmap
 
 - [x] Anthropic, JSON catalogs, GitHub Action, Languine importer, parallel locales, lock file
-- [x] Multi-provider — OpenAI, Gemini, xAI, DeepSeek, and OpenAI-compatible endpoints (simulated responses only so far)
+- [x] Multi-provider — OpenAI, Gemini, xAI, DeepSeek, and OpenAI-compatible endpoints
 - [x] File formats — ARB, YAML and Java `.properties` next to JSON, with a `[locale]` file name pattern
 - [x] Adopt existing translations into the lock without translating them again (`--adopt`, 0.7.0)
-- [ ] Run each non-Anthropic provider against its live API
 - [ ] One directory per locale
 - [ ] More formats — PO, `.strings` / `.xcstrings`, Android XML
 - [ ] Provider-fallback chain
