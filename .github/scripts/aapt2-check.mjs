@@ -278,7 +278,8 @@ const QUALIFIERS = [
 ];
 const directories = aapt2({
   "values/strings.xml": file(QUALIFIERS.map((_, i) => `    <string name="q${i}">x</string>`).join("\n")),
-  ...Object.fromEntries(QUALIFIERS.map((q, i) => [`values-${q}/strings.xml`, file(`    <string name="q${i}">x</string>`)])),
+  // A value of its own in each, or aapt2 link drops it as a duplicate of the default.
+  ...Object.fromEntries(QUALIFIERS.map((q, i) => [`values-${q}/strings.xml`, file(`    <string name="q${i}">${q}</string>`)])),
 });
 if (!directories.ok) fail(`qualifiers: aapt2 refuses the directories:\n${directories.log}`);
 else {
