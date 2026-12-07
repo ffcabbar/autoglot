@@ -188,6 +188,12 @@ describe("every command refuses [namespace] with one line, sending and writing n
       refused(p, before, spawnSync(process.execPath, [ACTION_CLI], { cwd: p.cwd, env, encoding: "utf8", timeout: 15000 }), `[translate] ${message(setting, value)}`);
       refused(p, before, spawnSync(process.execPath, [ACTION_CLI, "stage"], { cwd: p.cwd, env, encoding: "utf8", timeout: 15000 }), `[translate] ${message(setting, value)}`);
       assert.equal(passed(spawnSync("git", ["diff", "--cached", "--name-only"], { cwd: p.cwd, encoding: "utf8", timeout: 15000 })).stdout, "");
+      // In the commit step after the refused run: nothing to stage, and the
+      // line is not printed a second time.
+      const quiet = spawnSync(process.execPath, [ACTION_CLI, "stage"], { cwd: p.cwd, env: { ...env, TRANSLATE_OUTCOME: "failure" }, encoding: "utf8", timeout: 15000 });
+      assert.deepEqual([quiet.status, quiet.stdout, quiet.stderr], [0, "", ""]);
+      assert.deepEqual(tree(p.cwd), before);
+      assert.equal(passed(spawnSync("git", ["diff", "--cached", "--name-only"], { cwd: p.cwd, encoding: "utf8", timeout: 15000 })).stdout, "");
     }
   });
 });

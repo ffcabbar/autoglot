@@ -51,6 +51,9 @@ if (process.argv[2] === "stage") {
     paths = resolvePaths(overrides);
     layout = catalogLayout(paths);
   } catch (error) {
+    // The translation step stopped on the same settings, wrote nothing and
+    // already said why: there is nothing to stage and nothing to add.
+    if (process.env.TRANSLATE_OUTCOME === "failure") process.exit(0);
     // Worded and prefixed as the translation step printed it.
     console.error(`[translate] ${error.message}`);
     process.exit(1);

@@ -86,3 +86,20 @@ test("staging after a run that wrote nothing, not even the lock file, stages not
   assert.equal(empty.status, 0, empty.stdout + empty.stderr);
   assert.equal(empty.stderr, "");
 });
+
+test("staging after a run that stopped on its path settings stages nothing and does not repeat the error", (t) => {
+  const { p, git, action } = fixture(t);
+  const inputs = { AUTOGLOT_FILES: "messages/*.json", AUTOGLOT_INPUT_ANTHROPIC_API_KEY: "simulated" };
+  const run = action([], inputs);
+  assert.equal(run.status, 1, run.stdout + run.stderr);
+  assert.match(run.stderr, /^\[translate\] "files" \(messages\/\*\.json\) contains a wildcard/m);
+  // On its own, as before, the staging step reports the setting and fails.
+  const alone = action(["stage"], inputs);
+  assert.equal(alone.status, 1);
+  assert.match(alone.stderr, /^\[translate\] "files" \(messages\/\*\.json\) contains a wildcard/m);
+  // In the commit step after that run, it has nothing to add.
+  const after = action(["stage"], { ...inputs, TRANSLATE_OUTCOME: "failure" });
+  assert.deepEqual([after.status, after.stdout, after.stderr], [0, "", ""]);
+  assert.equal(git("diff", "--cached", "--name-only"), "");
+  assert.equal(p.exists("translate.lock"), false);
+});
