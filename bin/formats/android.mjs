@@ -791,21 +791,70 @@ function markupOf(value, tokens) {
   return splitByTokens(String(value), tokens).filter((part) => part.token).map((part) => part.token);
 }
 
-// Styling tags Android reads, written as text: a translation that holds one
-// its source does not (as markup or as text) would show "<i>" in the app.
-// They are compared by tag name, start or end, not by their attributes:
-// aapt2 drops the quotes of <a href="#"> in CDATA, and Html.fromHtml() reads
-// <a href=#> and <a href="#"> alike.
+// Styling tags Android reads, written as text (HTML in CDATA for
+// Html.fromHtml()): a translation that holds one its source does not would
+// show "<i>" in the app, and one that drops a link or changes its target
+// would change what the app shows. They are compared as readTag() reads
+// them, and must nest where the source's do.
 const STYLING = /<\/?(?:a|b|i|u|s|em|strong|big|small|sup|sub|strike|tt|font|annotation|li|ul|ol|br|p|span|xliff:g)\b[^<>]*>/gi;
 const stylingText = (value, tokens) => splitByTokens(String(value), tokens).filter((part) => part.text !== undefined).flatMap((part) => part.text.match(STYLING) ?? []);
-// "<br/>" and "<br />" close themselves; "<a href=https://x.org/>" does not,
-// as an unquoted value takes the "/" in HTML. <br> needs no "/" either.
-const tagName = (tag) => {
-  const [, end, name] = /^<(\/?)([^\s/>]+)/.exec(tag);
+// A tag written as text, read as HTML reads it: its name, whether it is an
+// end tag or closes itself, and its attributes, in any order, with a quoted
+// and an unquoted value alike (aapt2 drops the quotes of <a href="#"> in
+// CDATA, and Html.fromHtml() reads <a href=#> the same). An unquoted value
+// takes a "/" (<a href=https://x.org/> is a start tag); <br>, <br/> and
+// <br /> are one tag. Returns { key, name, kind } with kind "open", "close"
+// or "empty".
+const VOID = new Set(["br", "hr", "img"]);
+function readTag(tag) {
+  const [, end, name, rest] = /^<(\/?)([^\s/>]+)([\s\S]*)>$/.exec(tag);
   const lower = name.toLowerCase();
-  const empty = lower !== "br" && /^<[^\s/>]+\/>$|\s\/>$/.test(tag) ? "/" : "";
-  return `<${end}${lower}${empty}>`;
-};
+  const attributes = [];
+  let closes = false;
+  let i = 0;
+  while (i < rest.length) {
+    if (/\s/.test(rest[i])) {
+      i++;
+      continue;
+    }
+    if (rest[i] === "/" && /^\/\s*$/.test(rest.slice(i))) {
+      closes = true;
+      break;
+    }
+    const attr = /^[^\s=/>]+|^\//.exec(rest.slice(i))[0];
+    i += attr.length;
+    while (/\s/.test(rest[i] ?? "")) i++;
+    let value = "";
+    if (rest[i] === "=") {
+      i++;
+      while (/\s/.test(rest[i] ?? "")) i++;
+      const quote = rest[i] === '"' || rest[i] === "'" ? rest[i] : null;
+      const stop = quote ? rest.indexOf(quote, i + 1) : -1;
+      if (quote && stop !== -1) {
+        value = rest.slice(i + 1, stop);
+        i = stop + 1;
+      } else {
+        value = /^[^\s>]*/.exec(rest.slice(i))[0];
+        i += value.length;
+      }
+    }
+    if (attr !== "/") attributes.push(`${attr.toLowerCase()}="${value}"`);
+  }
+  const kind = end ? "close" : closes || VOID.has(lower) ? "empty" : "open";
+  const key = `<${end}${lower}${attributes.sort().map((item) => ` ${item}`).join("")}${kind === "empty" && !VOID.has(lower) ? "/" : ""}>`;
+  return { key, name: lower, kind };
+}
+
+// Whether tags open and close in order: each end tag closes the last
+// open tag of its name, and every open tag is closed.
+function nests(tags) {
+  const open = [];
+  for (const { name, kind } of tags) {
+    if (kind === "open") open.push(name);
+    else if (kind === "close" && open.pop() !== name) return false;
+  }
+  return open.length === 0;
+}
 
 // Inline markup must come back as often as the source has it, and nest:
 // "</b>Speichern<b>" holds the right tags, but no XML file can.
@@ -819,7 +868,10 @@ function checkMarkup(source, translation, tokens) {
   if (!tokens) return null;
   const extraFrom = stylingText(source, tokens);
   const extraTo = stylingText(translation, tokens);
-  if (counted(extraFrom.map(tagName)) !== counted(extraTo.map(tagName))) return `source=[${shown([...from, ...extraFrom])}] got=[${shown([...to, ...extraTo])}] (tags that are not markup of the source)`;
+  const keys = (list) => list.map((tag) => readTag(tag).key);
+  if (counted(keys(extraFrom)) !== counted(keys(extraTo))) return `source=[${shown([...from, ...extraFrom])}] got=[${shown([...to, ...extraTo])}] (tags that are not markup of the source)`;
+  // Tags written as text nest like real ones, where the source's do.
+  if (nests(extraFrom.map(readTag)) && !nests(extraTo.map(readTag))) return `source=[${shown(extraFrom)}] got=[${shown(extraTo)}] (the tags do not nest)`;
   const open = [];
   for (const token of to) {
     if (token.role === "open") open.push(token.name);

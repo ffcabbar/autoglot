@@ -663,6 +663,26 @@ describe("Android placeholders", () => {
     assert.equal(cdata.messages.k, "Try changing <a href=#>filters</a>");
     assert.equal(check(cdata.messages.k, 'Verändere die <a href="#">Filter</a>', { key: "k", sourceMeta: cdata.meta }), null);
     assert.notEqual(check(cdata.messages.k, "Verändere die Filter</a>", { key: "k", sourceMeta: cdata.meta }), null);
+    // Tags written as text keep their attributes, in any order and quoting, and nest.
+    const link = read('<resources><string name="k"><![CDATA[Read our <a href="https://example.com/privacy" title="Privacy">privacy policy</a>.<br/>Thanks, <b>Team</b>]]></string></resources>', "f.xml");
+    const linkCheck = (to) => check(link.messages.k, to, { key: "k", sourceMeta: link.meta });
+    for (const to of [
+      'Lisez notre <a href="https://example.com/privacy" title="Privacy">politique</a>.<br>Merci, <b>L’équipe</b>',
+      "Lisez notre <a title='Privacy' href=https://example.com/privacy>politique</a>.<br />Merci, <b>L’équipe</b>",
+      "<b>L’équipe</b> : lisez notre <a href=https://example.com/privacy title=Privacy>politique</a>.<br/>Merci",
+    ]) assert.equal(linkCheck(to), null, to);
+    for (const to of [
+      'Lisez notre <a>politique</a>.<br/>Merci, <b>L’équipe</b>',
+      'Lisez notre <a href="https://evil.example" title="Privacy">politique</a>.<br/>Merci, <b>L’équipe</b>',
+      'Lisez notre <a href="https://example.com/privacy">politique</a>.<br/>Merci, <b>L’équipe</b>',
+      'politique</a>… <a href="https://example.com/privacy" title="Privacy">.<br/>Merci, <b>L’équipe</b>',
+      'Lisez notre <a href="https://example.com/privacy" title="Privacy">politique</a>.<br/>Merci, </b>L’équipe<b>',
+      'Lisez notre <a href="https://example.com/privacy" title="Privacy">politique</a>.Merci, <b>L’équipe</b>',
+    ]) assert.notEqual(linkCheck(to), null, to);
+    assert.equal(linkCheck("Lisez notre <a>politique</a>.<br/>Merci, <b>L’équipe</b>"),
+      'source=[<a href=https://example.com/privacy title=Privacy>,</a>,<br/>,<b>,</b>] got=[<a>,</a>,<br/>,<b>,</b>] (tags that are not markup of the source)');
+    assert.equal(linkCheck('Lisez notre <a href="https://example.com/privacy" title="Privacy">politique</a>.<br/>Merci, </b>L’équipe<b>'),
+      'source=[<a href=https://example.com/privacy title=Privacy>,</a>,<br/>,<b>,</b>] got=[<a href="https://example.com/privacy" title="Privacy">,</a>,<br/>,</b>,<b>] (the tags do not nest)');
     // An unquoted value may end in "/": <a href=https://x.org/> is a start tag, as in HTML.
     const url = read('<resources><string name="k"><![CDATA[A product of the <a href=https://wikimediafoundation.org/>Wikimedia Foundation</a><br/>]]></string></resources>', "f.xml");
     assert.equal(check(url.messages.k, 'Ein Produkt der <a href="https://wikimediafoundation.org/">Wikimedia Foundation</a><br />', { key: "k", sourceMeta: url.meta }), null);
