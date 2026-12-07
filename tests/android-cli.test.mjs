@@ -250,14 +250,15 @@ test("Android: values directories are adopted, translated with their markup and 
   assert.match(run.stdout, new RegExp(`\\[translate\\] ${escape(NOTE)}\n`));
   assert.match(p.read("summary.md"), /- \*\*Warning:\*\* Not translated: the <plurals> items in /);
   const sent = Object.fromEntries(p.requests().map(({ user, payload }) => [/\(([^)]+)\)\.\n/.exec(user)[1], payload]));
-  assert.deepEqual(Object.keys(sent), ["de", "he", "pl", "pt-BR"]);
+  assert.deepEqual(Object.keys(sent).sort(), ["de", "he", "pl", "pt-BR"]);
   assert.deepEqual(Object.keys(sent.de), ["apostrophe", "styled", "download", "not_formatted", "planets.0", "planets.1"]);
   // The model sees text as aapt2 reads it, markup as written.
   assert.equal(sent.de.apostrophe, "Don't lose your work");
   assert.equal(sent.de.styled, "Tap <b>Save</b> to keep <i>your</i> changes");
   assert.equal(sent.de.download, 'Download <xliff:g id="size" example="5 MB">%1$s</xliff:g> now');
-  assert.match(p.requests()[0].system, /These are Android string resources\. Keep printf placeholders/);
-  assert.match(p.requests()[0].system, /from English into German/);
+  const german = p.requests().find(({ user }) => user.includes("(de)"));
+  assert.match(german.system, /These are Android string resources\. Keep printf placeholders/);
+  assert.match(german.system, /from English into German/);
   assert.match(p.requests().find(({ user }) => user.includes("(he)")).user, /Target locale: Hebrew \(he\)/);
 
   // de: its own prolog, start tag, bytes and plurals; the source's order;
@@ -364,7 +365,7 @@ test("Android: add, doctor and init name new directories the way Android does", 
   assert.match(passed(p.run(["--dry-run"])).stdout, /\[translate\] es-419 → 8 keys \(dry-run\)\n/);
 
   const doctor = passed(cli(p, "doctor"));
-  assert.match(doctor.stdout, new RegExp(`Catalog format Android strings\\.xml, files named ${escape(shown("values-[locale]/strings.xml"))} in ${escape(RES)}/\\.`));
+  assert.match(doctor.stdout, new RegExp(`Catalog format Android strings\\.xml, files named ${escape(shown("values-[locale]/strings.xml"))} in ${escape(shown(RES))}/\\.`));
   assert.match(doctor.stdout, new RegExp(`strings\\.xml parses with 8 keys\\.\n.*${escape(NOTE)}`));
   assert.match(doctor.stdout, /8 target locales: /);
 

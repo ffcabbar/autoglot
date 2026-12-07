@@ -481,8 +481,8 @@ describe("Android placeholders", () => {
 
   test("printf conversions keep their numbers and types; they may be reordered", () => {
     assert.ok(passes("Hello, %1$s! You have %2$d new messages.", "Du hast %2$d neue Nachrichten, %1$s!"));
-    // aapt2 refuses several placeholders without numbers: a translation may not introduce them.
-    assert.equal(android.checkPlaceholders("%1$s of %2$d", "%s von %d"), "source=[%1$s,%2$d] got=[%1$s,%2$d] (aapt2 refuses several placeholders without numbers: write %1$s, %2$d)");
+    // aapt2 flags several placeholders without numbers: a translation may not introduce them.
+    assert.equal(android.checkPlaceholders("%1$s of %2$d", "%s von %d"), "source=[%1$s,%2$d] got=[%1$s,%2$d] (several placeholders without numbers, which aapt2 flags: write %1$s, %2$d)");
     assert.ok(passes("%s of %d", "%s von %d"));
     assert.ok(passes("%1$s", "%s"));
     assert.ok(passes("%1$tY %s", "%s %1$tY"));

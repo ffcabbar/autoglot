@@ -689,7 +689,8 @@ export function placeholderSets(value, context = {}) {
 
 // util::VerifyJavaStringFormat, which aapt2 runs on every formatted string:
 // false for more than one argument when any of them has no number ("%s of
-// %d"), an error unless aapt2 runs with --legacy.
+// %d"). aapt2 warns about such a string, and refuses it without --legacy
+// (the Android Gradle plugin passes --legacy).
 function javaFormatOk(text) {
   let args = 0;
   let nonpositional = false;
@@ -722,11 +723,11 @@ function checkPlaceholders(source, translation, context = {}) {
   const to = placeholderSets(translation, context);
   const shown = (set) => [...set].map((item) => item.replace(/ #\d+$/, "")).join(",");
   if (!from.some((a) => to.some((b) => a.size === b.size && [...a].every((item) => b.has(item))))) return `source=[${shown(from[0])}] got=[${shown(to[0])}]`;
-  // %1$s and %2$d written as %s and %d: the same arguments, but aapt2 refuses
-  // the string.
+  // %1$s and %2$d written as %s and %d: the same arguments, but a string
+  // aapt2 warns about (and refuses without --legacy).
   const formatted = context.sourceMeta?.views?.get(context.key)?.formatted !== false;
   if (formatted && javaFormatOk(source) && !javaFormatOk(translation)) {
-    return `source=[${shown(from[0])}] got=[${shown(to[0])}] (aapt2 refuses several placeholders without numbers: write %1$s, %2$d)`;
+    return `source=[${shown(from[0])}] got=[${shown(to[0])}] (several placeholders without numbers, which aapt2 flags: write %1$s, %2$d)`;
   }
   return null;
 }

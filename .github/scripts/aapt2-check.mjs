@@ -314,11 +314,12 @@ const REFUSED = {
   "a plural quantity aapt2 does not know": "    <plurals name=\"p\"><item quantity=\"several\">x</item></plurals>",
   "translatable that is not a boolean": "    <string name=\"a\" translatable=\"no\">x</string>",
 };
-// What aapt2 refuses and autoglot's placeholder check keeps a translation
-// from introducing (see checkPlaceholders).
+// What aapt2 refuses without --legacy (the Android Gradle plugin passes it,
+// and aapt2 then only warns), and autoglot's placeholder check keeps a
+// translation from introducing (see checkPlaceholders).
 const result = aapt2({ "values/strings.xml": file("    <string name=\"a\">%s of %d</string>") });
 if (result.ok) fail("several placeholders without numbers: aapt2 compiles them, but autoglot retries a translation that has them");
-else console.log("ok refused by aapt2: several placeholders without numbers in a <string> (autoglot retries a translation that introduces them)");
+else console.log("ok refused by aapt2 without --legacy: several placeholders without numbers in a <string> (autoglot retries a translation that introduces them)");
 for (const [what, body] of Object.entries(REFUSED)) {
   const xml = file(body);
   let mine = null;
