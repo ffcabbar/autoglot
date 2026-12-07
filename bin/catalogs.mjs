@@ -327,6 +327,16 @@ export function catalogLayout(paths) {
   return paths.namespaced ? namespaceLayout(paths) : fileLayout(paths);
 }
 
+// The first two names that differ only in letter case (Common and common), or
+// null. Two such namespaces are one file on most file systems.
+export function caseTwins(names) {
+  for (const [index, name] of names.entries()) {
+    const twin = names.slice(index + 1).find((other) => other.toLowerCase() === name.toLowerCase());
+    if (twin) return [name, twin];
+  }
+  return null;
+}
+
 // Several files per locale: "files" is <dir>/[locale]/[namespace]<ext>.
 // Every file <name><ext> directly in the source locale's directory is a
 // namespace, and each namespace is translated as a catalog of its own: the
@@ -384,10 +394,8 @@ function namespaceLayout({ source, messagesDir: dir, files, lockFile, locales = 
       else if (type !== "file" || !name.endsWith(ext) || !stem || artifact(stem, names) || stem.includes(LOCALE_PLACEHOLDER) || stem.includes(NAMESPACE_PLACEHOLDER)) excluded.push(path);
       else namespaces.push(stem);
     }
-    for (const [index, ns] of namespaces.entries()) {
-      const twin = namespaces.slice(index + 1).find((other) => other.toLowerCase() === ns.toLowerCase());
-      if (twin) throw new Error(`${sourceFor(ns)} and ${sourceFor(twin)} are two namespaces whose names differ only in letter case. Keep one of them.`);
-    }
+    const twins = caseTwins(namespaces);
+    if (twins) throw new Error(`${sourceFor(twins[0])} and ${sourceFor(twins[1])} are two namespaces whose names differ only in letter case. Keep one of them.`);
     found = { exists: kind(sourceDir) === "directory", namespaces, excluded, nested };
     return found;
   }

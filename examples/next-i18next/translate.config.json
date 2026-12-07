@@ -1,0 +1,7 @@
+{
+  "files": "public/locales/[locale]/[namespace].json",
+  "namespaceContext": {
+    "common": "Navigation and footer shown on every page.",
+    "home": "Landing page hero and call to action."
+  }
+}

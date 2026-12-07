@@ -1,0 +1,9 @@
+{
+  "nav": {
+    "home": "Home",
+    "pricing": "Pricing"
+  },
+  "footer": {
+    "copyright": "© {{year}} Acme Inc."
+  }
+}
