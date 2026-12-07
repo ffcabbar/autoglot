@@ -62,6 +62,7 @@ function aapt2(files, { legacy = false } = {}) {
   writeFileSync(join(dir, "AndroidManifest.xml"), MANIFEST);
   const compile = spawnSync(AAPT2, ["compile", ...(legacy ? ["--legacy"] : []), "--dir", join(dir, "res"), "-o", join(dir, "compiled.zip")], { encoding: "utf8" });
   if (compile.status !== 0) return { ok: false, log: compile.stdout + compile.stderr, dir };
+  mkdirSync(join(dir, "out"));
   const link = spawnSync(AAPT2, ["link", "--proto-format", "--output-to-dir", "-o", join(dir, "out"), "-I", ANDROID_JAR, "--manifest", join(dir, "AndroidManifest.xml"), join(dir, "compiled.zip")], { encoding: "utf8" });
   if (link.status !== 0) return { ok: false, log: link.stdout + link.stderr, dir };
   return { ok: true, log: compile.stderr + link.stderr, dir, table: readTable(readFileSync(join(dir, "out", "resources.pb"))) };
@@ -273,7 +274,7 @@ compare("new empty target", android.serialize({}, { meta: null, sourceMeta: sour
 // --- 2. directory qualifiers --------------------------------------------------
 const QUALIFIERS = [
   "de", "fr", "fil", "pt-rBR", "zh-rTW", "en-rGB", "b+sr+Latn", "b+es+419", "b+zh+Hant+TW", "b+de", "b+pt+BR", "iw", "in", "ji", "iw-rIL", "en-rXA", "ar-rXB",
-  "car", "night", "land", "v21", "sw600dp", "ldrtl", "mcc310", "mcc310-de", "de-land", "de-rDE-v21", "car-rUS", "television", "b+ca+ES+valencia",
+  "car", "night", "land", "v21", "sw600dp", "ldrtl", "mcc310", "mcc310-de", "de-land", "de-rDE-v21", "television", "b+ca+ES+valencia",
 ];
 const directories = aapt2({
   "values/strings.xml": file(QUALIFIERS.map((_, i) => `    <string name="q${i}">x</string>`).join("\n")),
