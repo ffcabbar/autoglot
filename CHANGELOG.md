@@ -5,6 +5,18 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- Apple `.strings` catalogs (`Localizable.strings`, `InfoPlist.strings`): `"files": "MyApp/[locale].lproj/Localizable.strings"` (and `--files`, and the Action input `files`). `[locale].lproj` is the one directory name with more than the locale in it that `"files"` accepts, and only for `.strings` files; the source is `en.lproj` unless `"source"` names another file, such as one in `Base.lproj`. `Base.lproj` is never a target, and `"locales"` listing `Base` is refused. New locale directories are spelled as Xcode spells them (`pt-BR.lproj`, `zh-Hans.lproj`); existing ones keep their spelling. Files are read as Apple's own reader (`plutil`) reads them: quoted and unquoted keys and values, `/* */` and `//` comments, and every escape it knows. What that reader would read differently from what the file seems to say is refused with the file and line, as are `"key";` without a value, dictionary, list and data values, a file wrapped in `{ }`, duplicate keys and a missing `;`. Files may be UTF-8, with or without a byte order mark, or UTF-16 with one; a target keeps its encoding and byte order mark, and a new target is UTF-8. A target gets the source's entries in source order, each with the comment above it in the source, keeps its own leading file comment (a new one gets the source's), and keeps the exact text of every value it already holds. Placeholders are checked as `printf` conversions (`%@`, `%ld`, `%1$@`): same arguments, numbers and length modifiers, in any order when numbered, and a format string must stay one, so a lone `%` in a translation of `100%% secure` is retried. A `.stringsdict` file next to the source is not read or written; the run, its summary and `autoglot doctor` name it in one line. `add`, `init` (a workflow on `MyApp/*.lproj/Localizable.strings`), `doctor`, `--adopt` and the Action's staging step work with `[locale].lproj`. Example: `examples/ios-strings`.
+
+### Changed
+
+- A `"source"` whose extension is `.strings` is now read as Apple `.strings`, not as JSON. A `"source"` without `"files"` whose extension is `.xcstrings`, `.stringsdict`, `.po`, `.pot`, `.xml`, `.xlf` or `.xliff` now stops every command (the run, `--check`, `--dry-run`, `--adopt`, `--import-languine`, `add`, `doctor`) with a one-line error that lists the supported extensions, before anything is sent or written; `extract --write` refuses it too. Before, such a source was read as a JSON catalog: an `.xcstrings` String Catalog, which is JSON, was planned as junk keys such as `strings.Hello.localizations.de.stringUnit.state`, `--dry-run` and `doctor` reported success, and a run would have sent those keys and written `<locale>.json` files. A source with any other extension, or none, is still read as JSON.
+- The error for `[locale]` inside a directory name (`values-[locale]`) now names the one exception, `[locale].lproj` for `.strings` files, and the error for an unsupported file type lists `.strings`.
+- The README, `--help` and the Action's `files` input no longer say that `files` replaces `messages-dir`: with `files` the catalog directory comes from the pattern, and `messages-dir` may only repeat it with one file per locale and is refused with several files per locale.
+
 ## [0.9.0] - 2026-12-07
 
 ### Added
@@ -284,6 +296,7 @@ Bug-fix release driven by real-world testing on a monorepo (Expo app inside `app
 - Community files: `CONTRIBUTING.md`, `SECURITY.md`, `CODE_OF_CONDUCT.md`, issue templates, PR template, dependabot config.
 - Placeholder SVG assets (`hero.svg`, `logo.svg`, `how-it-works.svg`, `pr-comment.svg`) so the README renders before real images are produced.
 
+[Unreleased]: https://github.com/ffcabbar/autoglot/compare/v0.9.0...HEAD
 [0.9.0]: https://www.npmjs.com/package/autoglot/v/0.9.0
 [0.8.1]: https://www.npmjs.com/package/autoglot/v/0.8.1
 [0.8.0]: https://www.npmjs.com/package/autoglot/v/0.8.0

@@ -21,7 +21,7 @@
   <a href="#cli-flags">CLI reference</a>
 </p>
 
-autoglot translates message catalogs (JSON, Flutter ARB, YAML, Java `.properties`; see [File formats](#file-formats)) with Claude by default, or with OpenAI, Gemini, a local model, or [another provider](#providers). Edit your source locale, then run the CLI or let the GitHub Action commit the updated translations to your branch. Your runtime library, such as [next-intl](https://next-intl.dev/), [react-i18next](https://react.i18next.com/), or [Vue I18n](https://vue-i18n.intlify.dev/), reads the resulting files.
+autoglot translates message catalogs (JSON, Flutter ARB, YAML, Java `.properties`, Apple `.strings`; see [File formats](#file-formats)) with Claude by default, or with OpenAI, Gemini, a local model, or [another provider](#providers). Edit your source locale, then run the CLI or let the GitHub Action commit the updated translations to your branch. Your runtime library, such as [next-intl](https://next-intl.dev/), [react-i18next](https://react.i18next.com/), or [Vue I18n](https://vue-i18n.intlify.dev/), reads the resulting files.
 
 - **Incremental.** A committed lock file tracks source strings. autoglot translates new, changed, and missing keys and removes orphaned entries.
 - **Runs where you work.** Use Node.js 20+ locally or in CI. The CLI has zero runtime dependencies and sends translation requests to the AI provider you choose, with your own API key.
@@ -192,7 +192,7 @@ The action detects pull_request events automatically and pushes translations to 
 | `model` | `claude-haiku-4-5` for Anthropic | Model id. Every other provider needs one, here or in the config. |
 | `base-url` | the provider's endpoint | API base URL. Needed for `openai-compatible`. |
 | `config` | `translate.config.json` | Path to the config file. |
-| `source`, `messages-dir`, `files`, `lock-file` | from the config | Path overrides. `files` is a catalog path pattern with one `[locale]`, in the file name or as a directory name, and replaces `messages-dir`. For several files per locale (one per namespace), `files` has `[namespace]` as the file name (`public/locales/[locale]/[namespace].json`), and `lock-file` holds `[namespace]` once, in its file name (default `translate.[namespace].lock`). |
+| `source`, `messages-dir`, `files`, `lock-file` | from the config | Path overrides. `files` is a catalog path pattern with one `[locale]`, in the file name or as a directory name (for Apple `.strings`, also `[locale].lproj`). With `files` the catalog directory comes from the pattern, so leave `messages-dir` out: with one file per locale it may only name that same directory, and with several files per locale it is refused. For several files per locale (one per namespace), `files` has `[namespace]` as the file name (`public/locales/[locale]/[namespace].json`), and `lock-file` holds `[namespace]` once, in its file name (default `translate.[namespace].lock`). |
 | `commit` | `true` | Commit and push translation changes to the branch. |
 | `pr-comment` | `true` | Post the cost summary on the open PR. |
 | `package-version` | bundled CLI | Run a specific npm version of the CLI. |
@@ -234,7 +234,7 @@ If the selected provider needs a key and none is passed, the run stops with an e
 | Cost | Model usage at provider rates | Model usage via Vercel AI Gateway, plus hosting | $5–$50 per ~1k-key PR | Model usage at provider rates |
 | Dependencies | **0** | 30 (CLI) | n/a (SaaS) | several |
 | Multi-provider | **Yes** | One model, any Vercel AI Gateway provider | n/a | Yes |
-| Formats | JSON, ARB, YAML, `.properties` | 15+ | 15+ | JSON |
+| Formats | JSON, ARB, YAML, `.properties`, `.strings` | 15+ | 15+ | JSON |
 | Self-hosted | **Yes** | Yes | No | Yes |
 
 [Languine](https://github.com/languine-ai/languine) v4 is MIT-licensed and self-hosted: you deploy its web app to your own Vercel account with a Postgres database, then point its CLI and Action at that deployment. It reads many more file formats than autoglot. autoglot has no deployment, database, or login: one `npx` command and your own provider key.
@@ -326,7 +326,7 @@ See [`examples/providers`](https://github.com/ffcabbar/autoglot/tree/main/exampl
 |---|---|---|
 | `source` | `messages/en.json` | Path to your source-of-truth locale file. Its extension picks the [file format](#file-formats). |
 | `messagesDir` | `messages` | Where the other `<locale>.json` files live. |
-| `files` | none | Catalog path pattern with one `[locale]`, in the file name (`lib/l10n/app_[locale].arb`) or as a directory name (`public/locales/[locale]/common.json`). For several files per locale, `[namespace]` as the file name (`public/locales/[locale]/[namespace].json`). Replaces `messagesDir`. See [File names](#file-names). |
+| `files` | none | Catalog path pattern with one `[locale]`, in the file name (`lib/l10n/app_[locale].arb`) or as a directory name (`public/locales/[locale]/common.json`, or `MyApp/[locale].lproj/Localizable.strings` for Apple `.strings`). For several files per locale, `[namespace]` as the file name (`public/locales/[locale]/[namespace].json`). The catalog directory then comes from the pattern: leave `messagesDir` out (with one file per locale it may only name that same directory; with several files per locale it is refused). See [File names](#file-names). |
 | `locales` | none | The exact list of target locales, such as `["de", "fr", "pt-BR"]`. Without it, target files are found by name. See [File names](#file-names). |
 | `lockFile` | `translate.lock` | Where to store md5 fingerprints. Commit it. The default `translate.lock` is in the working directory. With several files per locale there is one per namespace, by default `translate.[namespace].lock` in the config file's directory (the working directory without a config file). |
 | `provider` | `anthropic` | Which [provider](#providers) translates. |
@@ -344,7 +344,7 @@ See [`examples/providers`](https://github.com/ffcabbar/autoglot/tree/main/exampl
 
 ## File formats
 
-The format is chosen from the extension of the source file. Target files use the same extension. A source file with any other extension, or none, is read as JSON, as in earlier versions; a `files` pattern with an unsupported extension is an error.
+The format is chosen from the extension of the source file. Target files use the same extension. A source file with any other extension, or none, is read as JSON, as in earlier versions; a `files` pattern with an unsupported extension is an error. The exceptions are `.xcstrings`, `.stringsdict`, `.po`, `.pot`, `.xml`, `.xlf` and `.xliff`, catalogs of other tools that autoglot does not read yet: a `source` with one of these extensions stops every command (the run, `--check`, `--dry-run`, `--adopt`, `--import-languine`, `add`, `doctor` and `extract --write`) with a one-line error that lists the supported extensions, before anything is sent or written.
 
 A JSON catalog named `.properties`, `.yaml` or `.yml` is not read as JSON: the run stops with an error that says to rename it. When a source in another format finds no target catalog but the catalog directory holds JSON translations of it named like targets (`de.json` next to `en.arb`), or the lock file records translations for locales that have no file, the run prints a line that names them and `--check` exits with status `1`. A run that finds no target catalog it can read never removes hashes from the lock file. The hash of a key deleted from the source then stays until a run reads a target, so if the key comes back with the same text, a target that already holds a value for it is taken as translated, as any pre-filled new target is.
 
@@ -354,19 +354,20 @@ A JSON catalog named `.properties`, `.yaml` or `.yml` is not read as JSON: the r
 | ARB (Flutter) | `.arb` | Every key that does not start with `@` | `@@locale` set to the target's own locale; the target's own other `@@` entries, and its `@key` entries for messages that still exist | Message values must be strings. The source's `@key` entries (descriptions, placeholders) are not copied: Flutter reads them from the template file. A key that is a whole number (`"404"`) is written before the other keys. |
 | YAML (Rails, i18next) | `.yaml`, `.yml` | String values of nested mappings; lists of strings, item by item | Source structure, key order and key spelling; the Rails locale root, rewritten to the target locale; values that are not text | A documented subset, see below. Comments are not copied. |
 | Java properties | `.properties` | Every value | Source key order | Read and written as UTF-8. Comments are not copied. |
+| Apple `.strings` | `.strings` | Every `key = value;` entry | Source key order; the source's comment above each entry; the target's own leading file comment, encoding (UTF-8 or UTF-16) and byte order mark; the exact text of values it already holds | A documented subset, see [Apple .strings](#apple-strings). `.stringsdict` files are not read or written. |
 
-Not supported: gettext PO, Apple `.strings` / `.stringsdict` / `.xcstrings`, Android XML, XLIFF, Markdown. A locale has one catalog file, either all in one directory (`messages/de.json`) or one directory per locale (`locales/de/translation.json`), or several files in its own directory, one per i18next namespace (`locales/de/common.json` and `locales/de/footer.json`): see [File names](#file-names).
+Not supported: gettext PO, Apple `.stringsdict` / `.xcstrings` (String Catalogs), Android XML, XLIFF, Markdown. A locale has one catalog file, either all in one directory (`messages/de.json`) or one directory per locale (`locales/de/translation.json`, `MyApp/de.lproj/Localizable.strings`), or several files in its own directory, one per i18next namespace (`locales/de/common.json` and `locales/de/footer.json`): see [File names](#file-names).
 
 Rules that hold for every format:
 
 - `translate.lock` is the same for all of them: one md5 per dotted key. A JSON project's lock file does not change.
 - A source file that cannot be read stops the run before anything is sent or written.
 - A target file that cannot be read is reported with its file and line, left untouched and kept pending. The other locales are still translated, and the run exits with status `1`.
-- Every ARB, YAML and `.properties` file is checked before it is written: it must read back as exactly the translations it was made from, whatever characters a translation contains. JSON files are written as before, without this check.
+- Every ARB, YAML, `.properties` and `.strings` file is checked before it is written: it must read back as exactly the translations it was made from, whatever characters a translation contains. JSON files are written as before, without this check.
 - **First run on a project that already has translations.** `translate.lock` is what tells autoglot that a translation is current. Without a lock file, the first run translates every key again and overwrites the translations already in the target files. Run `npx autoglot --adopt` first to record them as current: see [Adopting existing translations](#adopting-existing-translations). Every run, adopted or not, removes keys that only a target has. Commit your target files before the first run and review the diff.
-- A key that exists only in a target file is removed on the next write (with one exception for Rails plural forms, below), and comments in target files are not kept.
+- A key that exists only in a target file is removed on the next write (with one exception for Rails plural forms, below), and comments in target files are not kept (except in `.strings` files, below).
 - Target files are written with LF line endings. Source files may use LF or CRLF.
-- Files other than JSON must be valid UTF-8.
+- Files other than JSON must be valid UTF-8. `.strings` files may also be UTF-16 with a byte order mark.
 
 ### File names
 
@@ -400,7 +401,15 @@ next-i18next with a single namespace:
 
 The same works for every format, for example `config/locales/[locale]/main.yml` (the Rails locale root of each file is its directory's locale) or `l10n/[locale]/app.arb` (each file's `@@locale` is its directory's locale). For several files per locale (next-i18next with more than one namespace), see [Several files per locale](#several-files-per-locale).
 
-- `[locale]` must appear exactly once: in the file name, or as one whole directory name. A pattern with `[locale]` twice, in a directory name and the file name, or as part of a directory name (`values-[locale]`) is refused.
+Xcode keeps one `.lproj` directory per locale. For Apple `.strings` files, and only for them, `[locale]` may be followed by `.lproj` in the directory name:
+
+```json
+{ "files": "MyApp/[locale].lproj/Localizable.strings" }
+```
+
+The source is `MyApp/en.lproj/Localizable.strings` unless `source` names another file, such as `MyApp/Base.lproj/Localizable.strings` or the file of another development language. `Base.lproj` is never a target, and `"locales"` cannot list it. With the source in `Base.lproj`, an `en.lproj` next to it is a target like any other locale; list your targets in `"locales"` to leave it out.
+
+- `[locale]` must appear exactly once: in the file name, or as one whole directory name (or as `[locale].lproj` for `.strings` files). A pattern with `[locale]` twice, in a directory name and the file name, or as part of any other directory name (`values-[locale]`, or `[locale].lproj` for another format) is refused.
 - `[namespace]` has one place: the whole file name directly inside the `[locale]` directory (`public/locales/[locale]/[namespace].json`), with `source` and `lockFile` following it (see [Several files per locale](#several-files-per-locale)). Anywhere else in `files`, `source`, `messagesDir` or `lockFile` (and `--files`, `--source`, `--messages-dir`, `--lock-file` and the Action inputs) it is refused with a one-line error before anything is sent or written. Other bracketed names, such as Next.js's `app/[lang]/dictionaries/[locale].json`, and `[Namespace]` in another letter case, are ordinary names.
 - A pattern with `[locale]` as a directory name, or with no `[locale]`, is refused when it contains `*` or `?` (`locales/[locale]/*.json`): it names files with placeholders, not a glob. For one file per namespace, write `[namespace]` where the `*` was.
 - `..` before `[locale]` is resolved like any other path: against the config file's directory for `"files"` in the config, and against the working directory for `--files` and the Action's `files` input. `..` after `[locale]` is refused, and so is a pattern that ends with the `[locale]` directory (`locales/[locale]/`) instead of a file name.
@@ -418,11 +427,11 @@ Which files are targets:
 - Some ordinary words are also language codes (`nav`, `bak`, `new`). So a file found by name that already has content and no history in `translate.lock` is a target only if at least half of its own keys are keys of the source catalog (a real translation is a subset of the source, apart from a few stale keys). Every value counts as content, including numbers and flags. Otherwise the file is skipped with a warning and never written or staged; the run lists the skipped files in its summary and still exits with status `0`, `--check` does not count them as pending, and `autoglot doctor` names them. An empty file is always a target.
 - **`"locales"` in the config** replaces all of this with an exact list: `"locales": ["de", "fr", "pt-BR"]`. Only the listed locales are targets, in every format including JSON; a listed locale without a file gets one on the next run; no other file is read or written. Use it to include a file the rules above skip, or to keep autoglot away from everything else in the directory. `--locales=` selects from the list and refuses a locale that is not on it. A list with no target locale in it is an error; the source locale in the list is ignored with a warning.
 - Outside the JSON default layout, `pt-BR`, `pt_BR` and `PT-br` name the same catalog in `--locales`, in `"locales"`, and in `add` and `init`: the file that exists is used, and a new file gets the spelling and letter case of its ecosystem (`add fr-ca` creates `app_fr_CA.arb`). Two files for one locale (`app_pt_BR.arb` and `app_pt-BR.arb`, or `locales/pt_BR/translation.json` and `locales/pt-BR/translation.json`) stop the run until one is removed.
-- With one directory per locale, a new locale directory is spelled `pt-BR` for JSON and YAML (i18next, next-i18next and Rails write a hyphen) and `pt_BR` for ARB and `.properties` (Flutter and Java write an underscore). An existing directory of the locale keeps its own spelling, even when it does not hold the catalog file yet.
+- With one directory per locale, a new locale directory is spelled `pt-BR` for JSON and YAML (i18next, next-i18next and Rails write a hyphen), `pt-BR.lproj` for `.strings` (as Xcode writes it) and `pt_BR` for ARB and `.properties` (Flutter and Java write an underscore). An existing directory of the locale keeps its own spelling, even when it does not hold the catalog file yet.
 
-`autoglot add <locale>` creates an empty target with the right name and shape (`de: {}` for Rails, `"@@locale": "de"` for ARB), and with one directory per locale the directory too. `add` and `init` accept both `pt-BR` and `pt_BR` for these formats and write the spelling each ecosystem uses: `app_pt_BR.arb` and `messages_pt_BR.properties` with an underscore, `pt-BR.yml` with a hyphen. `autoglot doctor` prints the detected format and pattern. `autoglot init` scaffolds starter catalogs for JSON only; for another format or a `files` pattern, write `translate.config.json` by hand, then run `autoglot add <locale>`. Running `init` on such a project adds the empty targets (in their own directories, with one directory per locale) and a workflow that triggers on your catalog files (`public/locales/*/common.json`). `--import-languine` and `autoglot extract --write` work with JSON catalogs only.
+`autoglot add <locale>` creates an empty target with the right name and shape (`de: {}` for Rails, `"@@locale": "de"` for ARB), and with one directory per locale the directory too. `add` and `init` accept both `pt-BR` and `pt_BR` for these formats and write the spelling each ecosystem uses: `app_pt_BR.arb` and `messages_pt_BR.properties` with an underscore, `pt-BR.yml` and `pt-BR.lproj/` with a hyphen. `autoglot doctor` prints the detected format and pattern. `autoglot init` scaffolds starter catalogs for JSON only; for another format or a `files` pattern, write `translate.config.json` by hand, then run `autoglot add <locale>`. Running `init` on such a project adds the empty targets (in their own directories, with one directory per locale) and a workflow that triggers on your catalog files (`public/locales/*/common.json`, `MyApp/*.lproj/Localizable.strings`). `--import-languine` and `autoglot extract --write` work with JSON catalogs only.
 
-Runnable examples: [`examples/flutter-arb`](https://github.com/ffcabbar/autoglot/tree/main/examples/flutter-arb), [`examples/rails-yaml`](https://github.com/ffcabbar/autoglot/tree/main/examples/rails-yaml), for one directory per locale [`examples/i18next-dirs`](https://github.com/ffcabbar/autoglot/tree/main/examples/i18next-dirs), and for several files per locale [`examples/next-i18next`](https://github.com/ffcabbar/autoglot/tree/main/examples/next-i18next).
+Runnable examples: [`examples/flutter-arb`](https://github.com/ffcabbar/autoglot/tree/main/examples/flutter-arb), [`examples/rails-yaml`](https://github.com/ffcabbar/autoglot/tree/main/examples/rails-yaml), for one directory per locale [`examples/i18next-dirs`](https://github.com/ffcabbar/autoglot/tree/main/examples/i18next-dirs) and [`examples/ios-strings`](https://github.com/ffcabbar/autoglot/tree/main/examples/ios-strings), and for several files per locale [`examples/next-i18next`](https://github.com/ffcabbar/autoglot/tree/main/examples/next-i18next).
 
 ### Several files per locale
 
@@ -492,6 +501,20 @@ Files are read the way `java.util.Properties` reads them: `key=value`, `key:valu
 - `MessageFormat` rules such as doubling an apostrophe in a message with arguments are not checked. The model is told to follow the source's convention.
 - The parser follows the `java.util.Properties` specification and was compared with two JavaScript parsers; it has not been run against a Java runtime.
 
+### Apple .strings
+
+Files are read the way Apple's own reader reads them (`plutil`, and Xcode when it builds the app): `"key" = "value";` entries, keys and values in double or single quotes or unquoted (letters, digits and `_ $ / : . -`), `/* */` and `//` comments, and inside quotes the escapes `\"`, `\'`, `\\`, `\n`, `\t`, `\r`, `\a`, `\b`, `\f`, `\v`, `\U` or `\u` with 1 to 4 hex digits, octal `\101` up to `\177`, and a backslash before any other character meaning that character. The reader was compared with `plutil` on every case in its tests.
+
+- Refused, with the file and line: `"key";` without a value (Apple reads it as `"key" = "key";`), dictionary, list and data values, a file wrapped in `{ }`, a duplicate key, a missing `=` or `;`, a string or `/*` comment that is never closed, `\U` with no hex digit (Apple reads U+0000), octal escapes above `\177` (Apple reads them in the old NeXTSTEP encoding), and any other character where an entry should start, such as a second `;` or a byte order mark in the middle of the file: Apple's reader stops there without an error and ignores the rest of the file, so a run would otherwise translate keys the app never sees. An empty file is read as a file with no entries.
+- Keys are flat: `settings.title` and `Open Settings` are one key each, and that is their key in `translate.lock`. Keys that are the English text, as `NSLocalizedString("Open Settings", comment: "")` writes them, are sent to the model like any other key.
+- Encoding: UTF-8 with or without a byte order mark, and UTF-16 (little or big endian) with one, as Xcode reads them. `genstrings` writes UTF-16 with a byte order mark. A target is written in its own encoding with its own byte order mark; a new target is UTF-8 without one, which Xcode reads and git shows as text. UTF-16 without a byte order mark and other encodings, such as ISO-8859-1, are refused.
+- Comments: each entry is written with the comment directly above it in the source (the developer's note to translators, as `genstrings` writes it), and with a blank line where the source has one. A target keeps its own leading file comment (a comment followed by a blank line before the first entry, such as Xcode's `/* Localizable.strings */` header); a new target gets the source's. Other comments in a target are not kept.
+- A value a target already holds is written back exactly as it was written, escapes included. Translations are written in double quotes, with `\"`, `\\`, `\n`, `\t` and `\r` escaped and other control characters, U+2028, U+2029 and U+FEFF written as `\UXXXX`. Keys are written exactly as the source writes them.
+- Placeholders are read as `printf` conversions (`%@`, `%d`, `%ld`, `%1$@`, `%#@name@`): a translation must have the same conversions with the same argument numbers and length modifiers (`%ld` is not `%d`). Their order is free when they are numbered (`%2$d … %1$@`); flags, width and precision are free. A value with `%%`, or with a conversion such as `%d`, is a format string, and its translation must be one too, so a lone `%` in it (`100 %` for `100%% secure`) is retried. A value whose `%` signs start no conversion or are followed by a space (`100% sure`, where `% s` would be a conversion with the space flag) is plain text: its translation may write `100 % sûr`, but must not turn into a format string. `{name}` is not a placeholder in these files.
+- A `.stringsdict` file next to the source with the same name (`Localizable.stringsdict`) is not read or written: its plural rules stay as they are in every locale. The run, its summary and `autoglot doctor` say so in one line.
+- One table per config: for `InfoPlist.strings`, use a second config file with its own `lockFile` and run it with `--config=`. Several files per locale (`[namespace]`) are not supported with `[locale].lproj`.
+- `--import-languine` and `autoglot extract --write` work with JSON catalogs only.
+
 ## CLI flags
 
 ```
@@ -509,9 +532,12 @@ Files are read the way `java.util.Properties` reads them: `key=value`, `key:valu
 --messages-dir=<path>    Override config.messagesDir.
 --files=<pattern>        Catalog path pattern with one [locale] in the file name, e.g.
                          lib/l10n/app_[locale].arb, or as a directory name, e.g.
-                         locales/[locale]/common.json. Several files per locale:
-                         [namespace] as the file name, e.g.
-                         public/locales/[locale]/[namespace].json. Replaces --messages-dir.
+                         locales/[locale]/common.json, or for Apple .strings
+                         MyApp/[locale].lproj/Localizable.strings. Several files per
+                         locale: [namespace] as the file name, e.g.
+                         public/locales/[locale]/[namespace].json. The directory comes
+                         from the pattern: --messages-dir may only repeat it, and is
+                         refused with [namespace].
 --lock-file=<path>       Override config.lockFile (default: translate.lock). With
                          [namespace] in files: one lock file per namespace, with
                          [namespace] once in its file name (default: translate.[namespace].lock).
@@ -646,7 +672,7 @@ ICU syntax (`{count, plural, one {# day} other {# days}}`) is preserved by the s
 <details>
 <summary><strong>Which file formats are supported?</strong></summary>
 
-JSON, Flutter ARB, YAML (Rails and i18next style) and Java `.properties`: one file per locale, all in one directory or one directory per locale (`locales/de/translation.json`), or several files per locale, one per namespace (`locales/de/common.json`, `locales/de/home.json`). See [File formats](#file-formats) for what each one translates and keeps, and for the YAML subset. PO, Apple `.strings` / `.xcstrings` and Android XML are not supported yet.
+JSON, Flutter ARB, YAML (Rails and i18next style), Java `.properties` and Apple `.strings`: one file per locale, all in one directory or one directory per locale (`locales/de/translation.json`, `MyApp/de.lproj/Localizable.strings`), or several files per locale, one per namespace (`locales/de/common.json`, `locales/de/home.json`). See [File formats](#file-formats) for what each one translates and keeps, and for the YAML and `.strings` subsets. PO, Apple `.stringsdict` / `.xcstrings` and Android XML are not supported yet.
 
 </details>
 
@@ -686,7 +712,8 @@ Add them to `glossary` in `translate.config.json`. They'll be passed to the mode
 - [x] Adopt existing translations into the lock without translating them again (`--adopt`, 0.7.0)
 - [x] One directory per locale with one catalog file each (`locales/[locale]/translation.json`, 0.8.0)
 - [x] Several files per locale, one per namespace (`public/locales/[locale]/[namespace].json`, 0.9.0)
-- [ ] More formats — PO, `.strings` / `.xcstrings`, Android XML, XLIFF
+- [x] Apple `.strings` in `[locale].lproj` directories (unreleased)
+- [ ] More formats — PO, `.xcstrings` / `.stringsdict`, Android XML, XLIFF
 - [ ] Namespaces in subdirectories of a locale directory (`locales/en/admin/users.json`) and the file name form `locales/[namespace].[locale].json`
 - [ ] Provider-fallback chain
 
@@ -697,7 +724,7 @@ See the [roadmap](ROADMAP.md) for upcoming work and the [open issues](https://gi
 Issues, PRs, and bug reports welcome. The codebase is intentionally tiny:
 
 - `bin/translate.mjs` (≈ 1,750 lines) — the translation engine
-- `bin/formats/` — one module per catalog format (JSON, ARB, YAML, `.properties`)
+- `bin/formats/` — one module per catalog format (JSON, ARB, YAML, `.properties`, `.strings`)
 - `bin/providers/` — one small module per wire format (Anthropic, OpenAI Responses, OpenAI-compatible Chat Completions, Gemini) plus the preset list
 - `bin/helpers.mjs` — pure helpers
 - `tests/helpers.test.mjs` — `node:test` suite, runs offline

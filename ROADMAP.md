@@ -27,7 +27,8 @@ Public plan for what's shipped, what's queued, and what we deliberately won't bu
 
 ## Next
 
-- [ ] More formats: PO, `.strings` / `.xcstrings`, Android XML, XLIFF
+- [x] Apple `.strings` in `[locale].lproj` directories, with `.stringsdict` left alone and reported (unreleased)
+- [ ] More formats: Android XML, PO, XLIFF, `.xcstrings` String Catalogs, `.stringsdict` plurals
 - [ ] Namespaces in subdirectories of a locale directory (`locales/en/admin/users.json`) and the file name form `locales/[namespace].[locale].json`
 - [ ] Built-in prices for non-Anthropic models (today: set `pricing` in the config)
 - [ ] Provider-fallback chain

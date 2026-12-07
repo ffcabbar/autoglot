@@ -66,11 +66,15 @@ Translation flags (when no subcommand given)
   --messages-dir=<path>       Override config.messagesDir (default: messages).
   --files=<pattern>           Catalog path pattern with one [locale] in the file
                               name, e.g. lib/l10n/app_[locale].arb, or as a
-                              directory name, e.g. locales/[locale]/common.json.
+                              directory name, e.g. locales/[locale]/common.json,
+                              or for Apple .strings in Xcode's directories,
+                              MyApp/[locale].lproj/Localizable.strings.
                               Several files per locale: [namespace] as the file
                               name, e.g. public/locales/[locale]/[namespace].json.
-                              Replaces --messages-dir. Formats: .json .arb .yaml
-                              .yml .properties (chosen from the source file).
+                              The directory comes from the pattern: --messages-dir
+                              may only repeat it, and is refused with [namespace].
+                              Formats: .json .arb .yaml .yml .properties .strings
+                              (chosen from the source file).
   --lock-file=<path>          Override config.lockFile (default: translate.lock,
                               or translate.[namespace].lock with [namespace]).
   --config=<path>             Custom config file path (default: translate.config.json).
