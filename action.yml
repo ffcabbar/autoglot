@@ -76,9 +76,12 @@ runs:
 
     # Also after a failed run: the locales it translated before the failure
     # are written and recorded in the lock, and were paid for. The job still
-    # fails, because the translation step did. Not when the run was cancelled.
+    # fails, because the translation step did. Not when the run was cancelled,
+    # and not when the translation step did not run (Setup Node failed): then
+    # nothing here is this run's work, and an earlier run's summary is still
+    # in place.
     - name: Commit and push translations
-      if: ${{ !cancelled() && inputs.commit == 'true' }}
+      if: ${{ !cancelled() && inputs.commit == 'true' && (steps.translate.outcome == 'success' || steps.translate.outcome == 'failure') }}
       id: commit
       shell: bash
       env:
