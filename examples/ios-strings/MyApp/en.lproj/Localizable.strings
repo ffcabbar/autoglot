@@ -1,0 +1,18 @@
+/*
+  Localizable.strings
+  MyApp
+*/
+
+/* Title of the welcome screen */
+"welcome.title" = "Welcome to MyApp";
+
+/* Greeting; %@ is the user's first name */
+"greeting" = "Hello, %@!";
+
+/* %1$@ is a name, %2$ld a count */
+"messages.received" = "%1$@ sent you %2$ld messages";
+
+// Keys that are the English text, as NSLocalizedString("Open Settings", comment: "") writes them
+"Open Settings" = "Open Settings";
+"Tap \"Save\" to keep your changes" = "Tap \"Save\" to keep your changes";
+"upload.progress" = "%d%% uploaded";
