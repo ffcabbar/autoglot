@@ -36,8 +36,8 @@ With Node.js 20 or newer, create an empty directory and preview German translati
 ```bash
 mkdir autoglot-demo
 cd autoglot-demo
-npx --yes autoglot@0.8.1 init --locales=de
-npx --yes autoglot@0.8.1 --dry-run
+npx --yes autoglot@0.9.0 init --locales=de
+npx --yes autoglot@0.9.0 --dry-run
 ```
 
 `init` creates the English and German JSON catalogs and `translate.config.json`. It also generates a GitHub workflow file that you can ignore for local use. The dry run exits with status `0` and includes these lines for the fresh starter catalog.
@@ -50,7 +50,7 @@ npx --yes autoglot@0.8.1 --dry-run
 To check whether translations are up to date, run this separately.
 
 ```bash
-npx --yes autoglot@0.8.1 --check
+npx --yes autoglot@0.9.0 --check
 ```
 
 On this fresh catalog, the check prints `Locales needing updates: de` and exits with status `1` because the German translations are pending. Both commands leave the catalogs and lock file untouched.
@@ -60,7 +60,7 @@ On this fresh catalog, the check prints `Locales needing updates: de` and exits 
 When you're ready to translate, edit `messages/en.json`, set `ANTHROPIC_API_KEY` in your environment, and run the CLI without a preview flag. This sends requests to Anthropic and can incur API charges.
 
 ```bash
-npx --yes autoglot@0.8.1
+npx --yes autoglot@0.9.0
 ```
 
 To translate with a different provider, see [Providers](#providers).
@@ -69,7 +69,7 @@ For a dry run with existing catalogs, see the [basic example](https://github.com
 
 ### Set up an existing app
 
-Run `npx autoglot init` in your app directory and choose your target locales. To set them without prompts, use `npx --yes autoglot@0.8.1 init --locales=de,pt-BR`. Setup creates missing files and skips existing paths. Add `--install` to install the suggested runtime libraries. If that install fails, unattended setup exits with an error after printing the retry command.
+Run `npx autoglot init` in your app directory and choose your target locales. To set them without prompts, use `npx --yes autoglot@0.9.0 init --locales=de,pt-BR`. Setup creates missing files and skips existing paths. Add `--install` to install the suggested runtime libraries. If that install fails, unattended setup exits with an error after printing the retry command.
 
 If the app already has translated catalogs, run `npx autoglot --adopt` before the first translation run. Without it, the first run translates every key again and overwrites them. See [Adopting existing translations](#adopting-existing-translations).
 
@@ -192,7 +192,7 @@ The action detects pull_request events automatically and pushes translations to 
 | `model` | `claude-haiku-4-5` for Anthropic | Model id. Every other provider needs one, here or in the config. |
 | `base-url` | the provider's endpoint | API base URL. Needed for `openai-compatible`. |
 | `config` | `translate.config.json` | Path to the config file. |
-| `source`, `messages-dir`, `files`, `lock-file` | from the config | Path overrides. `files` is a catalog path pattern with one `[locale]`, in the file name or as a directory name, and replaces `messages-dir`. |
+| `source`, `messages-dir`, `files`, `lock-file` | from the config | Path overrides. `files` is a catalog path pattern with one `[locale]`, in the file name or as a directory name, and replaces `messages-dir`. For several files per locale (one per namespace), `files` has `[namespace]` as the file name (`public/locales/[locale]/[namespace].json`), and `lock-file` holds `[namespace]` once, in its file name (default `translate.[namespace].lock`). |
 | `commit` | `true` | Commit and push translation changes to the branch. |
 | `pr-comment` | `true` | Post the cost summary on the open PR. |
 | `package-version` | bundled CLI | Run a specific npm version of the CLI. |
@@ -446,7 +446,7 @@ Every file with the pattern's extension directly in the source locale's director
 
 **First run with several files per locale.** A target file that holds translations its namespace's lock file records nothing of stops the run before anything is sent, because the run would translate every key again and overwrite them. That is the case when the namespace has no lock file yet, and for every locale that `--adopt` left out (`--adopt --locales=de` records `de` only, and a target it could not read is not recorded). Every target counts, also one that `--locales` leaves out. Run `npx autoglot --adopt` first (see [Adopting existing translations](#adopting-existing-translations)); it records each namespace in its own lock file. To translate a namespace from scratch instead, create its lock file empty (`touch translate.home.lock`). `--check` and `--dry-run` report the files this applies to. A lock file with history covers what it records: a new locale directory with translations of recorded messages keeps them, and a key added to the source is sent to every locale, as with one file per locale.
 
-**A flag cannot switch the config.** `--files` (or the Action's `files` input) without `[namespace]` over a config whose `"files"` has it, or the other way round, stops every command with a one-line error: the run would not read the other mode's lock files and would send every key again. When you change `"files"` in the config, remove a `files:` input from the workflow.
+**A flag cannot switch the config.** `--files` (or the Action's `files` input) without `[namespace]` over a config whose `"files"` has it, or the other way round, stops every command that reads `--files` (the run, `--check`, `--dry-run`, `--adopt`, `--import-languine`, `add` and `doctor`) and the Action with a one-line error: the run would not read the other mode's lock files and would send every key again. When you change `"files"` in the config, remove a `files:` input from the workflow.
 
 **Coming from one namespace with 0.8** (`"files": "public/locales/[locale]/common.json"`): rename the lock file for that namespace, then change `files` (and drop a `files:` input from the workflow, see above). A `translate.lock` left in place next to the config file or in the working directory that records that namespace stops the run, `--check`, `--dry-run`, `--adopt` and `--import-languine` with a one-line error, before anything is sent, and the error gives the command:
 
@@ -509,8 +509,12 @@ Files are read the way `java.util.Properties` reads them: `key=value`, `key:valu
 --messages-dir=<path>    Override config.messagesDir.
 --files=<pattern>        Catalog path pattern with one [locale] in the file name, e.g.
                          lib/l10n/app_[locale].arb, or as a directory name, e.g.
-                         locales/[locale]/common.json. Replaces --messages-dir.
---lock-file=<path>       Override config.lockFile.
+                         locales/[locale]/common.json. Several files per locale:
+                         [namespace] as the file name, e.g.
+                         public/locales/[locale]/[namespace].json. Replaces --messages-dir.
+--lock-file=<path>       Override config.lockFile (default: translate.lock). With
+                         [namespace] in files: one lock file per namespace, with
+                         [namespace] once in its file name (default: translate.[namespace].lock).
 --config=<path>          Custom config file path.
 --import-languine[=path] Seed the lock file from languine.lock.
 --adopt                  Record the translations already in the target files as current. No AI call.
@@ -681,8 +685,9 @@ Add them to `glossary` in `translate.config.json`. They'll be passed to the mode
 - [x] File formats — ARB, YAML and Java `.properties` next to JSON, with a `[locale]` file name pattern
 - [x] Adopt existing translations into the lock without translating them again (`--adopt`, 0.7.0)
 - [x] One directory per locale with one catalog file each (`locales/[locale]/translation.json`, 0.8.0)
-- [x] Several files per locale, one per namespace (`public/locales/[locale]/[namespace].json`)
-- [ ] More formats — PO, `.strings` / `.xcstrings`, Android XML
+- [x] Several files per locale, one per namespace (`public/locales/[locale]/[namespace].json`, 0.9.0)
+- [ ] More formats — PO, `.strings` / `.xcstrings`, Android XML, XLIFF
+- [ ] Namespaces in subdirectories of a locale directory (`locales/en/admin/users.json`) and the file name form `locales/[namespace].[locale].json`
 - [ ] Provider-fallback chain
 
 See the [roadmap](ROADMAP.md) for upcoming work and the [open issues](https://github.com/ffcabbar/autoglot/issues) for current maintenance tasks.
@@ -691,7 +696,7 @@ See the [roadmap](ROADMAP.md) for upcoming work and the [open issues](https://gi
 
 Issues, PRs, and bug reports welcome. The codebase is intentionally tiny:
 
-- `bin/translate.mjs` (≈ 1,410 lines) — the translation engine
+- `bin/translate.mjs` (≈ 1,750 lines) — the translation engine
 - `bin/formats/` — one module per catalog format (JSON, ARB, YAML, `.properties`)
 - `bin/providers/` — one small module per wire format (Anthropic, OpenAI Responses, OpenAI-compatible Chat Completions, Gemini) plus the preset list
 - `bin/helpers.mjs` — pure helpers

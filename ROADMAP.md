@@ -2,7 +2,7 @@
 
 Public plan for what's shipped, what's queued, and what we deliberately won't build. Issues and discussions welcome — [open one](https://github.com/ffcabbar/autoglot/issues).
 
-## Now — v0.8.0 ✅
+## Now — v0.9.0 ✅
 
 - `autoglot` translation engine
   - Anthropic Claude with forced tool use (structured output), the default provider
@@ -14,6 +14,7 @@ Public plan for what's shipped, what's queued, and what we deliberately won't bu
   - Gemini (forced function calling)
 - File formats: JSON, Flutter ARB, YAML and Java `.properties`, one file per locale, with a `[locale]` file name pattern (`files`) and a `locales` list
 - One directory per locale with one catalog file each — `[locale]` as a directory name in `files` (`"files": "locales/[locale]/translation.json"`), for every format
+- Several files per locale, one per namespace — `[namespace]` as the file name in `files` (`"files": "public/locales/[locale]/[namespace].json"`), for every format, with one lock file per namespace (`translate.[namespace].lock`)
 - `autoglot --adopt` — record the translations a project already has as current in the lock file, with no provider request, so the first run sends only what is missing
 - `autoglot init` — interactive scaffold for 6 frameworks (Next.js App + Pages Router, Expo, React Native, Vite + React, Vue / Nuxt)
 - `autoglot init --locales=de,pt-BR` — unattended setup (CI / Codespaces / Replit scaffolding)
@@ -26,8 +27,8 @@ Public plan for what's shipped, what's queued, and what we deliberately won't bu
 
 ## Next
 
-- [x] Several files per locale (one per namespace: `locales/de/common.json` and `locales/de/footer.json`) — `"files": "public/locales/[locale]/[namespace].json"`, one lock file per namespace (unreleased)
-- [ ] More formats: PO, `.strings` / `.xcstrings`, Android XML
+- [ ] More formats: PO, `.strings` / `.xcstrings`, Android XML, XLIFF
+- [ ] Namespaces in subdirectories of a locale directory (`locales/en/admin/users.json`) and the file name form `locales/[namespace].[locale].json`
 - [ ] Built-in prices for non-Anthropic models (today: set `pricing` in the config)
 - [ ] Provider-fallback chain
 
