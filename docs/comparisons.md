@@ -14,9 +14,9 @@ Plain-English comparison so people choosing between tools can pick fast. Pasteab
 | What you run | `npx autoglot` and nothing else | A Next.js app on your own Vercel account with a Postgres database, plus the CLI |
 | Setup | Set your provider key (`ANTHROPIC_API_KEY` by default), run the CLI | Deploy the app, turn on Deployment Protection, `languine login --url <your deployment>`, `languine init` |
 | Credentials | Your provider API key | A `LANGUINE_API_KEY` you choose at deploy time; model calls go through Vercel AI Gateway |
-| Source size | ~4,000 lines across 25 `.mjs` files in `bin/` | Monorepo: web app, CLI, Action, SDK |
+| Source size | ~7,800 lines across 32 `.mjs` files in `bin/` | Monorepo: web app, CLI, Action, SDK |
 | npm dependencies | 0 | 30 in the CLI package |
-| File formats | JSON, ARB, YAML (a documented subset), Java `.properties`; one file per locale | 17 parsers (JSON, YAML, PO, XLIFF, Xcode strings, Android XML, ARB, Markdown/MDX, ...) |
+| File formats | JSON, ARB, YAML (a documented subset), Java `.properties`; one file per locale, or several files per locale (one per namespace) | 17 parsers (JSON, YAML, PO, XLIFF, Xcode strings, Android XML, ARB, Markdown/MDX, ...) |
 | Lock file | YAML, md5 per source key | YAML, md5 per source key, grouped by file |
 | Provider | Anthropic by default. OpenAI, Gemini, xAI, DeepSeek, OpenRouter, Groq, Mistral, Together AI, Ollama and OpenAI-compatible endpoints are selectable | One configurable model through Vercel AI Gateway (default `openai/gpt-4.1`) |
 | GitHub Action | yes, runs the CLI in the job | yes, sends strings to your deployment |
