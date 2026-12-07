@@ -325,7 +325,12 @@ export function checkNamespacePattern(setting, pattern) {
   if (!name.includes(NAMESPACE_PLACEHOLDER)) throw new Error(`${setting} (${pattern}) has ${NAMESPACE_PLACEHOLDER} in a directory name. ${NAMESPACE_RULE}.`);
   if (name.includes(LOCALE_PLACEHOLDER)) throw new Error(`${setting} (${pattern}) has ${LOCALE_PLACEHOLDER} and ${NAMESPACE_PLACEHOLDER} in one file name, which is not supported yet. ${NAMESPACE_RULE}.`);
   if (basename(name, extname(name)) !== NAMESPACE_PLACEHOLDER) throw new Error(`${setting} (${pattern}) has ${NAMESPACE_PLACEHOLDER} as part of the file name ${name}. ${NAMESPACE_RULE}.`);
-  if (segments[segments.length - 2] !== LOCALE_PLACEHOLDER) throw new Error(`${setting} (${pattern}) does not have ${NAMESPACE_PLACEHOLDER} directly inside the ${LOCALE_PLACEHOLDER} directory. ${NAMESPACE_RULE}.`);
+  // A directory name with more than [locale] in it ([locale].lproj).
+  const parent = segments[segments.length - 2] ?? "";
+  if (parent !== LOCALE_PLACEHOLDER && parent.includes(LOCALE_PLACEHOLDER)) {
+    throw new Error(`${setting} (${pattern}) has ${NAMESPACE_PLACEHOLDER} inside the directory ${parent}, but several files per locale need ${LOCALE_PLACEHOLDER} as the whole directory name, as in ${NAMESPACE_FORM}.${parent === LPROJ_DIRECTORY ? ` For Apple .strings, give each table a config of its own, as in "files": "MyApp/${LPROJ_DIRECTORY}/Localizable.strings".` : ""}`);
+  }
+  if (parent !== LOCALE_PLACEHOLDER) throw new Error(`${setting} (${pattern}) does not have ${NAMESPACE_PLACEHOLDER} directly inside the ${LOCALE_PLACEHOLDER} directory. ${NAMESPACE_RULE}.`);
   return true;
 }
 

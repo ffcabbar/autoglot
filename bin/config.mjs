@@ -264,8 +264,8 @@ function namespacePaths(args, cwd, configPath, config, filesSetting, rawFiles, s
   };
 }
 
-// An Apple .strings source in an Xcode .lproj directory (MyApp/en.lproj/)
-// with no "files" would be read in the default layout, where every locale is
+// An Apple .strings source in an Xcode .lproj directory (MyApp/en.lproj/,
+// or a directory inside one) with no "files" would be read in the default layout, where every locale is
 // <messagesDir>/<locale>.strings: no target would be found, and `add` would
 // create files Xcode never reads. Throws a one-line error that gives the
 // "files" value to use, built from the source as written. `setting` names
@@ -273,8 +273,12 @@ function namespacePaths(args, cwd, configPath, config, filesSetting, rawFiles, s
 function checkLprojSource(setting, value) {
   if (typeof value !== "string" || extname(value).toLowerCase() !== ".strings") return;
   const parts = value.split(/([\\/])/);
-  if (parts.length < 3 || !/.\.lproj$/i.test(parts[parts.length - 3])) return;
-  parts[parts.length - 3] = `${LOCALE_PLACEHOLDER}.lproj`;
+  // The .lproj directory nearest the file: parts alternate between names and
+  // separators, and the last name is the file's.
+  let at = parts.length - 3;
+  while (at >= 0 && !/.\.lproj$/i.test(parts[at])) at -= 2;
+  if (at < 0) return;
+  parts[at] = `${LOCALE_PLACEHOLDER}.lproj`;
   const pattern = parts.join("");
   throw new Error(setting === "--source"
     ? `--source (${value}) is in an .lproj directory, but "files" is not set. Pass --files=${pattern} (in the Action, the files input), or set "files" in the config, so that each locale's file is found in its own .lproj directory.`
