@@ -282,6 +282,11 @@ export function namespaceAdoptHints(layout) {
 }
 
 const PATTERN_EXAMPLES = `for example "lib/l10n/app_${LOCALE_PLACEHOLDER}.arb" or "locales/${LOCALE_PLACEHOLDER}/common.json"`;
+// A "source" with one of these extensions and no "files" stops every command
+// instead of being read as JSON, as a source whose extension names no format
+// is: these are catalogs autoglot does not read (yet), and JSON.parse
+// accepts an .xcstrings String Catalog.
+const NOT_JSON_SOURCES = [".xcstrings", ".stringsdict", ".po", ".pot", ".xml", ".xlf", ".xliff"];
 // The one place [namespace] may take in "files".
 const NAMESPACE_FORM = `"public/locales/${LOCALE_PLACEHOLDER}/${NAMESPACE_PLACEHOLDER}.json"`;
 const NAMESPACE_RULE = `${NAMESPACE_PLACEHOLDER} must be the whole file name, directly inside the ${LOCALE_PLACEHOLDER} directory, as in ${NAMESPACE_FORM}`;
@@ -334,9 +339,11 @@ export function checkNamespaceToken(setting, value) {
 
 // Validates a "files" pattern and returns its parts. Throws a one-line error.
 // With [locale] in the file name: { dir, prefix, suffix }. With [locale] as
-// a directory name: { dir, prefix: "", suffix: "", rest }, where `dir` holds
-// the locale directories and `rest` lists the path segments from a locale
-// directory down to the catalog file (["common.json"]).
+// a directory name: { dir, prefix, suffix, rest }, where `dir` holds the
+// locale directories, `prefix` and `suffix` are the fixed text around the
+// locale in their names ("" and ".lproj" for "[locale].lproj", "" and ""
+// otherwise) and `rest` lists the path segments from a locale directory down
+// to the catalog file (["common.json"]).
 export function parsePattern(pattern) {
   if (typeof pattern !== "string" || !pattern) throw new Error('"files" must be a path with one [locale] placeholder, for example "lib/l10n/app_[locale].arb".');
   const name = basename(pattern);
@@ -357,17 +364,31 @@ export function parsePattern(pattern) {
   return { dir: dirname(pattern), prefix: name.slice(0, at), suffix };
 }
 
+// Xcode's directory of one locale's resources.
+const LPROJ_DIRECTORY = `${LOCALE_PLACEHOLDER}.lproj`;
+
 // One directory per locale: [locale] is a whole directory name, and the rest
-// of the pattern is the fixed path of the catalog file inside it.
+// of the pattern is the fixed path of the catalog file inside it. The one
+// directory name with more than the locale in it is Xcode's
+// "[locale].lproj", for Apple .strings files. Anything else around the
+// locale (Android's "values-[locale]") is refused: a locale directory of
+// another tool is not just a locale code with fixed text around it.
 function localeDirectoryPattern(pattern, name) {
   const rest = [name];
   let at = dirname(pattern);
-  while (basename(at) !== LOCALE_PLACEHOLDER) {
-    if (basename(at).includes(LOCALE_PLACEHOLDER) || dirname(at) === at) {
-      throw new Error(`"files" (${pattern}) has ${LOCALE_PLACEHOLDER} inside the directory name ${basename(at)}. As a directory, ${LOCALE_PLACEHOLDER} must be the whole name, as in "locales/${LOCALE_PLACEHOLDER}/common.json".`);
-    }
+  while (!basename(at).includes(LOCALE_PLACEHOLDER)) {
+    if (dirname(at) === at) break;
     rest.unshift(basename(at));
     at = dirname(at);
+  }
+  if (basename(at) !== LOCALE_PLACEHOLDER) {
+    // An unsupported extension is the more useful error.
+    const format = basename(at) === LPROJ_DIRECTORY ? formatForFile(pattern) : null;
+    if (format?.name !== "strings") {
+      throw new Error(`"files" (${pattern}) has ${LOCALE_PLACEHOLDER} inside the directory name ${basename(at)}. As a directory, ${LOCALE_PLACEHOLDER} must be the whole name, as in "locales/${LOCALE_PLACEHOLDER}/common.json", except for Apple .strings files in "${LPROJ_DIRECTORY}" directories, as in "MyApp/${LPROJ_DIRECTORY}/Localizable.strings".`);
+    }
+    formatForFile(pattern);
+    return { dir: dirname(at), prefix: "", suffix: ".lproj", rest };
   }
   formatForFile(pattern);
   return { dir: dirname(at), prefix: "", suffix: "", rest };
@@ -622,7 +643,10 @@ function fileLayout({ source, messagesDir, files = null, locales = null, pattern
   try {
     format = formatForFile(files ?? source);
   } catch (error) {
-    if (files) throw error;
+    // Except for catalogs of other tools that JSON.parse may well accept
+    // (an .xcstrings String Catalog is JSON), or that a later version may
+    // read in their own format: taken for JSON, their keys would be junk.
+    if (files || NOT_JSON_SOURCES.includes(extname(source).toLowerCase())) throw error;
     unknownExtension = true;
   }
   // The layout autoglot has always had. Nothing about it may change.
@@ -636,6 +660,19 @@ function fileLayout({ source, messagesDir, files = null, locales = null, pattern
     : { dir: messagesDir, prefix: "", suffix: legacyJson ? ".json" : extname(source) });
   // One directory per locale (public/locales/[locale]/common.json).
   const localeDirs = rest !== null;
+  // With one directory per locale, the fixed text around the locale in the
+  // directory names: ".lproj" in Xcode's MyApp/de.lproj/. None otherwise.
+  const affixed = localeDirs && (prefix !== "" || suffix !== "");
+  const localeDirectory = affixed ? (locale) => `${prefix}${locale}${suffix}` : (locale) => locale;
+  // The locale part of a directory name, or null when the name does not have
+  // the fixed text around it.
+  const localePart = affixed
+    ? (name) => (name.length > prefix.length + suffix.length && name.startsWith(prefix) && name.endsWith(suffix) ? name.slice(prefix.length, name.length - suffix.length) : null)
+    : (name) => name;
+  // Xcode's Base.lproj holds the base localization, which is never a target.
+  if (affixed && locales?.some((entry) => entry.toLowerCase() === "base")) {
+    throw new Error(`"locales" lists Base, but ${localeDirectory("Base")} is Xcode's base localization, never a target. Remove it from "locales"; to translate from it, set "source" to its file.`);
+  }
   // A new file also gets the usual letter case: fr-ca becomes fr_CA or fr-CA,
   // zh-hans-cn becomes zh_Hans_CN. Existing files keep their own spelling.
   const cased = (locale) => locale.split(/([-_])/).map((part, index) => (index === 0 ? part.toLowerCase()
@@ -643,11 +680,12 @@ function fileLayout({ source, messagesDir, files = null, locales = null, pattern
       : /^[A-Za-z]{2}$/.test(part) ? part.toUpperCase() : part)).join("");
   // A new locale directory of JSON catalogs is spelled as i18next and
   // next-i18next spell it (pt-BR). A JSON file name keeps the given separator.
+  // Xcode names .lproj directories with a hyphen (pt-BR.lproj, zh-Hans.lproj).
   const spell = (locale) => (legacyJson ? locale
     : format.name === "arb" || format.name === "properties" ? cased(locale).replaceAll("-", "_")
-      : format.name === "yaml" || (localeDirs && format.name === "json") ? cased(locale).replaceAll("_", "-") : cased(locale));
+      : format.name === "yaml" || format.name === "strings" || (localeDirs && format.name === "json") ? cased(locale).replaceAll("_", "-") : cased(locale));
   const pathFor = localeDirs
-    ? (locale) => join(dir, locale, ...rest)
+    ? (locale) => join(dir, localeDirectory(locale), ...rest)
     : (locale) => join(dir, `${prefix}${locale}${suffix}`);
   // Whether a catalog file is there. A locale directory that holds no such
   // file (or a file where a directory should be) is not a catalog.
@@ -713,10 +751,10 @@ function fileLayout({ source, messagesDir, files = null, locales = null, pattern
     if (!existsSync(dir)) return spell(locale);
     if (localeDirs) {
       if (directoryName) return directoryName(locale);
-      const entries = readdirSync(dir).filter((name) => sameLocale(name, locale));
+      const entries = readdirSync(dir).map(localePart).filter((name) => name !== null && sameLocale(name, locale));
       const catalogs = unique(entries.filter((name) => present(pathFor(name))));
       if (catalogs.length) return catalogs[0];
-      const directories = entries.filter((name) => isDirectory(join(dir, name)));
+      const directories = entries.filter((name) => isDirectory(join(dir, localeDirectory(name))));
       return directories.length === 1 ? directories[0] : spell(locale);
     }
     const candidates = unique(readdirSync(dir).map((name) => {
@@ -725,14 +763,15 @@ function fileLayout({ source, messagesDir, files = null, locales = null, pattern
     }).filter((name) => name !== null && sameLocale(name, locale)));
     return candidates[0] ?? spell(locale);
   };
-  // With one directory per locale: the directory name of a path that ends
-  // like a catalog of the pattern (".../en/common.json" gives "en"), or null.
-  // A source file kept outside the pattern (shared/locales/en/common.json)
-  // still names its locale this way, as a file name does in the other layouts.
+  // With one directory per locale: the locale of a path that ends like a
+  // catalog of the pattern (".../en/common.json" and ".../en.lproj/x.strings"
+  // give "en"), or null. A source file kept outside the pattern
+  // (shared/locales/en/common.json) still names its locale this way, as a
+  // file name does in the other layouts.
   const directoryOf = (path) => {
     const tail = [];
     for (let at = path, index = 0; index <= rest.length; index++, at = dirname(at)) tail.unshift(basename(at));
-    return rest.every((part, index) => tail[index + 1] === part) ? tail[0] : null;
+    return rest.every((part, index) => tail[index + 1] === part) ? localePart(tail[0]) : null;
   };
   // It names the source locale when the source file is in the pattern, or
   // when that locale has a directory next to the targets (the copy that
@@ -743,7 +782,7 @@ function fileLayout({ source, messagesDir, files = null, locales = null, pattern
     if (name === null || !isLocaleName(name)) return null;
     if (pathFor(name).toLowerCase() === source.toLowerCase()) return name;
     try {
-      return existsSync(dir) && readdirSync(dir).some((entry) => sameLocale(entry, name) && isDirectory(join(dir, entry))) ? name : null;
+      return existsSync(dir) && readdirSync(dir).some((entry) => localePart(entry) !== null && sameLocale(localePart(entry), name) && isDirectory(join(dir, entry))) ? name : null;
     } catch {
       return null;
     }
@@ -761,14 +800,17 @@ function fileLayout({ source, messagesDir, files = null, locales = null, pattern
     spell,
     resolveName,
     dir,
+    // The fixed text around the locale in a file name (app_[locale].arb), or
+    // with one directory per locale in a directory name ([locale].lproj).
     prefix,
     suffix,
     // True with one directory per locale; then `rest` is the path segments
     // from a locale directory to its catalog file (["common.json"]).
     localeDirs,
     rest,
-    // For messages: "app_[locale].arb", or "[locale]/common.json".
-    pattern: localeDirs ? join(LOCALE_PLACEHOLDER, ...rest) : `${prefix}${LOCALE_PLACEHOLDER}${suffix}`,
+    // For messages: "app_[locale].arb", "[locale]/common.json" or
+    // "[locale].lproj/Localizable.strings".
+    pattern: localeDirs ? join(localeDirectory(LOCALE_PLACEHOLDER), ...rest) : `${prefix}${LOCALE_PLACEHOLDER}${suffix}`,
     // The source's own locale never depends on the "locales" list of targets.
     sourceLocale: legacyJson ? basename(source, ".json") : localeDirs ? sourceDirectoryLocale() : sourceLocaleOf(basename(source)),
     pathFor,
@@ -790,7 +832,7 @@ function fileLayout({ source, messagesDir, files = null, locales = null, pattern
       if (!localeDirs) return null;
       try {
         for (let index = 0; index <= rest.length; index++) {
-          const path = join(dir, locale, ...rest.slice(0, index));
+          const path = join(dir, localeDirectory(locale), ...rest.slice(0, index));
           const entry = lstatSync(path, { throwIfNoEntry: false });
           if (!entry) return null;
           const target = entry.isSymbolicLink() ? statSync(path, { throwIfNoEntry: false }) : entry;

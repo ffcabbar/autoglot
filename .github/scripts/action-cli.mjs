@@ -74,11 +74,11 @@ if (process.argv[2] === "stage") {
   const files = !existsSync(messagesDir) ? []
     : layout.localeDirs
       // One directory per locale: the catalog file in each directory named
-      // after a locale. Only real directories and files: git cannot stage a
-      // path through a symbolic link.
+      // after a locale (de/, or de.lproj/ for Xcode). Only real directories
+      // and files: git cannot stage a path through a symbolic link.
       ? readdirSync(messagesDir, { withFileTypes: true })
         .filter((entry) => entry.isDirectory() && layout.localeOf(entry.name) !== null && inLocaleDirectory(entry.name))
-        .map((entry) => entry.name)
+        .map((entry) => layout.localeOf(entry.name))
         .filter((locale) => !layout.isSource(locale, source) && isCatalog(layout.pathFor(locale), locale))
         .map((locale) => layout.pathFor(locale))
       : readdirSync(messagesDir, { withFileTypes: true })

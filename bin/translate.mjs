@@ -63,7 +63,7 @@ import {
 } from "./helpers.mjs";
 import { resolvePaths } from "./config.mjs";
 import { blockedMessage, catalogLayout, excludedNote, isForeignTarget, isLocaleName, leftoverLock, nestedDirectoriesNote, noTargetsMessage, orphansNote, emptyLockFile, unrecordedTargets } from "./catalogs.mjs";
-import { CatalogError, SUPPORTED_EXTENSIONS, holdsJson, readCatalog } from "./formats/index.mjs";
+import { CatalogError, SUPPORTED_EXTENSIONS, catalogBytes, holdsJson, readCatalog, untranslatedNote } from "./formats/index.mjs";
 import { json as JSON_FORMAT } from "./formats/json.mjs";
 import { sameLocale } from "./formats/shared.mjs";
 import { GENERIC_KEY_ENV, ProviderError, providerHelpLines, requireApiKey, resolveProvider } from "./providers/index.mjs";
@@ -553,6 +553,10 @@ function planCatalog(ctx) {
     : "";
 
   console.log(`[translate] ${ctx.namespace ?? "source"}: ${newDelta.length} new keys, ${changedDelta.length} modified (${newDelta.length + changedDelta.length} total delta)`);
+  // A Localizable.stringsdict next to the source is left alone. With several
+  // files per locale it is one of the files that are not namespaces.
+  const untranslated = ctx.namespace === null ? untranslatedNote(FORMAT, ctx.sourceFile, displayPath) : "";
+  if (untranslated) console.log(`[translate] ${untranslated}`);
   // When the format looks to be what stopped translation, that is said
   // instead of suggesting `autoglot add`.
   const strandedNote = targets.length ? "" : strandedCatalogsNote(ctx, lock, source, sourceMeta);
@@ -590,7 +594,7 @@ function planCatalog(ctx) {
 
   return {
     ctx, source, sourceMeta, sourceFlat, lock, discovered, selected, targets, foreign, sourceForLocale, sourceHashes,
-    newDelta, changedDelta, removed, unreadable, skippedFiles, notAdopted, plans, unreadableNote, strandedNote, sortOutUnselected,
+    newDelta, changedDelta, removed, unreadable, skippedFiles, notAdopted, plans, unreadableNote, strandedNote, sortOutUnselected, untranslated,
   };
 }
 
@@ -599,7 +603,7 @@ async function run(ctx) {
   const unit = planCatalog(ctx);
   const {
     lock, sourceFlat, sourceHashes, sourceForLocale, notAdopted, skippedFiles, unreadable, discovered, selected, foreign, targets,
-    newDelta, changedDelta, removed, plans, unreadableNote, strandedNote, sortOutUnselected,
+    newDelta, changedDelta, removed, plans, unreadableNote, strandedNote, sortOutUnselected, untranslated,
   } = unit;
 
   if (ADOPT) {
@@ -657,6 +661,7 @@ async function run(ctx) {
     modifiedKeys: changedDelta.length,
     skippedFiles,
     warning: strandedNote,
+    notes: untranslated ? [untranslated] : [],
   });
   console.log("[translate] ──────────────────────────────────────");
   console.log(summary.stdout);
@@ -866,7 +871,8 @@ async function translateUnits(units, dryRun) {
       const text = serializeCatalog(merged, { meta: existingMeta, sourceMeta, locale }, ctx.label(locale));
       // One directory per locale: a new locale gets its directory now.
       if (ctx.layout.localeDirs) mkdirSync(dirname(targetPath), { recursive: true });
-      writeFileSync(targetPath, text);
+      // In the target's own encoding where the format has a choice.
+      writeFileSync(targetPath, catalogBytes(FORMAT, text, existingMeta));
     };
     if (keysToTranslate.length === 0) {
       if (!hasOrphans) {

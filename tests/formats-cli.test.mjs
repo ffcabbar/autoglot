@@ -401,10 +401,14 @@ test("a pattern with several files per locale, or an unknown file type, stops be
   let result = failed(p.run(["--files=locales/[locale]/*.json", "--dry-run"]));
   assert.equal(result.stderr, '[translate] "files" (locales/[locale]/*.json) contains a wildcard (*). Name the files with placeholders instead: [locale] in the file name or as a directory name, for example "lib/l10n/app_[locale].arb" or "locales/[locale]/common.json", and for several files per locale [namespace] as the file name, as in "public/locales/[locale]/[namespace].json".\n');
   result = failed(p.run(["--files=res/strings_[locale].xml", "--dry-run"]));
-  assert.match(result.stderr, /^\[translate\] Unsupported catalog file type "\.xml" \(.*strings_\[locale\]\.xml\)\. Supported: \.json, \.arb, \.yaml, \.yml, \.properties\.\n$/);
+  assert.match(result.stderr, /^\[translate\] Unsupported catalog file type "\.xml" \(.*strings_\[locale\]\.xml\)\. Supported: \.json, \.arb, \.yaml, \.yml, \.properties, \.strings\.\n$/);
   // Without a pattern, a source with any other extension is JSON, as it always was.
+  p.write("res/strings.txt", "<resources/>");
+  result = failed(p.run(["--source=res/strings.txt", "--messages-dir=res", "--dry-run"]));
+  assert.match(result.stderr, /^\[translate\] .*strings\.txt was read as JSON because its file extension names no supported format \(\.json, \.arb, \.yaml, \.yml, \.properties, \.strings\)\.\n[^]*SyntaxError/);
+  // Except for catalogs of other tools, which stop the run before anything is read.
   result = failed(p.run(["--source=res/strings.xml", "--messages-dir=res", "--dry-run"]));
-  assert.match(result.stderr, /^\[translate\] .*strings\.xml was read as JSON because its file extension names no supported format \(\.json, \.arb, \.yaml, \.yml, \.properties\)\.\n[^]*SyntaxError/);
+  assert.match(result.stderr, /^\[translate\] Unsupported catalog file type "\.xml" \(.*strings\.xml\)\. Supported: \.json, \.arb, \.yaml, \.yml, \.properties, \.strings\.\n$/);
   p.write("translate.config.json", JSON.stringify({ files: "lib/app_[locale].arb", messagesDir: "messages" }));
   assert.match(failed(p.run(["--dry-run"])).stderr, /name different directories\. Remove "messagesDir"/);
   p.write("translate.config.json", JSON.stringify({ source: "lib/app_en.arb", messagesDir: "lib" }));

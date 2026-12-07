@@ -72,8 +72,10 @@ export async function run(args = []) {
     if (paths.namespaced) {
       throw new Error(`extract does not support several files per locale yet: "files" (${paths.files}) has a source file per namespace.`);
     }
-    // --write merges candidates as JSON. Never do that to another format.
-    if (opts.write && [".arb", ".yaml", ".yml", ".properties"].includes(extname(paths.source).toLowerCase())) {
+    // --write merges candidates as JSON. Never do that to another format,
+    // nor to a catalog of another tool that JSON.parse may accept (an
+    // .xcstrings String Catalog is JSON).
+    if (opts.write && [".arb", ".yaml", ".yml", ".properties", ".strings", ".xcstrings", ".stringsdict", ".po", ".pot", ".xml", ".xlf", ".xliff"].includes(extname(paths.source).toLowerCase())) {
       throw new Error(`extract --write merges into JSON catalogs only; ${relative(cwd, paths.source) || paths.source} is not JSON. Run extract without --write and add the strings by hand.`);
     }
   } catch (error) {
