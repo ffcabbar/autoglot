@@ -1,0 +1,4 @@
+{
+  "files": "locales/[locale]/translation.json",
+  "lockFile": "translate.lock"
+}

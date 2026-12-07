@@ -500,12 +500,16 @@ describe("catalog file naming", () => {
     assert.deepEqual(["messages_de.properties", "messages.properties", "messages_de_DE.properties"].map(java.localeOf), ["de", null, "de_DE"]);
   });
 
-  test("a pattern is refused when the placeholder is missing, repeated or in a directory", () => {
-    assert.throws(() => parsePattern("locales/[locale]/common.json"), {
-      message: '"files" (locales/[locale]/common.json) has [locale] in a directory name. One directory per locale is not supported yet: [locale] must be in the file name.',
+  test("a pattern is refused when the placeholder is missing or repeated", () => {
+    assert.throws(() => parsePattern("res/values-[locale]/strings_[locale].properties"), {
+      message: '"files" (res/values-[locale]/strings_[locale].properties) has [locale] in a directory name and in the file name. Use it once, in one of the two, for example "lib/l10n/app_[locale].arb" or "locales/[locale]/common.json".',
     });
-    assert.throws(() => parsePattern("res/values-[locale]/strings_[locale].properties"), { message: '"files" (res/values-[locale]/strings_[locale].properties) must contain [locale] exactly once, in the file name.' });
-    assert.throws(() => parsePattern("lib/l10n/app_en.arb"), { message: '"files" (lib/l10n/app_en.arb) needs a [locale] placeholder in the file name, for example "lib/l10n/app_[locale].arb".' });
+    assert.throws(() => parsePattern("lib/l10n/app_[locale]_[locale].arb"), {
+      message: '"files" (lib/l10n/app_[locale]_[locale].arb) must contain [locale] exactly once: in the file name or as one directory name, for example "lib/l10n/app_[locale].arb" or "locales/[locale]/common.json".',
+    });
+    assert.throws(() => parsePattern("lib/l10n/app_en.arb"), {
+      message: '"files" (lib/l10n/app_en.arb) needs a [locale] placeholder in the file name or as a directory name, for example "lib/l10n/app_[locale].arb" or "locales/[locale]/common.json".',
+    });
     assert.throws(() => parsePattern("l10n/[locale]"), { message: '"files" (l10n/[locale]) must end with a file extension after [locale].' });
     assert.throws(() => parsePattern("l10n/[locale].po"), /Unsupported catalog file type "\.po"/);
     assert.deepEqual(parsePattern(join("lib", "l10n", "app_[locale].arb")), { dir: join("lib", "l10n"), prefix: "app_", suffix: ".arb" });
@@ -528,7 +532,7 @@ describe("catalog file naming", () => {
     paths = config({ source: "messages/en.json", messagesDir: "messages" })();
     assert.deepEqual([paths.source, paths.messagesDir, paths.files], [join(dir, "messages/en.json"), join(dir, "messages"), null]);
     // The --files flag is checked the same way and resolves against the working directory.
-    assert.throws(() => resolvePaths({ files: "locales/[locale]/common.json" }, dir), /\[locale\] in a directory name/);
+    assert.throws(() => resolvePaths({ files: "locales/[locale]/common.json" }, dir), /"files" \(.*common\.json\) and "messagesDir" \(.*messages\) name different directories\. Remove "messagesDir": with "files", the directory is the pattern's, the one that holds the \[locale\] directories \(.*locales\)\.$/);
     assert.throws(() => resolvePaths({ files: "lib/l10n/app_[locale].arb" }, dir), /name different directories/);
     assert.throws(() => resolvePaths({ files: true }, dir), /"files" must be a path/);
   });

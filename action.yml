@@ -24,7 +24,7 @@ inputs:
     description: 'Directory containing your locale files.'
     required: false
   files:
-    description: 'Catalog path pattern with one [locale] placeholder in the file name, for example lib/l10n/app_[locale].arb. Replaces messages-dir. Defaults to "files" in translate.config.json.'
+    description: 'Catalog path pattern with one [locale] placeholder in the file name, for example lib/l10n/app_[locale].arb, or as a directory name, for example public/locales/[locale]/common.json. Replaces messages-dir. Defaults to "files" in translate.config.json.'
     required: false
   lock-file:
     description: 'Path to the translation lock file.'

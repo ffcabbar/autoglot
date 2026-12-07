@@ -1,0 +1,15 @@
+{
+  "nav": {
+    "home": "Home",
+    "pricing": "Pricing"
+  },
+  "hero": {
+    "title": "Ship your app in every language",
+    "cta": "Start free trial"
+  },
+  "greeting": "Hello, {{name}}!",
+  "cart": {
+    "items_one": "{{count}} item",
+    "items_other": "{{count}} items"
+  }
+}

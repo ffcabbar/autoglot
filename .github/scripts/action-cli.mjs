@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync, readdirSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { catalogLayout, isForeignTarget } from "../../bin/catalogs.mjs";
@@ -55,19 +55,37 @@ if (process.argv[2] === "stage") {
     process.exit(1);
   }
   const { source, messagesDir, lockFile } = paths;
-  const files = existsSync(messagesDir)
-    ? readdirSync(messagesDir, { withFileTypes: true })
-      .filter((entry) => entry.isFile() && layout.localeOf(entry.name) !== null)
-      .map((entry) => join(messagesDir, entry.name))
-      .filter((path) => path !== source)
-      .filter(isCatalog)
-    : [];
+  const files = !existsSync(messagesDir) ? []
+    : layout.localeDirs
+      // One directory per locale: the catalog file in each directory named
+      // after a locale. Only real directories and files: git cannot stage a
+      // path through a symbolic link.
+      ? readdirSync(messagesDir, { withFileTypes: true })
+        .filter((entry) => entry.isDirectory() && layout.localeOf(entry.name) !== null && inLocaleDirectory(entry.name))
+        .map((entry) => entry.name)
+        .filter((locale) => !layout.isSource(locale, source) && isCatalog(layout.pathFor(locale), locale))
+        .map((locale) => layout.pathFor(locale))
+      : readdirSync(messagesDir, { withFileTypes: true })
+        .filter((entry) => entry.isFile() && layout.localeOf(entry.name) !== null)
+        .map((entry) => join(messagesDir, entry.name))
+        .filter((path) => path !== source)
+        .filter((path) => isCatalog(path));
+  function inLocaleDirectory(name) {
+    try {
+      return layout.rest.every((part, index) => {
+        const entry = lstatSync(join(messagesDir, name, ...layout.rest.slice(0, index + 1)));
+        return index === layout.rest.length - 1 ? entry.isFile() : entry.isDirectory();
+      });
+    } catch {
+      return false;
+    }
+  }
   // The run skips a file that only looks like a catalog by its name (see
   // isForeignTarget). Such a file is not staged either.
-  function isCatalog(path) {
+  function isCatalog(path, directoryLocale) {
     if (layout.legacyJson || layout.allowlist) return true;
     try {
-      const locale = layout.localeOf(path.slice(messagesDir.length + 1));
+      const locale = directoryLocale ?? layout.localeOf(path.slice(messagesDir.length + 1));
       const sourceCatalog = readCatalog(layout.format, source, { locale: layout.sourceLocale });
       const lock = existsSync(lockFile) ? parseLockYaml(readFileSync(lockFile, "utf8")) : { hashes: {} };
       return !isForeignTarget({ format: layout.format, locale, target: readCatalog(layout.format, path, { locale }), source: sourceCatalog, lock });

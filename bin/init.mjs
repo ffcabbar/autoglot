@@ -386,7 +386,7 @@ export async function run(argv = []) {
   } else if (workflowPathsSupported) {
     workflow = workflowFor(root, appDir, {
       sourcePath, targetDir, customCatalogs,
-      ...(layout.legacyJson ? {} : { catalogPrefix: layout.prefix, catalogSuffix: layout.suffix }),
+      ...(layout.legacyJson ? {} : layout.localeDirs ? { catalogRest: layout.rest.join("/") } : { catalogPrefix: layout.prefix, catalogSuffix: layout.suffix }),
       ...workflowKey(provider, opts.baseUrl),
     });
     filesToWrite.push(workflow);

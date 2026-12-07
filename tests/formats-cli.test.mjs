@@ -396,10 +396,10 @@ for (const [format, files, target] of [
 }
 
 // --- layout errors, add, doctor, init, the Action ---------------------------
-test("a pattern with [locale] in a directory, or an unknown file type, stops before anything is read", (t) => {
+test("a pattern with several files per locale, or an unknown file type, stops before anything is read", (t) => {
   const p = project(t, { "locales/en/common.json": { a: "b" }, "res/strings.xml": "<resources/>" });
-  let result = failed(p.run(["--files=locales/[locale]/common.json", "--dry-run"]));
-  assert.match(result.stderr, /^\[translate\] "files" \(.*common\.json\) has \[locale\] in a directory name\. One directory per locale is not supported yet: \[locale\] must be in the file name\.\n$/);
+  let result = failed(p.run(["--files=locales/[locale]/*.json", "--dry-run"]));
+  assert.equal(result.stderr, '[translate] "files" (locales/[locale]/*.json) contains a wildcard (*). Several files per locale are not supported yet: name one file, with [locale] in the file name or as a directory name, for example "lib/l10n/app_[locale].arb" or "locales/[locale]/common.json".\n');
   result = failed(p.run(["--files=res/strings_[locale].xml", "--dry-run"]));
   assert.match(result.stderr, /^\[translate\] Unsupported catalog file type "\.xml" \(.*strings_\[locale\]\.xml\)\. Supported: \.json, \.arb, \.yaml, \.yml, \.properties\.\n$/);
   // Without a pattern, a source with any other extension is JSON, as it always was.

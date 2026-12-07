@@ -11,7 +11,7 @@
 
 import { readFileSync, existsSync, statSync } from "node:fs";
 import { resolve, isAbsolute, dirname, extname, join } from "node:path";
-import { LOCALE_PLACEHOLDER, parseLocaleList, parsePattern } from "./catalogs.mjs";
+import { LOCALE_PLACEHOLDER, checkPatternText, parseLocaleList, parsePattern } from "./catalogs.mjs";
 
 /**
  * Walk up from `cwd` looking for `translate.config.json`. Returns the
@@ -78,7 +78,11 @@ export function loadConfig(configPath) {
   if (parsed.source) out.source = resolveAgainst(baseDir, parsed.source);
   if (parsed.messagesDir) out.messagesDir = resolveAgainst(baseDir, parsed.messagesDir);
   if (parsed.lockFile) out.lockFile = resolveAgainst(baseDir, parsed.lockFile);
-  if (typeof parsed.files === "string" && parsed.files) out.files = resolveAgainst(baseDir, parsed.files);
+  if (typeof parsed.files === "string" && parsed.files) {
+    out.files = resolveAgainst(baseDir, parsed.files);
+    // As written, for the checks that resolving the path would defeat.
+    out.__rawFiles = parsed.files;
+  }
   out.__configDir = baseDir;
   out.__configPath = configPath;
   return out;
@@ -97,8 +101,10 @@ export function loadConfig(configPath) {
  *   source: string, messagesDir: string, lockFile: string, files: string|null
  * }}
  *
- * `files` is the optional catalog path pattern ("lib/l10n/app_[locale].arb").
- * It replaces `messagesDir` (the directory is the pattern's) and, when no
+ * `files` is the optional catalog path pattern ("lib/l10n/app_[locale].arb",
+ * or "public/locales/[locale]/common.json" for one directory per locale).
+ * It replaces `messagesDir` (the directory is the pattern's: for one
+ * directory per locale, the one that holds the locale directories) and, when no
  * `source` is given, names the source file too, with `en` as the locale. A
  * `messagesDir` or `source` that contradicts the pattern is an error, never a
  * silent choice between the two.
@@ -131,9 +137,12 @@ export function resolvePaths(args, cwd = process.cwd()) {
   }
   const files = args.files ? resolveAgainst(cwd, args.files) : config?.files || null;
   if (files) {
+    checkPatternText(args.files ? args.files : config.__rawFiles);
     const pattern = parsePattern(files);
     if (explicitMessagesDir && resolve(explicitMessagesDir) !== resolve(pattern.dir)) {
-      throw new Error(`"files" (${files}) and "messagesDir" (${explicitMessagesDir}) name different directories. Remove "messagesDir": with "files", the directory is the pattern's.`);
+      throw new Error(pattern.rest
+        ? `"files" (${files}) and "messagesDir" (${explicitMessagesDir}) name different directories. Remove "messagesDir": with "files", the directory is the pattern's, the one that holds the ${LOCALE_PLACEHOLDER} directories (${pattern.dir}).`
+        : `"files" (${files}) and "messagesDir" (${explicitMessagesDir}) name different directories. Remove "messagesDir": with "files", the directory is the pattern's.`);
     }
     const explicitSource = args.source ? source : config?.source || null;
     if (explicitSource && extname(explicitSource).toLowerCase() !== extname(files).toLowerCase()) {
