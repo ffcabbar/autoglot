@@ -714,7 +714,7 @@ function fileLayout({ source, messagesDir, files = null, locales = null, pattern
       ? (name) => (name.length > prefix.length + suffix.length && name.startsWith(prefix) && name.endsWith(suffix) ? name.slice(prefix.length, name.length - suffix.length) : null)
       : (name) => name;
   // Xcode's Base.lproj holds the base localization, which is never a target.
-  if (affixed && locales?.some((entry) => entry.toLowerCase() === "base")) {
+  if (affixed && !android && locales?.some((entry) => entry.toLowerCase() === "base")) {
     throw new Error(`"locales" lists Base, but ${localeDirectory("Base")} is Xcode's base localization, never a target. Remove it from "locales"; to translate from it, set "source" to its file.`);
   }
   // A new file also gets the usual letter case: fr-ca becomes fr_CA or fr-CA,
