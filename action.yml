@@ -12,7 +12,7 @@ inputs:
     description: 'Unbound key for a gateway or an openai-compatible endpoint: it is sent to whatever base-url / baseUrl is configured. For a vendor at its own endpoint, pass the vendor variable with env instead (for example OPENAI_API_KEY), which is only ever sent to that vendor.'
     required: false
   provider:
-    description: 'AI provider: anthropic (default), openai, gemini, xai, deepseek, openrouter, groq, mistral, together, ollama, or openai-compatible. Defaults to "provider" in translate.config.json. Providers other than anthropic are verified against simulated responses only.'
+    description: 'AI provider: anthropic (default), openai, gemini, xai, deepseek, openrouter, groq, mistral, together, ollama, or openai-compatible. Defaults to "provider" in translate.config.json.'
     required: false
   base-url:
     description: 'API base URL. Required for provider openai-compatible; overrides the default endpoint of any other provider.'

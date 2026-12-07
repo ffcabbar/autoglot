@@ -110,8 +110,6 @@ Flags
 
 Providers (--provider=<name>, with the API key variable each one reads)
 ${providerHelpLines().join("\n")}
-  Providers other than anthropic are verified against simulated responses
-  only. They have not yet been run against the live APIs.
 
 Environment
   ANTHROPIC_API_KEY           Required when sending translation requests to Anthropic.
