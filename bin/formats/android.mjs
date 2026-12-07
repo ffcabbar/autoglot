@@ -697,13 +697,9 @@ const MARKUP = /<xliff:g\b[^<>]*\/>|<xliff:g\b[^<>]*>[\s\S]*?<\/xliff:g\s*>|<\/?
 //                that is not followed by a letter or digit: %d and %s are,
 //                but not "%-o" in Hungarian "50%-os", "%10d" in Turkish
 //                "%10dan" or "%ig" in German "100%ige"
-//   real         the conversions a format string surely has, in order: the
-//                numbered and relative ones, and those written directly
-//                after the % ("%sの" too), each as { numbered, key }
 function readPrintf(value) {
   const conversions = new Set();
   const certain = [];
-  const real = [];
   // Conversions without the space flag, as written ("%d", "%-o" in "50%-os").
   const written = [];
   let next = 1;
@@ -741,17 +737,18 @@ function readPrintf(value) {
     format = true;
     written.push(whole);
     if (number || relative || (plain && !followed)) certain.push(whole);
-    if (number || relative) real.push({ numbered: true, key });
-    else if (plain) real.push({ numbered: false, key: `%${conversion}` });
   }
-  return { conversions: [...conversions].sort(), percent, format, certain, real, written };
+  return { conversions: [...conversions].sort(), percent, format, certain, written };
 }
 
 // A plain-text source ("Up to 50% off", "100% sure") may be translated with
 // % as the language writes it ("50%-os kedvezmény", "%50lik indirim",
-// "100 % lokal"), but not with what only a format string holds.
-function plainText(from, to) {
-  return to.certain.length ? `source=[] got=[${to.certain.join(",")}] (the source is plain text, not a format string)` : null;
+// "100 % lokal"), but not with what only a format string holds. With
+// `keepPercent` (formatted="false" and %% in the source, which the app shows
+// as written), the translation may hold %% too.
+function plainText(from, to, keepPercent = false) {
+  const certain = keepPercent ? to.certain.filter((item) => item !== "%%") : to.certain;
+  return certain.length ? `source=[] got=[${certain.join(",")}] (the source is plain text, not a format string)` : null;
 }
 
 // A format string must keep its conversions: the same arguments with the
@@ -786,21 +783,6 @@ function formatString(from, to, translation) {
     : `${lists} (the translation's % starts no conversion, and it holds no %% or conversion beside it)`;
 }
 
-// formatted="false": aapt2 does not check the string, and %% is not a
-// percent sign unless the app formats it. Apps still pass such strings to
-// String.format() (aapt2 suggests formatted="false" for "%s %s"), so the
-// conversions the source surely has are kept: the numbered ones as a set,
-// the unnumbered ones in order, as each takes the next argument. A literal %
-// is text on both sides. A source without such conversions is plain text.
-function unformatted(from, to) {
-  if (!from.real.length) return plainText(from, to);
-  const numbered = (reading) => [...new Set(reading.real.filter((item) => item.numbered).map((item) => item.key))].sort().join(",");
-  const unnumbered = (reading) => reading.real.filter((item) => !item.numbered).map((item) => item.key).join(",");
-  if (numbered(from) === numbered(to) && unnumbered(from) === unnumbered(to)) return null;
-  const shown = (reading) => reading.real.map((item) => item.key).join(",");
-  return `source=[${shown(from)}] got=[${shown(to)}] (formatted="false", but the source's own conversions count)`;
-}
-
 // The markup of a value: with the source string's own markup known, its
 // tokens (real elements of the source, nothing that merely looks like a tag:
 // "Press &lt;Ctrl&gt;+S" holds none), else anything that looks like a tag.
@@ -811,8 +793,19 @@ function markupOf(value, tokens) {
 
 // Styling tags Android reads, written as text: a translation that holds one
 // its source does not (as markup or as text) would show "<i>" in the app.
+// They are compared by tag name, start or end, not by their attributes:
+// aapt2 drops the quotes of <a href="#"> in CDATA, and Html.fromHtml() reads
+// <a href=#> and <a href="#"> alike.
 const STYLING = /<\/?(?:a|b|i|u|s|em|strong|big|small|sup|sub|strike|tt|font|annotation|li|ul|ol|br|p|span|xliff:g)\b[^<>]*>/gi;
 const stylingText = (value, tokens) => splitByTokens(String(value), tokens).filter((part) => part.text !== undefined).flatMap((part) => part.text.match(STYLING) ?? []);
+// "<br/>" and "<br />" close themselves; "<a href=https://x.org/>" does not,
+// as an unquoted value takes the "/" in HTML. <br> needs no "/" either.
+const tagName = (tag) => {
+  const [, end, name] = /^<(\/?)([^\s/>]+)/.exec(tag);
+  const lower = name.toLowerCase();
+  const empty = lower !== "br" && /^<[^\s/>]+\/>$|\s\/>$/.test(tag) ? "/" : "";
+  return `<${end}${lower}${empty}>`;
+};
 
 // Inline markup must come back as often as the source has it, and nest:
 // "</b>Speichern<b>" holds the right tags, but no XML file can.
@@ -826,7 +819,7 @@ function checkMarkup(source, translation, tokens) {
   if (!tokens) return null;
   const extraFrom = stylingText(source, tokens);
   const extraTo = stylingText(translation, tokens);
-  if (counted(extraFrom) !== counted(extraTo)) return `source=[${shown([...from, ...extraFrom])}] got=[${shown([...to, ...extraTo])}] (tags that are not markup of the source)`;
+  if (counted(extraFrom.map(tagName)) !== counted(extraTo.map(tagName))) return `source=[${shown([...from, ...extraFrom])}] got=[${shown([...to, ...extraTo])}] (tags that are not markup of the source)`;
   const open = [];
   for (const token of to) {
     if (token.role === "open") open.push(token.name);
@@ -847,7 +840,14 @@ function checkPlaceholders(source, translation, context = {}) {
   if (names(source).join() !== names(translation).join()) return `source=[${names(source).join(",")}] got=[${names(translation).join(",")}]`;
   const from = readPrintf(source);
   const to = readPrintf(translation);
-  if (info && info.formatted === false) return unformatted(from, to);
+  // formatted="false": aapt2 does not check the string, but apps still pass
+  // such strings to String.format() (aapt2 itself suggests formatted="false"
+  // for "%s %s"). A source with a conversion only a format string holds
+  // (%s, %1$s, %<s) is checked as one, % signs included; any other is plain
+  // text, whose %% the translation may keep.
+  if (info && info.formatted === false) {
+    return from.certain.some((item) => item !== "%%") ? formatString(from, to, translation) : plainText(from, to, from.percent);
+  }
   return from.format ? formatString(from, to, translation) : plainText(from, to);
 }
 

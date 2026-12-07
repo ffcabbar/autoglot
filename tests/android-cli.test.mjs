@@ -53,7 +53,7 @@ const EN = `<?xml version="1.0" encoding="utf-8"?>
     <string name="apostrophe">Don\\'t lose your work</string>
     <string name="styled">Tap <b>Save</b> to keep <i>your</i> changes</string>
     <string name="download">Download <xliff:g id="size" example="5 MB">%1$s</xliff:g> now</string>
-    <string name="not_formatted" formatted="false">50% off for %s users</string>
+    <string name="not_formatted" formatted="false">%s invited %s</string>
     <string name="alias">@string/welcome</string>
 
     <plurals name="items">
@@ -275,7 +275,7 @@ test("Android: values directories are adopted, translated with their markup and 
     <string name="apostrophe">[T] Don\\'t lose your work</string>
     <string name="styled">[T] Tap <b>Save</b> to keep <i>your</i> changes</string>
     <string name="download">[T] Download <xliff:g id="size" example="5 MB">%1$s</xliff:g> now</string>
-    <string name="not_formatted" formatted="false">[T] 50% off for %s users</string>
+    <string name="not_formatted" formatted="false">[T] %s invited %s</string>
 
     <plurals name="items">
         <item quantity="one">%d Element</item>
@@ -313,12 +313,12 @@ test("Android: values directories are adopted, translated with their markup and 
   assert.doesNotMatch(p.read("translate.lock"), /quoted/);
 });
 
-test("Android: markup and placeholders are checked, formatted=\"false\" turns printf off", (t) => {
+test("Android: markup and placeholders are checked, formatted=\"false\" strings as format strings when they hold one", (t) => {
   const p = app(t, { files: FILES, locales: ["fr"] });
   const reply = (overrides) => ({ input: {
     welcome: "Bienvenue !", greeting: "Bonjour, %1$s ! Vous avez %2$d nouveaux messages.", apostrophe: "Ne perdez pas votre travail",
     styled: "Touchez <b>Enregistrer</b> pour garder <i>vos</i> modifications", download: 'Télécharger <xliff:g id="size" example="5 MB">%1$s</xliff:g> maintenant',
-    not_formatted: "50 % de réduction pour %s", "planets.0": "Mercure", "planets.1": "Vénus", ...overrides,
+    not_formatted: "%2$s a été invité par %1$s", "planets.0": "Mercure", "planets.1": "Vénus", ...overrides,
   } });
   // A dropped tag fails twice: nothing is written.
   const bad = reply({ styled: "Touchez Enregistrer pour garder vos modifications" });
@@ -330,7 +330,7 @@ test("Android: markup and placeholders are checked, formatted=\"false\" turns pr
   const fr = p.read(`${RES}/values-fr/strings.xml`);
   assert.match(fr, /^<\?xml version="1\.0" encoding="utf-8"\?>\n<resources xmlns:tools="http:\/\/schemas\.android\.com\/tools"\n {4}xmlns:xliff="urn:oasis:names:tc:xliff:document:1\.2">\n/);
   assert.match(fr, /<string name="greeting">Vous avez %2\$d nouveaux messages, %1\$s\.<\/string>/);
-  assert.match(fr, /<string name="not_formatted" formatted="false">50 % de réduction pour %s<\/string>/);
+  assert.match(fr, /<string name="not_formatted" formatted="false">%2\$s a été invité par %1\$s<\/string>/);
   assert.match(fr, /<string name="welcome">Bienvenue !<\/string>/);
   // values-fr/colors.xml is left as it was.
   assert.equal(p.read(`${RES}/values-fr/colors.xml`), '<resources>\n    <color name="accent">#ff0000</color>\n</resources>\n');
@@ -340,7 +340,7 @@ test("Android: placeholders without numbers pass when each keeps its argument, a
   const p = app(t, { files: FILES, locales: ["it"] });
   const reply = (greeting) => ({ input: {
     welcome: "Benvenuto!", greeting, apostrophe: "Non perdere il tuo lavoro", styled: "Tocca <b>Salva</b> per mantenere <i>le tue</i> modifiche",
-    download: 'Scarica <xliff:g id="size" example="5 MB">%1$s</xliff:g> ora', not_formatted: "50% di sconto per %s", "planets.0": "Mercurio", "planets.1": "Venere",
+    download: 'Scarica <xliff:g id="size" example="5 MB">%1$s</xliff:g> ora', not_formatted: "%s ha invitato %s", "planets.0": "Mercurio", "planets.1": "Venere",
   } });
   // %1$s and %2$d written as %s and %d, in that order: the string builds (aapt2 warns), so it is kept.
   passed(p.run([], { replies: [reply("Ciao, %s! Hai %d nuovi messaggi.")] }));
@@ -379,7 +379,7 @@ test("Android: tags that do not nest are retried, not written", (t) => {
   const p = app(t, { files: FILES, locales: ["fr"] });
   const reply = (styled) => ({ input: {
     welcome: "Bienvenue !", greeting: "Bonjour, %1$s ! Vous avez %2$d nouveaux messages.", apostrophe: "Ne perdez pas votre travail", styled,
-    download: 'Télécharger <xliff:g id="size" example="5 MB">%1$s</xliff:g> maintenant', not_formatted: "50 % de réduction pour %s", "planets.0": "Mercure", "planets.1": "Vénus",
+    download: 'Télécharger <xliff:g id="size" example="5 MB">%1$s</xliff:g> maintenant', not_formatted: "%2$s a été invité par %1$s", "planets.0": "Mercure", "planets.1": "Vénus",
   } });
   passed(p.run([], { replies: [reply("Touchez </b>Enregistrer<b> pour garder <i>vos</i> modifications"), reply("Touchez <b>Enregistrer</b> pour garder <i>vos</i> modifications")] }));
   assert.equal(p.requests().length, 2);

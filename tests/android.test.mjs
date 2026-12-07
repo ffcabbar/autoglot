@@ -657,6 +657,17 @@ describe("Android placeholders", () => {
     // A styling tag the source does not have would show as text: refused.
     assert.equal(check(source.messages.welcome, "<i>Bienvenue</i>", context("welcome")), "source=[] got=[<i>,</i>] (tags that are not markup of the source)");
     assert.ok(!passes(source.messages.styled, "Touchez <b>Enregistrer</b> pour <u>garder</u> <i>vos</i> modifications", context("styled")));
+    // Styling tags written as text count by name, not by attributes: aapt2 drops the
+    // quotes in CDATA (<a href=#>), and Html.fromHtml() reads <a href="#"> the same.
+    const cdata = read('<resources><string name="k"><![CDATA[Try changing <a href="#">filters</a>]]></string></resources>', "f.xml");
+    assert.equal(cdata.messages.k, "Try changing <a href=#>filters</a>");
+    assert.equal(check(cdata.messages.k, 'Verändere die <a href="#">Filter</a>', { key: "k", sourceMeta: cdata.meta }), null);
+    assert.notEqual(check(cdata.messages.k, "Verändere die Filter</a>", { key: "k", sourceMeta: cdata.meta }), null);
+    // An unquoted value may end in "/": <a href=https://x.org/> is a start tag, as in HTML.
+    const url = read('<resources><string name="k"><![CDATA[A product of the <a href=https://wikimediafoundation.org/>Wikimedia Foundation</a><br/>]]></string></resources>', "f.xml");
+    assert.equal(check(url.messages.k, 'Ein Produkt der <a href="https://wikimediafoundation.org/">Wikimedia Foundation</a><br />', { key: "k", sourceMeta: url.meta }), null);
+    assert.equal(check(url.messages.k, 'Ein Produkt der <a href="https://wikimediafoundation.org/">Wikimedia Foundation</a><br>', { key: "k", sourceMeta: url.meta }), null);
+    assert.notEqual(check(url.messages.k, 'Ein Produkt der <a href="https://wikimediafoundation.org/">Wikimedia Foundation</a>', { key: "k", sourceMeta: url.meta }), null);
     // Text that only looks like markup is text: "Terms & Conditions <v2>", "Press <Ctrl>+S".
     assert.ok(passes(source.messages.entities, "Conditions générales <v3>", context("entities")));
     assert.equal(inFile("Press <Ctrl>+S", "Drücke <Strg>+S"), null);
@@ -667,22 +678,42 @@ describe("Android placeholders", () => {
     assert.ok(!passes("Welcome", "<b>Bienvenue</b>"));
   });
 
-  test("formatted=\"false\": the source's own conversions are kept; a literal % is text", () => {
-    // "50% off for %s users": %s is a conversion an app may still format; "50% o" is text.
-    assert.ok(passes(source.messages.not_formatted, "50 % de réduction pour les utilisateurs %s", context("not_formatted")));
-    assert.ok(passes(source.messages.not_formatted, "50%-os kedvezmény %s felhasználóknak", context("not_formatted")));
-    assert.ok(passes(source.messages.not_formatted, "%sのユーザーは50%オフ", context("not_formatted")));
-    assert.equal(check(source.messages.not_formatted, "50 % de réduction pour les utilisateurs %d", context("not_formatted")),
-      'source=[%s] got=[%d] (formatted="false", but the source\'s own conversions count)');
-    assert.ok(!passes(source.messages.not_formatted, "50 % de réduction pour tous", context("not_formatted")));
-    // "%s %s", which aapt2 refuses to check: the order of unnumbered conversions counts.
-    assert.equal(inFile("%s of %d", "%s von %d", ' formatted="false"'), null);
-    assert.notEqual(inFile("%s of %d", "%d von %s", ' formatted="false"'), null);
-    assert.equal(inFile("%1$s of %2$d", "%2$d von %1$s", ' formatted="false"'), null);
-    // Only literal %: plain text, so the translation may not add format syntax.
-    assert.equal(inFile("100% sure", "100 % sûr", ' formatted="false"'), null);
-    assert.notEqual(inFile("100% sure", "100 %% sûr", ' formatted="false"'), null);
-    assert.notEqual(inFile("100% sure", "%s sûr", ' formatted="false"'), null);
+  test("formatted=\"false\": a source with a conversion is checked as a format string, any other as plain text", () => {
+    const nf = ' formatted="false"';
+    const cases = [
+      // Several unnumbered placeholders, for which aapt2 suggests formatted="false":
+      // each gets the next argument, and numbers may reorder them, as in any format string.
+      ["%s invited %s", "%s hat %s eingeladen", true],
+      ["%s invited %s", "%2$sを%1$sが招待しました", true],
+      ["%s invited %s", "%1$s hat %2$s eingeladen", true],
+      ["%s invited %s", "%s a invité %s", true],
+      ["%s invited %s", "%s hat eingeladen", false],
+      ["%s invited %s", "%1$s hat %1$s eingeladen", false],
+      ["%1$s invited %2$s", "%2$sを%1$sが招待しました", true],
+      ["%1$s invited %2$s", "%s hat %s eingeladen", true],
+      ["%1$s invited %2$s", "%1$s hat %1$s eingeladen", false],
+      ["%d of %s", "%2$s : %1$d", true],
+      ["%d of %s", "%s von %d", false],
+      ["Hello %s", "Hallo %1$s", true],
+      ["Hello %s", "Hallo %d", false],
+      ["Version %s released %s", "Version %1$s veröffentlicht am %2$s", true],
+      // Its % signs count as in any format string: "% g" would take an argument.
+      ["%s saved %s%%", "%s hat %s %% gespart", true],
+      ["%s saved %s%%", "%s hat %s % gespart", false],
+      ["50% off for %s users", "50%-os kedvezmény %s felhasználónak", true],
+      ["50% off for %s users", "50 % Rabatt", false],
+      // No conversion: plain text, whose %% (shown as written) may stay.
+      ["Save 50%% now", "Spare jetzt 50%%", true],
+      ["Save 50%% now", "Spare jetzt 50 %", true],
+      ["100% sure", "100 % sûr", true],
+      ["100% sure", "100 %% sûr", false],
+      ["100% sure", "%s sûr", false],
+    ];
+    for (const [from, to, expected] of cases) assert.equal(inFile(from, to, nf) === null, expected, `${from} → ${to}`);
+    // The same strings without formatted="false": the same format-string rule.
+    assert.equal(inFile("%s invited %s", "%2$sを%1$sが招待しました"), null);
+    assert.equal(inFile("%d of %s", "%2$s : %1$d"), null);
+    assert.notEqual(inFile("Save 50%% now", "Spare jetzt 50 %"), null);
   });
 
   test("the system prompt names the syntax and asks for plain text without Android escapes", () => {
