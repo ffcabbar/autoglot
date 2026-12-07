@@ -294,10 +294,12 @@ function encode(text, encoding = null) {
 // printf conversions as Foundation reads them, each with its argument
 // number: the explicit n$, or its place among the unnumbered ones. A * width
 // or precision takes an argument of its own. The length modifier is kept
-// (%ld is not %d); %i is %d; flags, a number width and a number precision
-// are free. %% is a percent sign. %#@name@ (a .stringsdict variable) is kept
-// whole. A % that starts no conversion is read as "%".
-const CONVERSION = /%(?:(%)|(?:(\d+)\$)?(?:#@([^@\s]*)@|([-+ #0']*)(\d+|\*)?(?:\.(\d+|\*)?)?(hh|h|ll|l|q|L|z|t|j)?([@diouxXeEfFgGaAcCsSpDUO]))|)/g;
+// (%ld is not %d); %i is %d; the flags - + space # 0, a number width and a
+// number precision are free. ' is not a flag for Foundation: "%'d" prints
+// "'d" and takes no argument, so it is a stray %. %% is a percent sign.
+// %#@name@ (a .stringsdict variable) is kept whole. A % that starts no
+// conversion is read as "%".
+const CONVERSION = /%(?:(%)|(?:(\d+)\$)?(?:#@([^@\s]*)@|([-+ #0]*)(\d+|\*)?(?:\.(\d+|\*)?)?(hh|h|ll|l|q|L|z|t|j)?([@diouxXeEfFgGaAcCsSpDUO]))|)/g;
 const WORD = /[\p{L}\p{N}]/u;
 // Percent signs that are not printf syntax: fullwidth, Arabic, small.
 const PERCENT_SIGNS = /[\uff05\u066a\ufe6a]/;
@@ -352,17 +354,21 @@ function readPrintf(value) {
 // Whether a translation keeps the placeholders of its source: null when it
 // does, or the details for the error.
 //
-// A format string (a source with %% or a conversion whose % is not followed
-// by a space, such as %d) must be translated with the same conversions, in
-// any order when numbered: the same argument numbers, length modifiers and
-// types, and * widths, with no stray %. It must hold %% or a conversion too,
-// or no % at all: "100%% secure" must not become "100 % sûr", which would
-// print nothing or garbage after "100 ". When the source holds %%, the
-// translation must hold a percent sign, %% or one that is not printf syntax
-// (％, ٪, ﹪): "%d%% off" may become "%d％オフ" or "خصم %d٪", but not
-// "%d de réduction", which shows "50" where English shows "50%". A percent
-// written as a word ("%d Prozent Rabatt") is refused too; the retry usually
-// fixes it. A translation may add %% where the source has none.
+// A format string (a source with %% or a conversion without the space flag,
+// such as %d) must be translated with the same conversions, in any order
+// when numbered: the same argument numbers, length modifiers and types, and
+// * widths. A stray % (one that starts no conversion) counts too: the
+// translation has one exactly when the source has one, so "Battery %d%" may
+// become "Batterie %d %" but not "Batterie %d %%". The translation must hold
+// %% or a conversion without the space flag, or no % at all: "100%% secure"
+// must not become "100 % sûr", which would print nothing or garbage after
+// "100 ". When the source holds %%, the translation must hold a percent sign,
+// %% or one that is not printf syntax (％, ٪, ﹪): "%d%% off" may become
+// "%d％オフ" or "خصم %d٪", but not "%d de réduction", which shows "50" where
+// English shows "50%". A percent written as a word ("%d Prozent Rabatt") is
+// refused too. The run asks again once, with the same request, so such a
+// refusal can repeat on every run: the README says how to get past it. A
+// translation may add %% where the source has none.
 //
 // Plain text ("Up to 50% off", "100% sure", whose % is followed by a space
 // or starts nothing) may be translated with % as the language writes it
@@ -377,6 +383,8 @@ function checkPlaceholders(source, translation) {
   const shown = ({ conversions, percent }) => [...conversions, ...(percent ? ["%%"] : [])].join(",");
   if (same && from.percent && !to.percent && !PERCENT_SIGNS.test(translation)) return `source=[${shown(from)}] got=[${shown(to)}] (the translation drops the percent sign)`;
   if (same && (to.format || to.conversions.length === 0)) return null;
+  // The same conversions, every one written with a space after the %.
+  if (same) return `source=[${shown(from)}] got=[${shown(to)}] (every conversion of the translation has a space after the %, as in "% d", so autoglot reads it as plain text, not a format string: write the conversions as the source does)`;
   return `source=[${shown(from)}] got=[${shown(to)}]`;
 }
 

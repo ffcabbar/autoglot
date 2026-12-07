@@ -9,7 +9,7 @@ import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { describe, test } from "node:test";
-import { catalogLayout, parsePattern } from "../bin/catalogs.mjs";
+import { catalogLayout, checkNamespacePattern, parsePattern } from "../bin/catalogs.mjs";
 import { resolvePaths } from "../bin/config.mjs";
 import { CatalogError, FORMATS, catalogBytes, readCatalog } from "../bin/formats/index.mjs";
 import { quote } from "../bin/formats/strings.mjs";
@@ -313,6 +313,14 @@ describe(".strings placeholders", () => {
       // A numbered argument may be used once or several times.
       ["%1$@ and %1$@", "%1$@", true],
       ["%1$@ %2$@", "%1$@ %1$@", false],
+      // ' is not a flag for Foundation: "%'d" prints "'d" and takes no
+      // argument, so String(format: "%'d von %@", 5, "Anna") crashes.
+      ["%d of %@", "%'d von %@", false],
+      ["%d items", "%'d Artikel", false],
+      ["20% of users", "%20'si", true],
+      // A stray % counts: the translation has one exactly when the source has one.
+      ["Battery %d%", "Batterie %d %", true],
+      ["Battery %d%", "Batterie %d %%", false],
       // A * width or precision takes an argument.
       ["%*d %@", "%d %@", false],
       ["%*d %@", "%*d %@", true],
@@ -424,6 +432,9 @@ describe(".strings placeholders", () => {
     assert.equal(strings.checkPlaceholders("%ld photos", "%d Fotos"), "source=[%1$ld] got=[%1$d]");
     assert.equal(strings.checkPlaceholders("%d%% done", "%d % terminé"), "source=[%1$d,%%] got=[%1$d,%2$te]");
     assert.equal(strings.checkPlaceholders("100%% secure", "Sécurisé à 100 %"), "source=[%%] got=[%]");
+    assert.equal(strings.checkPlaceholders("%d of %@", "%'d von %@"), "source=[%1$d,%2$@] got=[%,%1$@]");
+    // The same lists: every conversion of the translation has the space flag.
+    assert.equal(strings.checkPlaceholders("%d items", "% d éléments"), 'source=[%1$d] got=[%1$d] (every conversion of the translation has a space after the %, as in "% d", so autoglot reads it as plain text, not a format string: write the conversions as the source does)');
     assert.equal(strings.checkPlaceholders("%d%% off", "%d de réduction"), "source=[%1$d,%%] got=[%1$d] (the translation drops the percent sign)");
     assert.equal(strings.checkPlaceholders("%@ is %d%% done", "%@ ist zu %d fertig"), "source=[%1$@,%2$d,%%] got=[%1$@,%2$d] (the translation drops the percent sign)");
     assert.equal(strings.checkPlaceholders("Hello", "Hallo %@ und %1$s, %ld, 100 %%"), "source=[] got=[%@,%1$s,%ld,%%] (the source is plain text, not a format string)");
@@ -437,6 +448,15 @@ describe(".strings placeholders", () => {
 
 // --- layout -----------------------------------------------------------------------------
 describe("[locale].lproj in the files pattern", () => {
+  test("cannot hold [namespace]: several files per locale need a bare [locale] directory", () => {
+    assert.throws(() => checkNamespacePattern('"files"', "MyApp/[locale].lproj/[namespace].strings"), {
+      message: '"files" (MyApp/[locale].lproj/[namespace].strings) has [namespace] inside the directory [locale].lproj, but several files per locale need [locale] as the whole directory name, as in "public/locales/[locale]/[namespace].json". For Apple .strings, give each table a config of its own, as in "files": "MyApp/[locale].lproj/Localizable.strings".',
+    });
+    assert.throws(() => checkNamespacePattern("--files", "locales/lang-[locale]/[namespace].json"), {
+      message: '--files (locales/lang-[locale]/[namespace].json) has [namespace] inside the directory lang-[locale], but several files per locale need [locale] as the whole directory name, as in "public/locales/[locale]/[namespace].json".',
+    });
+  });
+
   test("is parsed into the directory of .lproj directories and the file in each", () => {
     assert.deepEqual(parsePattern(join("MyApp", "[locale].lproj", "Localizable.strings")), { dir: "MyApp", prefix: "", suffix: ".lproj", rest: ["Localizable.strings"] });
     assert.deepEqual(parsePattern(join("[locale].lproj", "Sub", "InfoPlist.strings")), { dir: ".", prefix: "", suffix: ".lproj", rest: ["Sub", "InfoPlist.strings"] });
@@ -726,6 +746,9 @@ test("a .strings source in an .lproj directory without files stops every command
   assert.equal(flag.stderr, "[translate] --source (MyApp/en.lproj/Localizable.strings) is in an .lproj directory, but \"files\" is not set. Pass --files=MyApp/[locale].lproj/Localizable.strings (in the Action, the files input), or set \"files\" in the config, so that each locale's file is found in its own .lproj directory.\n");
   p.write("translate.config.json", JSON.stringify({ source: "Base.lproj/InfoPlist.strings" }));
   assert.match(failed(p.run(["--dry-run"])).stderr, /Set "files": "\[locale\]\.lproj\/InfoPlist\.strings"/);
+  // In a directory inside an .lproj directory too.
+  p.write("translate.config.json", JSON.stringify({ source: "MyApp/en.lproj/Sub/Localizable.strings", messagesDir: "MyApp" }));
+  assert.equal(failed(p.run(["--dry-run"])).stderr, '[translate] "source" (MyApp/en.lproj/Sub/Localizable.strings) is in an .lproj directory, but "files" is not set. Set "files": "MyApp/[locale].lproj/Sub/Localizable.strings", so that each locale\'s file is found in its own .lproj directory.\n');
   // With files, the same source is fine; a .strings source outside an .lproj
   // directory keeps the default layout, <messagesDir>/<locale>.strings.
   p.write("translate.config.json", JSON.stringify({ source: "MyApp/en.lproj/Localizable.strings", files: "MyApp/[locale].lproj/Localizable.strings" }));
