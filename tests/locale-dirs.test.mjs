@@ -4,7 +4,7 @@
 // reaches a network.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -207,6 +207,21 @@ describe("one directory per locale: which directories are catalogs", () => {
     assert.equal(flat.isSource("en", join(dir, "elsewhere", "app_en.arb")), true);
     const legacy = catalogLayout({ source: join(dir, "messages", "en.json"), messagesDir: join(dir, "messages") });
     assert.deepEqual([legacy.legacyJson, legacy.localeDirs, legacy.isSource("en", join(dir, "messages", "en.json"))], [true, false, true]);
+  });
+
+  test("a source outside the pattern that ends in <locale>/<file> names its locale, and that directory is the source", (t) => {
+    const dir = scratch(t, {});
+    const source = join(dir, "shared", "locales", "en", "common.json");
+    const layout = catalogLayout({ source, messagesDir: join(dir, "locales"), files: join(dir, "locales", "[locale]", "common.json") });
+    assert.equal(layout.sourceLocale, "en");
+    assert.deepEqual(["en", "EN", "de", "en-US"].map((locale) => layout.isSource(locale, source)), [true, true, false, false]);
+    // The same tail with several segments after [locale].
+    const nested = catalogLayout({ source: join(dir, "shared", "pt-BR", "LC", "main.yml"), messagesDir: join(dir, "locales"), files: join(dir, "locales", "[locale]", "LC", "main.yml") });
+    assert.equal(nested.sourceLocale, "pt-BR");
+    assert.equal(nested.isSource("pt_BR", join(dir, "shared", "pt-BR", "LC", "main.yml")), true);
+    // Another file name protects nothing, as in the file name layouts.
+    const other = catalogLayout({ source: join(dir, "shared", "en", "strings.json"), messagesDir: join(dir, "locales"), files: join(dir, "locales", "[locale]", "common.json") });
+    assert.deepEqual([other.sourceLocale, other.isSource("en", join(dir, "shared", "en", "strings.json"))], [null, false]);
   });
 });
 
@@ -472,6 +487,55 @@ test("the run stops on a pattern it cannot use, before anything is read", (t) =>
   }
   assert.deepEqual(p.requests(), []);
   assert.equal(p.exists("translate.lock"), false);
+});
+
+test("JSON: a source kept outside the pattern protects its locale's directory: never requested, written, staged or listed", (t) => {
+  const source = { title: "Hello", cta: "Buy" };
+  const p = project(t, {
+    "translate.config.json": { files: "locales/[locale]/common.json", source: "shared/locales/en/common.json" },
+    "shared/locales/en/common.json": source,
+    "locales/en/common.json": source,
+    "locales/de/common.json": "{}\n",
+  });
+  const plan = passed(p.run(["--dry-run"]));
+  assert.match(plan.stdout, /de\s+→ 2 keys \(dry-run\)\n/);
+  assert.doesNotMatch(plan.stdout, /en\s+→/);
+  const doctor = passed(cli(p, "doctor"));
+  assert.match(doctor.stdout, /1 target locale: de\n/);
+  assert.doesNotMatch(doctor.stdout + doctor.stderr, /already hold/);
+  passed(p.run([], { replies: [{ tag: "T" }] }));
+  assert.deepEqual(Object.keys(sent(p)), ["de"]);
+  // The prompt names the source language from the source file's directory.
+  assert.match(p.requests()[0].system, /from English into German\./);
+  assert.equal(p.read("locales/en/common.json"), JSON.stringify(source));
+  assert.equal(p.read("locales/de/common.json"), JSON.stringify({ title: "[T] Hello", cta: "[T] Buy" }, null, 2) + "\n");
+  for (const locale of ["en", "EN"]) assert.match(failed(p.run([`--locales=${locale}`], { replies: [{ tag: "X" }] })).stderr, new RegExp(`Invalid target locale '${locale}'`));
+  const added = passed(cli(p, "add", "en"));
+  assert.match(added.stdout + added.stderr, /"en" is the source locale\. Skipping\./);
+  assert.deepEqual(p.requests(), []);
+  passed(p.run(["--check"]));
+  const git = (...args) => passed(spawnSync("git", args, { cwd: p.cwd, encoding: "utf8", timeout: 15000 })).stdout.trim();
+  git("init", "-q");
+  passed(spawnSync(process.execPath, [ACTION_CLI, "stage"], { cwd: p.cwd, env: p.env(), encoding: "utf8", timeout: 15000 }));
+  assert.equal(git("diff", "--cached", "--name-only"), "locales/de/common.json\ntranslate.lock");
+});
+
+test("doctor and the adopt hint do not count links to the source as targets, as the run does not", (t) => {
+  const p = i18next(t, { "locales/de/translation.json": { home: { title: "Willkommen" } }, "locales/pt_BR/translation.json": "{}\n" });
+  symlinkSync(join(p.cwd, "locales", "en"), join(p.cwd, "locales", "en-US"), "junction");
+  mkdirSync(join(p.cwd, "locales", "fr"), { recursive: true });
+  linkSync(join(p.cwd, "locales", "en", "translation.json"), join(p.cwd, "locales", "fr", "translation.json"));
+  const doctor = cli(p, "doctor");
+  assert.match(doctor.stdout, /2 target locales: de, pt_BR\n/);
+  assert.match(doctor.stdout + doctor.stderr, /1 target catalog already holds translations \(de\) and the lock file records none of them/);
+  const plan = passed(p.run(["--dry-run"]));
+  assert.doesNotMatch(plan.stdout, /(en-US|fr)\s+→/);
+  // A file name pattern: a hard link to the source under a locale's name.
+  const q = project(t, { "translate.config.json": { files: "l10n/app_[locale].arb" }, "l10n/app_en.arb": '{ "a": "A" }', "l10n/app_de.arb": '{ "a": "Ä" }' });
+  linkSync(join(q.cwd, "l10n", "app_en.arb"), join(q.cwd, "l10n", "app_en_US.arb"));
+  const flat = cli(q, "doctor");
+  assert.match(flat.stdout, /1 target locale: de\n/);
+  assert.match(flat.stdout + flat.stderr, /1 target catalog already holds translations \(de\)/);
 });
 
 // --- YAML: Rails, with the locale root from the directory ---------------------

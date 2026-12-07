@@ -7,7 +7,7 @@ import { readFileSync, existsSync, readdirSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
 import { ok, warn, err, info, step } from "./prompts.mjs";
 import { resolvePaths, parseSharedFlags, findRepoRoot } from "./config.mjs";
-import { adoptHint, catalogLayout, isForeignTarget, noTargetsMessage, unadoptedTargets } from "./catalogs.mjs";
+import { adoptHint, catalogLayout, isForeignTarget, noTargetsMessage, sameFile, unadoptedTargets } from "./catalogs.mjs";
 import { readCatalog } from "./formats/index.mjs";
 import { parseLockYaml } from "./helpers.mjs";
 import { GENERIC_KEY_ENV, keyNames, resolveApiKey, resolveProvider } from "./providers/index.mjs";
@@ -97,8 +97,9 @@ export async function run(argv = []) {
     } catch (errObj) {
       e(errObj.message);
     }
+    // As in the run: not the source, and not a link to it under another name.
     named = named
-      .filter((locale) => !layout.isSource(locale, paths.source));
+      .filter((locale) => !layout.isSource(locale, paths.source) && !sameFile(layout.pathFor(locale), paths.source));
     // The same rule as the translation run: a file found by name whose
     // content is not this catalog is not a target.
     const skipped = layout.legacyJson || layout.allowlist || !sourceMessages ? [] : named.filter((locale) => {

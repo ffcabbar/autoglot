@@ -73,7 +73,9 @@ export async function run(argv = []) {
       continue;
     }
     const localePath = layout.pathFor(code);
-    if (localePath.toLowerCase() === paths.source.toLowerCase()) {
+    // With one directory per locale, the source's own locale directory also
+    // when the source file is kept outside the pattern.
+    if (localePath.toLowerCase() === paths.source.toLowerCase() || (layout.localeDirs && layout.isSource(code, paths.source))) {
       warn(`"${code}" is the source locale. Skipping.`);
       continue;
     }

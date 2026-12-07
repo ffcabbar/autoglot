@@ -63,7 +63,7 @@ if (process.argv[2] === "stage") {
       ? readdirSync(messagesDir, { withFileTypes: true })
         .filter((entry) => entry.isDirectory() && layout.localeOf(entry.name) !== null && inLocaleDirectory(entry.name))
         .map((entry) => entry.name)
-        .filter((locale) => layout.pathFor(locale) !== source && isCatalog(layout.pathFor(locale), locale))
+        .filter((locale) => !layout.isSource(locale, source) && isCatalog(layout.pathFor(locale), locale))
         .map((locale) => layout.pathFor(locale))
       : readdirSync(messagesDir, { withFileTypes: true })
         .filter((entry) => entry.isFile() && layout.localeOf(entry.name) !== null)

@@ -12,7 +12,7 @@
 // The format comes from the extension (see ./formats/index.mjs).
 
 import { existsSync, lstatSync, readFileSync, readdirSync, statSync } from "node:fs";
-import { basename, dirname, extname, join, relative, sep } from "node:path";
+import { basename, dirname, extname, join, sep } from "node:path";
 import { flatten, parseLockYaml } from "./helpers.mjs";
 import { FORMATS, formatForFile, readCatalog } from "./formats/index.mjs";
 import { sameLocale } from "./formats/shared.mjs";
@@ -104,7 +104,7 @@ export function unadoptedTargets({ layout, lockFile, source, sourcePath }) {
     }
     const sourceKeys = Object.entries(flatten(source.messages)).filter(([, value]) => typeof value === "string" && value.trim() !== "").map(([key]) => key);
     return layout.list().filter((locale) => {
-      if (layout.isSource(locale, sourcePath)) return false;
+      if (layout.isSource(locale, sourcePath) || sameFile(layout.pathFor(locale), sourcePath)) return false;
       try {
         const target = readCatalog(layout.format, layout.pathFor(locale), { locale });
         if (!layout.legacyJson && !layout.allowlist && isForeignTarget({ format: layout.format, locale, target, source, lock: { hashes: {} } })) return false;
@@ -116,6 +116,18 @@ export function unadoptedTargets({ layout, lockFile, source, sourcePath }) {
     });
   } catch {
     return [];
+  }
+}
+
+// True when two paths name one file: a link to it, or the file itself. The
+// run never takes such a file for a target. Never throws.
+export function sameFile(a, b) {
+  try {
+    const one = statSync(a, { bigint: true, throwIfNoEntry: false });
+    const two = one && statSync(b, { bigint: true, throwIfNoEntry: false });
+    return Boolean(two) && one.dev === two.dev && one.ino === two.ino;
+  } catch {
+    return false;
   }
 }
 
@@ -298,12 +310,18 @@ export function catalogLayout({ source, messagesDir, files = null, locales = nul
     }).filter((name) => name !== null && sameLocale(name, locale)));
     return candidates[0] ?? spell(locale);
   };
-  // The locale of the source file, from the directory at the place of
-  // [locale] when the source file is in the pattern (public/locales/en/...).
+  // With one directory per locale: the directory name of a path that ends
+  // like a catalog of the pattern (".../en/common.json" gives "en"), or null.
+  // A source file kept outside the pattern (shared/locales/en/common.json)
+  // still names its locale this way, as a file name does in the other layouts.
+  const directoryOf = (path) => {
+    const tail = [];
+    for (let at = path, index = 0; index <= rest.length; index++, at = dirname(at)) tail.unshift(basename(at));
+    return rest.every((part, index) => tail[index + 1] === part) ? tail[0] : null;
+  };
   const sourceDirectoryLocale = () => {
-    const parts = relative(dir, source).split(sep);
-    if (parts.length !== rest.length + 1 || rest.some((part, index) => parts[index + 1] !== part)) return null;
-    return isLocaleName(parts[0]) ? parts[0] : null;
+    const name = directoryOf(source);
+    return name !== null && isLocaleName(name) ? name : null;
   };
   return {
     format,
@@ -330,9 +348,12 @@ export function catalogLayout({ source, messagesDir, files = null, locales = nul
     sourceLocale: legacyJson ? basename(source, ".json") : localeDirs ? sourceDirectoryLocale() : sourceLocaleOf(basename(source)),
     pathFor,
     // Whether the catalog of `locale` is the source file. With the file name
-    // pattern, by file name, as always; with one directory per locale, by path.
+    // pattern, by file name, as always. With one directory per locale, by
+    // path, or when the source file ends in the same locale directory and
+    // file name (shared/locales/en/common.json is the source for
+    // locales/en/common.json), the directory form of the same rule.
     isSource: (locale, sourcePath) => (localeDirs
-      ? pathFor(locale).toLowerCase() === sourcePath.toLowerCase()
+      ? pathFor(locale).toLowerCase() === sourcePath.toLowerCase() || (directoryOf(sourcePath) !== null && sameLocale(directoryOf(sourcePath), locale))
       : basename(pathFor(locale)) === basename(sourcePath)),
     // With one directory per locale: the part of the path to the catalog of
     // `locale` that is there but is not a directory (a file named "de" where

@@ -404,6 +404,7 @@ The same works for every format, for example `config/locales/[locale]/main.yml` 
 - A pattern with `[locale]` as a directory name, or with no `[locale]`, is refused when it contains `*` or `?` (`locales/[locale]/*.json`): it names one file per locale, not a glob.
 - `..` before `[locale]` is resolved like any other path (against the config file's directory). `..` after `[locale]` is refused.
 - Without `source`, the source file is the pattern with `en` as the locale (`locales/en/translation.json`). Set `source` when it is another file, for example Java's `messages.properties`.
+- A `source` outside the pattern that ends in the same locale directory and file name (`shared/locales/en/common.json` for `locales/[locale]/common.json`) names the source locale, and `locales/en/common.json` is then never a target, as a file with the source's file name is not in the other layouts. A `source` with another file name (`src/en.json`) protects nothing: a `locales/en/common.json` next to it would be translated like any target, as before. List your targets in `"locales"` in that case.
 - `files` together with a `messagesDir` that names another directory, or a `source` with another extension, is an error. With one directory per locale, `messagesDir` may only name the directory that holds the locale directories. autoglot never picks one of two contradicting settings.
 
 Which files are targets:

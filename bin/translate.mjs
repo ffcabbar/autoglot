@@ -389,8 +389,11 @@ async function run() {
     if (!CATALOGS.legacyJson && !CATALOGS.allowlist && !isLocaleName(locale)) validLocale = false;
     const path = catalogPath(locale);
     // A file where the locale's directory belongs is not the source, and some
-    // Node versions throw for a path under a file; the plan reports it.
-    if (!validLocale || path.toLowerCase() === SOURCE_FILE.toLowerCase() || (!CATALOGS.blockedPath(locale) && isSourceAlias(path))) {
+    // Node versions throw for a path under a file; the plan reports it. With
+    // one directory per locale, the source's own locale directory is refused
+    // also when the source file is kept outside the pattern.
+    if (!validLocale || path.toLowerCase() === SOURCE_FILE.toLowerCase() || (CATALOGS.localeDirs && CATALOGS.isSource(locale, SOURCE_FILE)) ||
+      (!CATALOGS.blockedPath(locale) && isSourceAlias(path))) {
       console.error(`[translate] Invalid target locale '${asked}'. Use a locale code different from the source locale file.`);
       process.exit(1);
     }
