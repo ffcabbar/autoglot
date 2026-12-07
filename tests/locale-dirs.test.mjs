@@ -4,10 +4,10 @@
 // reaches a network.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { linkSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { describe, test } from "node:test";
 import { catalogLayout, parsePattern } from "../bin/catalogs.mjs";
 import { resolvePaths } from "../bin/config.mjs";
@@ -15,6 +15,7 @@ import { FORMATS } from "../bin/formats/index.mjs";
 import { hash } from "../bin/helpers.mjs";
 import * as common from "../bin/templates/common.mjs";
 import { ACTION_CLI, CLI, project } from "./fixtures/cli-fixture.mjs";
+import { safeEnv } from "./fixtures/test-env.mjs";
 
 const [json, arb, yaml, properties] = FORMATS;
 
@@ -545,3 +546,20 @@ for (const [format, source, target, locale, empty] of [
     passed(p.run(["--check"]));
   });
 }
+
+// --- the example ---------------------------------------------------------------
+test("examples/i18next-dirs prints the dry run its README shows, with no key and no write", (t) => {
+  const example = fileURLToPath(new URL("../examples/i18next-dirs/", import.meta.url));
+  const temp = scratch(t, {});
+  const target = join(example, "locales", "de", "translation.json");
+  const before = readFileSync(target, "utf8");
+  const result = passed(spawnSync(process.execPath, [CLI, "--dry-run"], {
+    cwd: example, env: safeEnv({ TMPDIR: temp, TEMP: temp, CI: "", GITHUB_STEP_SUMMARY: "" }), encoding: "utf8", timeout: 15000,
+  }));
+  // A Windows checkout may have CRLF line endings.
+  const readme = readFileSync(join(example, "README.md"), "utf8").replaceAll("\r\n", "\n");
+  assert.equal(result.stdout, /The dry run exits with status `0` and prints these lines\.\n\n```text\n([^`]+)```/.exec(readme)[1]);
+  assert.equal(result.stderr, "");
+  assert.equal(existsSync(join(example, "translate.lock")), false);
+  assert.equal(readFileSync(target, "utf8"), before);
+});

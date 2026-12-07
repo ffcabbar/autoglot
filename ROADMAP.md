@@ -25,7 +25,8 @@ Public plan for what's shipped, what's queued, and what we deliberately won't bu
 
 ## Next
 
-- [ ] One directory per locale (`locales/de/messages.json`)
+- [x] One directory per locale with one catalog file each (`"files": "locales/[locale]/messages.json"`), for every format — done, in the next release
+- [ ] Several files per locale (one per namespace: `locales/de/common.json` and `locales/de/footer.json`)
 - [ ] More formats: PO, `.strings` / `.xcstrings`, Android XML
 - [ ] Built-in prices for non-Anthropic models (today: set `pricing` in the config)
 - [ ] Provider-fallback chain
