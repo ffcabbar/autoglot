@@ -5,9 +5,11 @@
 //
 // Supported: `key = value;` entries whose key and value are quoted with " or
 // ', or unquoted (A-Z a-z 0-9 _ $ / : . -); /* */ and // comments; inside
-// quotes the escapes \n \t \r \a \b \f \v, \U and \u with 1 to 4 hex digits,
-// octal \101 up to \177, and a backslash before any other character meaning
-// that character (\" \' \\). A line break inside quotes is part of the value.
+// quotes the escapes \n \t \r \a \b \f \v, \U with 1 to 4 hex digits, octal
+// \101 up to \177, and a backslash before any other character meaning that
+// character (\" \' \\, and \u: "caf\u00e9" is "cafu00e9" for Apple). A line
+// break inside quotes is part of the value. A // comment ends at a line
+// break, U+2028 or U+2029.
 //
 // Refused, with the file and line: `"key";` with no value (Apple reads it as
 // "key" = "key"), dictionary { }, list ( ) and data < > values, a file
@@ -102,7 +104,8 @@ function parse(text, ctx = {}) {
           i = close + 2;
         } else {
           i += 2;
-          while (i < text.length && text[i] !== "\n" && text[i] !== "\r") i++;
+          // As for Apple's reader, U+2028 and U+2029 end it too.
+          while (i < text.length && !"\n\r\u2028\u2029".includes(text[i])) i++;
         }
         const inner = countBreaks(text.slice(start, i));
         if (!sameLine) attached.push([start, i]);
@@ -138,10 +141,11 @@ function parse(text, ctx = {}) {
       }
       const e = text[i + 1];
       if (e === undefined) error("a quoted string that is never closed", startLine);
-      if (e === "U" || e === "u") {
+      // Only \U takes hex digits; \u is an unknown escape, the letter u.
+      if (e === "U") {
         HEX.lastIndex = i + 2;
         const hex = HEX.exec(text)?.[0];
-        if (!hex) error(`\\${e} with no hex digit after it, which Apple reads as the character U+0000. Write \\${e} with 1 to 4 hex digits, or the character itself`);
+        if (!hex) error("\\U with no hex digit after it, which Apple reads as the character U+0000. Write \\U with 1 to 4 hex digits, or the character itself");
         value += String.fromCharCode(parseInt(hex, 16));
         i += 2 + hex.length;
       } else if (e >= "0" && e <= "7") {
@@ -289,55 +293,64 @@ function encode(text, encoding = null) {
 // number: the explicit n$, or its place among the unnumbered ones. The
 // length modifier is kept (%ld is not %d); flags, width and precision are
 // free. %% is a percent sign. %#@name@ (a .stringsdict variable) is kept
-// whole. A % that starts no conversion is read as "%", so a stray percent
-// sign in the translation of a format string is caught.
+// whole. A % that starts no conversion is read as "%".
 const CONVERSION = /%(?:(%)|(?:(\d+)\$)?(?:#@([^@\s]*)@|([-+ #0']*)(?:\d+|\*)?(?:\.(?:\d+|\*)?)?(hh|h|ll|l|q|L|z|t|j)?([@diouxXeEfFgGaAcCsSpDUO]))|)/g;
 
-// Text is a format string when it holds %% or a conversion without the space
-// flag. "100% sure" holds "% s" only: it is plain text, in which a
-// translator may write "100 % sûr". A format string is read one way, every
-// conversion plus a mark that it is a format string, so its translation must
-// be one too ("100%% secure" must not become "100 % sûr", which would print
-// nothing or garbage after "100 "). Plain text is also read as having no
-// placeholders at all.
-const FORMAT_STRING = "(format string)";
-function placeholderSets(value) {
-  const found = [];
+// What the printf reading of a value holds: `conversions`, numbered, with a
+// stray % as "%"; whether it holds %%; whether it is a format string (it
+// holds %% or a conversion without the space flag); and `certain`, the
+// syntax that only a format string holds, as written: %%, %@, a numbered
+// %1$…, %l… and %ll… conversions, and %#@name@.
+function readPrintf(value) {
+  const conversions = [];
+  const certain = [];
   let next = 1;
+  let percent = false;
   let format = false;
   for (const match of String(value).matchAll(CONVERSION)) {
-    const [, percent, number, variable, flags, length = "", conversion] = match;
-    if (percent) {
-      format = true;
+    const [whole, pct, number, variable, flags, length = "", conversion] = match;
+    if (pct) {
+      percent = format = true;
+      certain.push(whole);
       continue;
     }
     if (variable === undefined && conversion === undefined) {
-      found.push("%");
+      conversions.push("%");
       continue;
     }
     const argument = number ? Number(number) : next++;
-    if (variable !== undefined) {
-      found.push(`%${argument}$#@${variable}@`);
-      format = true;
-    } else {
-      found.push(`%${argument}$${length}${conversion}`);
-      if (!flags.includes(" ")) format = true;
-    }
+    conversions.push(variable !== undefined ? `%${argument}$#@${variable}@` : `%${argument}$${length}${conversion}`);
+    if (variable !== undefined || !flags.includes(" ")) format = true;
+    if (variable !== undefined || number || conversion === "@" || length.startsWith("l")) certain.push(whole);
   }
-  // A set that counts: %1$@ twice is not %1$@ once.
-  const counted = new Set();
-  for (const token of found.sort()) {
-    let name = token;
-    for (let n = 2; counted.has(name); n++) name = `${token}#${n}`;
-    counted.add(name);
-  }
-  if (format) counted.add(FORMAT_STRING);
-  return format ? [counted] : [counted, new Set()];
+  // A list that counts: %1$@ twice is not %1$@ once.
+  conversions.sort();
+  return { conversions, percent, format, certain };
+}
+
+// Whether a translation keeps the placeholders of its source: null when it
+// does, or the details for the error. A format string (a source with %% or a
+// conversion such as %d) must be translated as a format string with the
+// same conversions: same argument numbers, length modifiers and types, in
+// any order, and no stray %. "100%% secure" must not become "100 % sûr",
+// which would print nothing or garbage after "100 ". Plain text ("Up to 50%
+// off", "100% sure", whose % is followed by a space or starts nothing) may
+// be translated with any %, as in "Bis zu 50%iger Rabatt", "50%-os
+// kedvezmény" or "100 % sûr", as long as the translation holds none of the
+// syntax that only a format string holds: %@, %1$…, %l…, %ll… or %%.
+function checkPlaceholders(source, translation) {
+  const from = readPrintf(source);
+  const to = readPrintf(translation);
+  if (!from.format) return to.certain.length ? `source=[] got=[${to.certain.join(",")}] (the source is plain text, not a format string)` : null;
+  const same = from.conversions.length === to.conversions.length && from.conversions.every((token, index) => token === to.conversions[index]);
+  if (same && to.format) return null;
+  const shown = ({ conversions, percent }) => [...conversions, ...(percent ? ["%%"] : [])].join(",");
+  return `source=[${shown(from)}] got=[${shown(to)}]`;
 }
 
 export const strings = {
   promptHint: " These are Apple .strings values with printf placeholders such as %@, %d, %ld and %1$@: keep every placeholder with its length modifier (%ld stays %ld), use numbered placeholders such as %2$d to change their order, and where the source writes a percent sign as %%, write %% too.",
-  placeholderSets,
+  checkPlaceholders,
   name: "strings",
   label: "Apple .strings",
   extensions: [".strings"],

@@ -83,7 +83,10 @@ describe(".strings reader", () => {
       ['"a" = "\\1012";', { a: "A2" }],
       ['"a" = "x\\0y";', { a: "x\0y" }],
       ['"a" = "caf\\U00e9";', { a: "café" }],
-      ['"a" = "caf\\u00e9";', { a: "café" }],
+      // \u is not an escape for Apple: a backslash before u is the letter u.
+      ['"a" = "caf\\u00e9";', { a: "cafu00e9" }],
+      ['"a" = "\\u{...} escape";', { a: "u{...} escape" }],
+      ['"a" = "\\ug";', { a: "ug" }],
       ['"a" = "x\\U41y";', { a: "xAy" }],
       ['"a" = "x\\U1F600y";', { a: "x\u1f600y" }],
       ['"a" = "\\U00e9f";', { a: "éf" }],
@@ -97,6 +100,13 @@ describe(".strings reader", () => {
       ['/*x*/"a"/*y*/=/*z*/"b"/*w*/;', { a: "b" }],
       ['/* a /* b */ "k" = "v";', { k: "v" }],
       ['"a" = "b"; // c', { a: "b" }],
+      // A // comment ends at a line break, U+2028 or U+2029, and nowhere else.
+      ['"keep" = "Keep"; // note\u2028"next" = "Next";', { keep: "Keep", next: "Next" }],
+      ['"keep" = "Keep"; // note\u2029"next" = "Next";', { keep: "Keep", next: "Next" }],
+      ['"keep" = "Keep"; // note\r"next" = "Next";', { keep: "Keep", next: "Next" }],
+      ['"keep" = "Keep"; // note\f"next" = "Next";', { keep: "Keep" }],
+      ['"keep" = "Keep"; // note\v"next" = "Next";', { keep: "Keep" }],
+      ['"keep" = "Keep"; // note\u0085"next" = "Next";', { keep: "Keep" }],
       ['"a" = "b"; /* c */ /* d */', { a: "b" }],
       ['"a"\f=\f"b";', { a: "b" }],
       ['"a"\v=\v"b";', { a: "b" }],
@@ -140,7 +150,6 @@ describe(".strings reader", () => {
     rejects('"a" = "b";\n/* never closed\n"c" = "d";', "x.strings:2: a /* comment that is never closed");
     // Apple reads U+0000, and the NeXTSTEP encoding above \177.
     rejects('"a" = "\\U";', "x.strings:1: \\U with no hex digit after it, which Apple reads as the character U+0000. Write \\U with 1 to 4 hex digits, or the character itself");
-    rejects('"a" = "\\ug";', "x.strings:1: \\u with no hex digit after it, which Apple reads as the character U+0000. Write \\u with 1 to 4 hex digits, or the character itself");
     rejects('"a" = "\\351";', "x.strings:1: the octal escape \\351, which Apple reads in the NeXTSTEP encoding. Write the character itself, or \\U and its hex code");
     // Line numbers count line breaks inside values and comments, LF, CRLF and CR.
     rejects('/* one\r\ntwo */\r"a" = "x\ny";\r\n"a" = "z";', 'x.strings:5: duplicate key "a" (also on line 3)');
@@ -239,6 +248,14 @@ describe(".strings writer", () => {
     assert.equal(strings.serialize({}, { meta: null, sourceMeta: source.meta }), "/*\n  Localizable.strings\n  MyApp\n*/\n");
   });
 
+  test("a value read with \\u keeps its exact text while unchanged; new text is escaped with \\U", () => {
+    const target = strings.parse('"a" = "caf\\u00e9";\n"b" = "x";\n', { file: "de.strings" });
+    assert.deepEqual(entries(target.messages), [["a", "cafu00e9"], ["b", "x"]]);
+    const source = strings.parse('"a" = "A";\n"b" = "B";\n', { file: "en.strings" });
+    assert.equal(strings.serialize({ a: "cafu00e9", b: "y\u0007" }, { meta: target.meta, sourceMeta: source.meta }), '"a" = "caf\\u00e9";\n"b" = "y\\U0007";\n');
+    assert.equal(strings.serialize({ a: "café", b: "x" }, { meta: target.meta, sourceMeta: source.meta }), '"a" = "café";\n"b" = "x";\n');
+  });
+
   test("escapes what must be escaped and writes every other character as it is", () => {
     assert.equal(quote('Tap "Save"\\ now\nor\tlater\r'), '"Tap \\"Save\\"\\\\ now\\nor\\tlater\\r"');
     assert.equal(quote("nul\0 bell\x07 del\x7f c1\x85 ls\u2028 ps\u2029 bom\ufeff"), '"nul\\U0000 bell\\U0007 del\\U007F c1\\U0085 ls\\U2028 ps\\U2029 bom\\UFEFF"');
@@ -271,7 +288,7 @@ describe(".strings writer", () => {
 
 // --- placeholders --------------------------------------------------------------------
 describe(".strings placeholders", () => {
-  const passes = (source, translation) => strings.placeholderSets(source).some((a) => strings.placeholderSets(translation).some((b) => a.size === b.size && [...a].every((x) => b.has(x))));
+  const passes = (source, translation) => strings.checkPlaceholders(source, translation) === null;
   test("printf conversions keep their argument, length and type; order may change only with numbers", () => {
     const cases = [
       ["%d of %d", "%d sur %d", true],
@@ -300,17 +317,45 @@ describe(".strings placeholders", () => {
       ["%d%% done", "%d %% terminé", true],
       ["%d%% done", "%d % terminé", false],
       ["%d%% done", "Fertig: %d %", false],
-      // Plain text: a percent sign followed by a space is not a conversion.
+      ["%1$@ (%2$d%%)", "%1$@ (%2$d %)", false],
+      ["%.2f km", "%,2f km", false],
+      ["%s", "%@", false],
+      // Plain text: a percent sign followed by a space, or one that starts
+      // nothing, is text. Its translation may hold any %, but none of the
+      // syntax only a format string holds.
       ["100% sure", "100 % sûr", true],
+      ["100% sure", "100\u00a0% sûr", true],
       ["Sale: 100% off", "Solde : 100 % de réduction", true],
       ["50%!", "50 % !", true],
-      ["100% sure", "100 %% sûr", false],
+      ["Up to 50% off", "Bis zu 50%iger Rabatt", true],
+      ["100% guaranteed", "100%ige Garantie", true],
+      ["50% off", "50%-os kedvezmény", true],
+      ["100% sure", "100%-ig säker", true],
+      ["Up to 70% off", "%70'e varan indirim", true],
+      ["Battery at 50%", "Akku bei 50%", true],
+      ["Discount 10%-20%", "Rabatt 10%-20%", true],
       ["Hello", "Hallo", true],
+      ["Hello", "Hallo (100 %)", true],
       ["Hello", "Hallo %@", false],
+      ["Hello", "Hallo %1$s", false],
+      ["Up to 50% off", "Bis zu %ld Rabatt", false],
+      ["Up to 50% off", "Bis zu %lld Rabatt", false],
+      ["100% sure", "100 %% sûr", false],
+      ["Hello", "%#@files@", false],
       // Braces are not placeholders in .strings files.
       ["Hello {name}", "Hallo", true],
     ];
     for (const [source, translation, expected] of cases) assert.equal(passes(source, translation), expected, `${source} → ${translation}`);
+  });
+
+  test("a mismatch names what each side holds; plain text is not shown as a format string", () => {
+    assert.equal(strings.checkPlaceholders("%d of %d", "%d"), "source=[%1$d,%2$d] got=[%1$d]");
+    assert.equal(strings.checkPlaceholders("%s has %d", "%d hat %s"), "source=[%1$s,%2$d] got=[%1$d,%2$s]");
+    assert.equal(strings.checkPlaceholders("%ld photos", "%d Fotos"), "source=[%1$ld] got=[%1$d]");
+    assert.equal(strings.checkPlaceholders("%d%% done", "%d % terminé"), "source=[%1$d,%%] got=[%1$d,%2$te]");
+    assert.equal(strings.checkPlaceholders("100%% secure", "Sécurisé à 100 %"), "source=[%%] got=[%]");
+    assert.equal(strings.checkPlaceholders("Hello", "Hallo %@ und %1$s, %ld, 100 %%"), "source=[] got=[%@,%1$s,%ld,%%] (the source is plain text, not a format string)");
+    assert.equal(strings.checkPlaceholders("Up to 50% off", "Bis zu 50%iger Rabatt"), null);
   });
 
   test("the system prompt names the placeholder syntax", () => {
@@ -517,11 +562,23 @@ test(".strings: placeholders are checked as printf, and a stray percent sign is 
   p.write("MyApp/fr.lproj/Localizable.strings", "\n");
   p.write("translate.lock", "");
   const bad = reply({ percent: "Sécurisé à 100 %" });
-  assert.match(failed(p.run([], { replies: [bad, bad] })).stderr, /placeholder mismatch on 'percent'\. source=\[\(format string\)\] got=\[%\]/);
+  assert.match(failed(p.run([], { replies: [bad, bad] })).stderr, /placeholder mismatch on 'percent'\. source=\[%%\] got=\[%\]/);
   assert.equal(p.read("MyApp/fr.lproj/Localizable.strings"), "\n");
   // A dropped argument, retried once and then accepted when corrected.
   passed(p.run([], { replies: [reply({ greeting: "Bonjour !" }), reply({})] }));
   assert.equal(p.requests().length, 2);
+});
+
+test(".strings: plain text with a percent sign is translated with any %, but never into a format string", (t) => {
+  const p = project(t, { "translate.config.json": { files: "MyApp/[locale].lproj/Localizable.strings" }, "MyApp/de.lproj/Localizable.strings": "\n" });
+  p.write("MyApp/en.lproj/Localizable.strings", '"sale" = "Up to 50% off";\n"sure" = "100% guaranteed";\n');
+  passed(p.run([], { replies: [{ input: { sale: "Bis zu 50%iger Rabatt", sure: "100%ige Garantie" } }] }));
+  assert.equal(p.read("MyApp/de.lproj/Localizable.strings"), '"sale" = "Bis zu 50%iger Rabatt";\n"sure" = "100%ige Garantie";\n');
+  p.write("MyApp/en.lproj/Localizable.strings", '"sale" = "Up to 60% off";\n"sure" = "100% guaranteed";\n');
+  const bad = { input: { sale: "Bis zu %@ Rabatt" } };
+  const result = failed(p.run([], { replies: [bad, bad] }));
+  assert.match(result.stderr, /placeholder mismatch on 'sale'\. source=\[\] got=\[%@\] \(the source is plain text, not a format string\)/);
+  assert.match(p.read("MyApp/de.lproj/Localizable.strings"), /"sale" = "Bis zu 50%iger Rabatt";/);
 });
 
 test(".strings: a target that cannot be read is reported and left untouched while the others go ahead", (t) => {
@@ -594,7 +651,7 @@ test("a .strings source in an .lproj directory without files stops every command
   // --source names --files; any separator and directory depth.
   p.write("translate.config.json", "{}");
   const flag = failed(p.run(["--source=MyApp/en.lproj/Localizable.strings", "--dry-run"]));
-  assert.equal(flag.stderr, "[translate] --source (MyApp/en.lproj/Localizable.strings) is in an .lproj directory, but \"files\" is not set. Pass --files=MyApp/[locale].lproj/Localizable.strings (or set \"files\" in the config), so that each locale's file is found in its own .lproj directory.\n");
+  assert.equal(flag.stderr, "[translate] --source (MyApp/en.lproj/Localizable.strings) is in an .lproj directory, but \"files\" is not set. Pass --files=MyApp/[locale].lproj/Localizable.strings (in the Action, the files input), or set \"files\" in the config, so that each locale's file is found in its own .lproj directory.\n");
   p.write("translate.config.json", JSON.stringify({ source: "Base.lproj/InfoPlist.strings" }));
   assert.match(failed(p.run(["--dry-run"])).stderr, /Set "files": "\[locale\]\.lproj\/InfoPlist\.strings"/);
   // With files, the same source is fine; a .strings source outside an .lproj

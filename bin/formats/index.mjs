@@ -13,6 +13,11 @@
 //     can read the placeholders of a value; null means "use the plain {name}
 //     check". A translation passes when one of its readings equals one of
 //     the source's.
+//   checkPlaceholders(source, translation) -> string | null  (optional)
+//     compares the two itself, in place of placeholderSets: null when the
+//     translation keeps the source's placeholders, else the details for the
+//     error. For formats where what a translation may hold depends on the
+//     source.
 //   promptHint                              (optional) a sentence about the
 //     format's placeholder syntax, added to the system prompt.
 //   allKeys(meta) -> string[]               (optional) every key of a file,

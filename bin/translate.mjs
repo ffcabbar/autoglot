@@ -1166,13 +1166,23 @@ async function translate(ctx, locale, payload, attempt = 1, rateAttempt = 0, usa
       if (attempt < 2) return translate(ctx, locale, payload, attempt + 1, rateAttempt, usage);
       throw new Error(`${where}: model omitted a translation for '${key}'`);
     }
-    const srcSets = placeholdersOf(payload[key]);
-    const outSets = placeholdersOf(translations[key]);
-    const [srcP] = srcSets;
-    const [outP] = outSets;
-    if (!srcSets.some((a) => outSets.some((b) => setsEqual(a, b)))) {
-      if (attempt >= 2) throw new Error(`${where}: placeholder mismatch on '${key}'. source=[${[...srcP].join(",")}] got=[${[...outP].join(",")}]`);
-      return translate(ctx, locale, payload, attempt + 1, rateAttempt, usage);
+    if (FORMAT.checkPlaceholders) {
+      // The format compares the two itself (.strings: what a translation of
+      // plain text may hold depends on the source).
+      const mismatch = FORMAT.checkPlaceholders(String(payload[key]), translations[key]);
+      if (mismatch !== null) {
+        if (attempt >= 2) throw new Error(`${where}: placeholder mismatch on '${key}'. ${mismatch}`);
+        return translate(ctx, locale, payload, attempt + 1, rateAttempt, usage);
+      }
+    } else {
+      const srcSets = placeholdersOf(payload[key]);
+      const outSets = placeholdersOf(translations[key]);
+      const [srcP] = srcSets;
+      const [outP] = outSets;
+      if (!srcSets.some((a) => outSets.some((b) => setsEqual(a, b)))) {
+        if (attempt >= 2) throw new Error(`${where}: placeholder mismatch on '${key}'. source=[${[...srcP].join(",")}] got=[${[...outP].join(",")}]`);
+        return translate(ctx, locale, payload, attempt + 1, rateAttempt, usage);
+      }
     }
     // An empty string for real text is a dropped translation, not a translation.
     if (!ALLOW_EMPTY && typeof payload[key] === "string" && payload[key].trim() !== "" && translations[key].trim() === "") {
