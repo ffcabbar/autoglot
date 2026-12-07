@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+
+- `[namespace]` in `"files"`, `"source"` or `"lockFile"`, in `--files`, `--source` or `--lock-file`, or in the Action inputs `files`, `source` or `lock-file`, now stops every command (the run, `--check`, `--dry-run`, `--adopt`, `--import-languine`, `add`, `doctor`, `init`, `extract` and the Action's staging step) with exit status 1 and a one-line error saying that several files per locale are not supported yet in this version. Nothing is sent or written. The token is reserved for several files per locale (one per namespace), which a later version adds. Before, it was taken literally: `"files": "public/locales/[locale]/[namespace].json"` with a `source` set wrote `public/locales/de/[namespace].json`, and `"lockFile": "translate.[namespace].lock"` wrote a lock file of that name. It is refused also in a config value that a flag overrides, and only as written: a project kept in a directory named `[namespace]` is not refused. Only the exact token, in lower case, is reserved; `[Namespace]` and other bracketed names, such as Next.js's `app/[lang]/dictionaries/[locale].json`, are read literally as before.
+
 ## [0.8.0] - 2026-12-07
 
 ### Added

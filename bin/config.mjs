@@ -11,7 +11,7 @@
 
 import { readFileSync, existsSync, statSync } from "node:fs";
 import { resolve, isAbsolute, dirname, extname, join } from "node:path";
-import { LOCALE_PLACEHOLDER, checkPatternText, parseLocaleList, parsePattern } from "./catalogs.mjs";
+import { LOCALE_PLACEHOLDER, checkNamespaceToken, checkPatternText, parseLocaleList, parsePattern } from "./catalogs.mjs";
 
 /**
  * Walk up from `cwd` looking for `translate.config.json`. Returns the
@@ -78,6 +78,10 @@ export function loadConfig(configPath) {
   if (parsed.source) out.source = resolveAgainst(baseDir, parsed.source);
   if (parsed.messagesDir) out.messagesDir = resolveAgainst(baseDir, parsed.messagesDir);
   if (parsed.lockFile) out.lockFile = resolveAgainst(baseDir, parsed.lockFile);
+  // As written, for the [namespace] check: the directory the config file is
+  // in may hold any name.
+  out.__rawSource = parsed.source;
+  out.__rawLockFile = parsed.lockFile;
   if (typeof parsed.files === "string" && parsed.files) {
     out.files = resolveAgainst(baseDir, parsed.files);
     // As written, for the checks that resolving the path would defeat.
@@ -118,6 +122,14 @@ export function resolvePaths(args, cwd = process.cwd()) {
   }
 
   const config = configPath ? loadConfig(configPath) : null;
+
+  // [namespace] is reserved for several files per locale, which a later
+  // version adds. Refused wherever it is written, also in a config value a
+  // flag overrides, before any other check and before anything is read.
+  for (const [setting, value] of [
+    ["--files", args.files], ["--source", args.source], ["--lock-file", args["lock-file"]],
+    ['"files"', config?.__rawFiles], ['"source"', config?.__rawSource], ['"lockFile"', config?.__rawLockFile],
+  ]) checkNamespaceToken(setting, value);
 
   const source = args.source
     ? resolveAgainst(cwd, args.source)
