@@ -6,10 +6,10 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { describe, test } from "node:test";
-import { catalogLayout, parsePattern } from "../bin/catalogs.mjs";
+import { blockedMessage, catalogLayout, parsePattern } from "../bin/catalogs.mjs";
 import { resolvePaths } from "../bin/config.mjs";
 import { FORMATS } from "../bin/formats/index.mjs";
 import { hash } from "../bin/helpers.mjs";
@@ -233,6 +233,15 @@ describe("one directory per locale: which directories are catalogs", () => {
     // Another file name protects nothing, as in the file name layouts.
     const other = catalogLayout({ source: join(dir, "shared", "en", "strings.json"), messagesDir: join(dir, "locales"), files: join(dir, "locales", "[locale]", "common.json") });
     assert.deepEqual([other.sourceLocale, other.isSource("en", join(dir, "shared", "en", "strings.json"))], [null, false]);
+  });
+
+  test("a link to nothing is named without the separator its target may end with", (t) => {
+    const dir = scratch(t, {});
+    // Node 20 on Windows reads a junction's target back with a trailing backslash.
+    symlinkSync(join(dir, "missing") + sep, join(dir, "ja"), "junction");
+    const message = blockedMessage({ path: join(dir, "ja"), reason: "link" }, join(dir, "ja", "x.json"));
+    assert.ok(message.startsWith(`${join(dir, "ja")} is a symbolic link to `), message);
+    assert.match(message, /missing, which does not exist, so /);
   });
 });
 
@@ -573,7 +582,7 @@ test("JSON: a directory where a catalog file belongs is reported in one line and
 test('JSON: a link to nothing where a listed locale\'s directory belongs is reported before anything is paid for', (t) => {
   const p = i18next(t, { "translate.config.json": { files: "locales/[locale]/translation.json", locales: ["de", "ja"] } });
   symlinkSync(join(p.cwd, "missing"), join(p.cwd, "locales", "ja"), "junction");
-  const line = new RegExp(`^\\[translate\\] ${escape(shown("locales/ja"))} is a symbolic link to .*missing, which does not exist, so ${escape(shown("locales/ja/translation.json"))} cannot be written\\. Create what it points to or remove the link, and run again\\.$`, "m");
+  const line = new RegExp(`^\\[translate\\] ${escape(shown("locales/ja"))} is a symbolic link to .*missing[\\\\/]?, which does not exist, so ${escape(shown("locales/ja/translation.json"))} cannot be written\\. Create what it points to or remove the link, and run again\\.$`, "m");
   for (const args of [["--dry-run"], ["--locales=ja"]]) {
     const result = failed(p.run(args, { replies: [] }));
     assert.match(result.stderr, line);
@@ -589,7 +598,7 @@ test('JSON: a link to nothing where a listed locale\'s directory belongs is repo
   passed(p.run(["--check", "--locales=de"]));
   const added = cli(p, "add", "ja");
   assert.equal(added.status, 1, added.stdout + added.stderr);
-  assert.match(added.stdout + added.stderr, /is a symbolic link to .*missing, which does not exist, so .* cannot be created\./);
+  assert.match(added.stdout + added.stderr, /is a symbolic link to .*missing[\\/]?, which does not exist, so .* cannot be created\./);
 });
 
 // --- YAML: Rails, with the locale root from the directory ---------------------

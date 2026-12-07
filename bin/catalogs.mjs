@@ -138,7 +138,8 @@ export function blockedMessage({ path, reason }, target, show = (p) => p, verb =
   if (reason === "link") {
     let to = "a path";
     try {
-      to = readlinkSync(path);
+      // Node 20 on Windows ends a junction's target with a separator.
+      to = readlinkSync(path).replace(/[\\/]+$/, "");
     } catch { /* gone in the meantime */ }
     return `${show(path)} is a symbolic link to ${to}, which does not exist, so ${show(target)} cannot be ${verb}. Create what it points to or remove the link, and run again.`;
   }
