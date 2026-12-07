@@ -357,9 +357,11 @@ function readPrintf(value) {
 // A format string (a source with %% or a conversion without the space flag,
 // such as %d) must be translated with the same conversions, in any order
 // when numbered: the same argument numbers, length modifiers and types, and
-// * widths. A stray % (one that starts no conversion) counts too: the
-// translation has one exactly when the source has one, so "Battery %d%" may
-// become "Batterie %d %" but not "Batterie %d %%". The translation must hold
+// * widths. A stray % (one that starts no conversion) counts too: when the
+// source has one, the translation has a stray % too or writes it as %%, the
+// form Foundation shows as a percent sign ("Battery %d%" may become
+// "Batterie %d %" or "Batterie %d %%", but not "Batterie %d"); when the
+// source has none, neither has the translation. The translation must hold
 // %% or a conversion without the space flag, or no % at all: "100%% secure"
 // must not become "100 % sûr", which would print nothing or garbage after
 // "100 ". When the source holds %%, the translation must hold a percent sign,
@@ -379,7 +381,10 @@ function checkPlaceholders(source, translation) {
   const from = readPrintf(source);
   const to = readPrintf(translation);
   if (!from.format) return to.certain.length ? `source=[] got=[${to.certain.join(",")}] (the source is plain text, not a format string)` : null;
-  const same = from.conversions.length === to.conversions.length && from.conversions.every((token, index) => token === to.conversions[index]);
+  const equal = (a, b) => a.length === b.length && a.every((token, index) => token === b[index]);
+  // A stray % of the source may be written %% in the translation.
+  const same = equal(from.conversions, to.conversions) ||
+    (from.conversions.includes("%") && !to.conversions.includes("%") && to.percent && equal(from.conversions.filter((token) => token !== "%"), to.conversions));
   const shown = ({ conversions, percent }) => [...conversions, ...(percent ? ["%%"] : [])].join(",");
   if (same && from.percent && !to.percent && !PERCENT_SIGNS.test(translation)) return `source=[${shown(from)}] got=[${shown(to)}] (the translation drops the percent sign)`;
   if (same && (to.format || to.conversions.length === 0)) return null;

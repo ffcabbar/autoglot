@@ -318,9 +318,14 @@ describe(".strings placeholders", () => {
       ["%d of %@", "%'d von %@", false],
       ["%d items", "%'d Artikel", false],
       ["20% of users", "%20'si", true],
-      // A stray % counts: the translation has one exactly when the source has one.
+      // A stray % counts: when the source has one, the translation has one
+      // too or writes it as %%, which Foundation shows as a percent sign.
       ["Battery %d%", "Batterie %d %", true],
-      ["Battery %d%", "Batterie %d %%", false],
+      ["Battery %d%", "Batterie %d %%", true],
+      ["Battery %d%", "Batterie %d %% %", true],
+      ["Battery %d%", "Batterie %d", false],
+      ["Battery %d%", "Batterie %d %% %@", false],
+      ["Battery %d", "Batterie %d %", false],
       // A * width or precision takes an argument.
       ["%*d %@", "%d %@", false],
       ["%*d %@", "%*d %@", true],
@@ -433,6 +438,7 @@ describe(".strings placeholders", () => {
     assert.equal(strings.checkPlaceholders("%d%% done", "%d % terminé"), "source=[%1$d,%%] got=[%1$d,%2$te]");
     assert.equal(strings.checkPlaceholders("100%% secure", "Sécurisé à 100 %"), "source=[%%] got=[%]");
     assert.equal(strings.checkPlaceholders("%d of %@", "%'d von %@"), "source=[%1$d,%2$@] got=[%,%1$@]");
+    assert.equal(strings.checkPlaceholders("Battery %d%", "Batterie %d"), "source=[%,%1$d] got=[%1$d]");
     // The same lists: every conversion of the translation has the space flag.
     assert.equal(strings.checkPlaceholders("%d items", "% d éléments"), 'source=[%1$d] got=[%1$d] (every conversion of the translation has a space after the %, as in "% d", so autoglot reads it as plain text, not a format string: write the conversions as the source does)');
     assert.equal(strings.checkPlaceholders("%d%% off", "%d de réduction"), "source=[%1$d,%%] got=[%1$d] (the translation drops the percent sign)");
