@@ -62,7 +62,7 @@ import {
   setOwn,
 } from "./helpers.mjs";
 import { resolvePaths } from "./config.mjs";
-import { blockedMessage, catalogLayout, excludedNote, isForeignTarget, isLocaleName, leftoverLockNote, nestedDirectoriesNote, noTargetsMessage, orphansNote } from "./catalogs.mjs";
+import { blockedMessage, catalogLayout, excludedNote, isForeignTarget, isLocaleName, leftoverLockNote, nestedDirectoriesNote, noTargetsMessage, orphansNote, unadoptedTargets } from "./catalogs.mjs";
 import { CatalogError, SUPPORTED_EXTENSIONS, holdsJson, readCatalog } from "./formats/index.mjs";
 import { json as JSON_FORMAT } from "./formats/json.mjs";
 import { sameLocale } from "./formats/shared.mjs";
@@ -717,10 +717,15 @@ async function runNamespaces() {
   }
 
   // A namespace with no lock file yet whose targets already hold translations:
-  // a run would translate all of them again and overwrite them.
-  const firstContact = units.filter(({ ctx, plans }) => !existsSync(ctx.lockFile) && plans.some(holdsTranslations));
+  // a run would translate all of them again and overwrite them. Every target
+  // counts, also one that --locales leaves out: once a run of another locale
+  // writes the lock file, nothing would stop the next run.
+  const firstContact = units.filter(({ ctx }) => !existsSync(ctx.lockFile)).map((unit) => ({
+    ctx: unit.ctx,
+    locales: unadoptedTargets({ layout: unit.ctx.layout, lockFile: unit.ctx.lockFile, source: { messages: unit.source, meta: unit.sourceMeta }, sourcePath: unit.ctx.sourceFile }),
+  })).filter(({ locales }) => locales.length);
   const firstContactNames = firstContact.map(({ ctx }) => `${ctx.namespace} (${displayPath(ctx.lockFile)})`);
-  const firstContactFiles = firstContact.flatMap(({ ctx, plans }) => plans.filter(holdsTranslations).map(({ locale }) => ctx.label(locale)));
+  const firstContactFiles = firstContact.flatMap(({ ctx, locales }) => locales.map((locale) => ctx.label(locale)));
   const firstContactReport = firstContact.length
     ? `No lock file yet for ${listed(firstContactNames)}, but target files already hold translations (${firstContactFiles.join(", ")}). A run stops until \`npx autoglot --adopt\` records them as current, or until an empty lock file is created to translate them again.`
     : "";
@@ -805,11 +810,6 @@ function namespaceSources(layout) {
     throw new Fatal(`No source catalogs in ${displayPath(layout.sourceDir)}: with "files" naming several files per locale, each ${layout.ext} file there is a namespace.`);
   }
   return found;
-}
-
-// Whether a planned target already holds a translation of a source message.
-function holdsTranslations({ allowedKeys, existingFlat }) {
-  return allowedKeys.some((key) => typeof existingFlat[key] === "string" && existingFlat[key].trim() !== "");
 }
 
 // "a", "a and b", "a, b and c".

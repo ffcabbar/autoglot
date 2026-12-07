@@ -337,6 +337,37 @@ describe("which files are namespaces and which directories are targets", () => {
     assert.deepEqual(Object.keys(lockOf(p, "home").localeHashes), ["de"]);
   });
 
+  test("a namespace source that cannot be read stops the run before anything is sent or written", (t) => {
+    const p = nextI18next(t, { "public/locales/en/home.json": "{ broken" });
+    const yaml = project(t, {
+      "translate.config.json": { files: "config/locales/[locale]/[namespace].yml" },
+      "config/locales/en/models.yml": "en:\n  user: User\n",
+      "config/locales/en/views.yml": "en:\n  title: *alias\n",
+      "config/locales/de/models.yml": "de: {}\n",
+    });
+    for (const project of [p, yaml]) {
+      const before = tree(project.cwd);
+      for (const args of [[], ["--dry-run"], ["--check"]]) {
+        const result = failed(project.run(args, { replies: [{ tag: "T" }, { tag: "T" }] }));
+        assert.match(result.stderr, project === p ? /SyntaxError/ : /views\.yml:2: unsupported YAML: an alias/);
+        assert.deepEqual(project.requests(), []);
+        assert.deepEqual(tree(project.cwd), before);
+      }
+    }
+  });
+
+  test("a file where a locale directory belongs stops that locale only, for every namespace", (t) => {
+    const p = nextI18next(t, { "public/locales/it": "not a directory" });
+    const run = failed(p.run(["--locales=de,it"], { replies: [{ tag: "T" }, { tag: "T" }] }));
+    const it = shown("public/locales/it");
+    for (const ns of ["common", "home"]) {
+      assert.match(run.stderr, new RegExp(`${it.replace(/[\\/.]/g, "\\$&")} is a file, not a directory, so ${shown(`public/locales/it/${ns}.json`).replace(/[\\/.]/g, "\\$&")} cannot be written\\.`));
+    }
+    assert.match(run.stderr, /2 target catalogs could not be read and were left untouched: it\/common, it\/home\./);
+    assert.deepEqual(sent(p), ["de/common: title,nav.home", "de/home: hero.cta"]);
+    assert.equal(p.read("public/locales/it"), "not a directory");
+  });
+
   test("the source locale's directory is never a target, also through --locales", (t) => {
     const p = nextI18next(t);
     const result = failed(p.run(["--locales=en"], { replies: [{ tag: "T" }] }));
@@ -430,6 +461,9 @@ describe("lock files", () => {
     const report = "[translate] No lock file yet for common (translate.common.lock) and home (translate.home.lock), but target files already hold translations (de/common, de/home). A run stops until `npx autoglot --adopt` records them as current, or until an empty lock file is created to translate them again.\n";
     assert.equal(failed(p.run(["--check"])).stdout.split("\n").filter((line) => line.includes("No lock file")).join("\n") + "\n", report);
     assert.match(passed(p.run(["--dry-run"])).stdout, new RegExp(report.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
+    // A run of another locale stops too: its lock file would leave de unguarded.
+    assert.equal(failed(p.run(["--locales=fr"], { replies: [{ tag: "T" }] })).stderr, stop.stderr);
+    assert.deepEqual(p.requests(), []);
     assert.deepEqual(tree(p.cwd), before);
     // An empty lock file for home: start that namespace afresh. common still stops it.
     p.write("translate.home.lock", "");
@@ -626,7 +660,8 @@ describe("commands with several files per locale", () => {
     });
     const git = (...args) => passed(spawnSync("git", args, { cwd: p.cwd, encoding: "utf8", timeout: 15000 })).stdout.trim();
     git("init", "-q");
-    symlinkSync("de", join(p.cwd, "public/locales/it"), "dir");
+    // A junction on Windows, which needs no privilege; a symbolic link elsewhere.
+    symlinkSync(join(p.cwd, "public", "locales", "de"), join(p.cwd, "public", "locales", "it"), "junction");
     const env = p.env({ SUMMARY_PATH: join(p.cwd, "summary.md") });
     const stage = () => {
       const result = passed(spawnSync(process.execPath, [ACTION_CLI, "stage"], { cwd: p.cwd, env, encoding: "utf8", timeout: 15000 }));
