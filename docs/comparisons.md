@@ -6,7 +6,7 @@ Plain-English comparison so people choosing between tools can pick fast. Pasteab
 
 ## autoglot vs Languine
 
-**Short version:** Both are MIT-licensed and neither is a hosted translation service you sign up for. [Languine](https://github.com/languine-ai/languine) v4 is a web app you deploy to your own Vercel account, plus a CLI and Action that talk to it; it reads many file formats. autoglot is a zero-dependency CLI that calls your model provider directly; it reads JSON, Flutter ARB, YAML and Java `.properties`.
+**Short version:** Both are MIT-licensed and neither is a hosted translation service you sign up for. [Languine](https://github.com/languine-ai/languine) v4 is a web app you deploy to your own Vercel account, plus a CLI and Action that talk to it; it reads many file formats. autoglot is a zero-dependency CLI that calls your model provider directly; it reads JSON, Flutter ARB, YAML, Java `.properties` and Apple `.strings`.
 
 | | **autoglot** | **Languine** |
 |---|---|---|
@@ -27,7 +27,7 @@ Plain-English comparison so people choosing between tools can pick fast. Pasteab
 
 **Pick autoglot if:** you ship JSON, ARB, YAML, `.properties` or `.strings` locale files and want nothing to deploy: no server, no database, no login. One `npx` command and your own provider key.
 
-**Pick Languine if:** you have iOS/Android native apps, `.strings`, Android XML, PO, or Markdown content to translate, you want a dashboard, or you already run your stack on Vercel.
+**Pick Languine if:** you have Android XML, iOS String Catalogs (`.xcstrings`) or `.stringsdict` plurals, PO, or Markdown content to translate, you want a dashboard, or you already run your stack on Vercel.
 
 **Versions:** this describes Languine v4, which the project publishes under the `selfhosted` npm dist-tag. Its README says `npx languine@latest` still resolves to the 3.x CLI for the earlier hosted service. Checked against the Languine repository on 2026-12-03.
 
