@@ -2,14 +2,17 @@
 // that lists catalogs (translate, --check, --dry-run, --locales, add, doctor,
 // init and the Action's staging step) goes through catalogLayout().
 //
-// One file per locale, all in one directory:
+// One file per locale:
 //   default        <messagesDir>/<locale><extension of the source file>
 //   with "files"   the pattern's directory, with [locale] in the file name,
 //                  for example lib/l10n/app_[locale].arb
+//                  or one directory per locale, with [locale] as a whole
+//                  directory name and a fixed file name, for example
+//                  public/locales/[locale]/common.json
 // The format comes from the extension (see ./formats/index.mjs).
 
-import { existsSync, readFileSync, readdirSync } from "node:fs";
-import { basename, dirname, extname, join } from "node:path";
+import { existsSync, lstatSync, readFileSync, readdirSync, statSync } from "node:fs";
+import { basename, dirname, extname, join, relative, sep } from "node:path";
 import { flatten, parseLockYaml } from "./helpers.mjs";
 import { FORMATS, formatForFile, readCatalog } from "./formats/index.mjs";
 import { sameLocale } from "./formats/shared.mjs";
@@ -101,7 +104,7 @@ export function unadoptedTargets({ layout, lockFile, source, sourcePath }) {
     }
     const sourceKeys = Object.entries(flatten(source.messages)).filter(([, value]) => typeof value === "string" && value.trim() !== "").map(([key]) => key);
     return layout.list().filter((locale) => {
-      if (basename(layout.pathFor(locale)) === basename(sourcePath)) return false;
+      if (layout.isSource(locale, sourcePath)) return false;
       try {
         const target = readCatalog(layout.format, layout.pathFor(locale), { locale });
         if (!layout.legacyJson && !layout.allowlist && isForeignTarget({ format: layout.format, locale, target, source, lock: { hashes: {} } })) return false;
@@ -121,16 +124,40 @@ export function adoptHint(locales) {
   return `${locales.length} target ${locales.length === 1 ? "catalog already holds" : "catalogs already hold"} translations (${locales.join(", ")}) and the lock file records none of them, so the first run would translate every key again and overwrite them. Run \`npx autoglot --adopt\` first to record them as current.`;
 }
 
+const PATTERN_EXAMPLES = `for example "lib/l10n/app_${LOCALE_PLACEHOLDER}.arb" or "locales/${LOCALE_PLACEHOLDER}/common.json"`;
+
+// Checks a "files" pattern as it was written, before it is resolved to a
+// full path: resolving would remove a ".." after [locale], and the directory
+// the project is in may hold any character. Throws a one-line error.
+export function checkPatternText(pattern) {
+  if (typeof pattern !== "string" || !pattern) return;
+  const wildcard = /[*?]/.exec(pattern);
+  if (wildcard) {
+    throw new Error(`"files" (${pattern}) contains a wildcard (${wildcard[0]}). Several files per locale are not supported yet: name one file, with ${LOCALE_PLACEHOLDER} in the file name or as a directory name, ${PATTERN_EXAMPLES}.`);
+  }
+  const segments = pattern.split(sep === "\\" ? /[\\/]/ : "/");
+  const at = segments.findIndex((segment) => segment.includes(LOCALE_PLACEHOLDER));
+  if (at !== -1 && segments.slice(at + 1).includes("..")) {
+    throw new Error(`"files" (${pattern}) has ".." after ${LOCALE_PLACEHOLDER}. The path from the locale directory to the file must lead down into it, as in "locales/${LOCALE_PLACEHOLDER}/common.json".`);
+  }
+}
+
 // Validates a "files" pattern and returns its parts. Throws a one-line error.
+// With [locale] in the file name: { dir, prefix, suffix }. With [locale] as
+// a directory name: { dir, prefix: "", suffix: "", rest }, where `dir` holds
+// the locale directories and `rest` lists the path segments from a locale
+// directory down to the catalog file (["common.json"]).
 export function parsePattern(pattern) {
   if (typeof pattern !== "string" || !pattern) throw new Error('"files" must be a path with one [locale] placeholder, for example "lib/l10n/app_[locale].arb".');
   const name = basename(pattern);
   const count = pattern.split(LOCALE_PLACEHOLDER).length - 1;
-  if (count === 0) throw new Error(`"files" (${pattern}) needs a ${LOCALE_PLACEHOLDER} placeholder in the file name, for example "lib/l10n/app_[locale].arb".`);
-  if (!name.includes(LOCALE_PLACEHOLDER)) {
-    throw new Error(`"files" (${pattern}) has ${LOCALE_PLACEHOLDER} in a directory name. One directory per locale is not supported yet: ${LOCALE_PLACEHOLDER} must be in the file name.`);
+  if (count === 0) throw new Error(`"files" (${pattern}) needs a ${LOCALE_PLACEHOLDER} placeholder in the file name or as a directory name, ${PATTERN_EXAMPLES}.`);
+  const inName = name.split(LOCALE_PLACEHOLDER).length - 1;
+  if (inName && inName < count) {
+    throw new Error(`"files" (${pattern}) has ${LOCALE_PLACEHOLDER} in a directory name and in the file name. Use it once, in one of the two, ${PATTERN_EXAMPLES}.`);
   }
-  if (count > 1) throw new Error(`"files" (${pattern}) must contain ${LOCALE_PLACEHOLDER} exactly once, in the file name.`);
+  if (count > 1) throw new Error(`"files" (${pattern}) must contain ${LOCALE_PLACEHOLDER} exactly once: in the file name or as one directory name, ${PATTERN_EXAMPLES}.`);
+  if (!inName) return localeDirectoryPattern(pattern, name);
   const at = name.indexOf(LOCALE_PLACEHOLDER);
   const suffix = name.slice(at + LOCALE_PLACEHOLDER.length);
   if (!suffix.startsWith(".") && !extname(suffix)) {
@@ -138,6 +165,22 @@ export function parsePattern(pattern) {
   }
   formatForFile(pattern);
   return { dir: dirname(pattern), prefix: name.slice(0, at), suffix };
+}
+
+// One directory per locale: [locale] is a whole directory name, and the rest
+// of the pattern is the fixed path of the catalog file inside it.
+function localeDirectoryPattern(pattern, name) {
+  const rest = [name];
+  let at = dirname(pattern);
+  while (basename(at) !== LOCALE_PLACEHOLDER) {
+    if (basename(at).includes(LOCALE_PLACEHOLDER) || dirname(at) === at) {
+      throw new Error(`"files" (${pattern}) has ${LOCALE_PLACEHOLDER} inside the directory name ${basename(at)}. As a directory, ${LOCALE_PLACEHOLDER} must be the whole name, as in "locales/${LOCALE_PLACEHOLDER}/common.json".`);
+    }
+    rest.unshift(basename(at));
+    at = dirname(at);
+  }
+  formatForFile(pattern);
+  return { dir: dirname(at), prefix: "", suffix: "", rest };
 }
 
 /**
@@ -160,17 +203,41 @@ export function catalogLayout({ source, messagesDir, files = null, locales = nul
   // the legacy JSON layout, where names are compared as they always were.
   const same = (a, b) => (legacyJson ? a === b : sameLocale(a, b));
   const listed = locales ? (locale) => locales.some((entry) => same(entry, locale)) : null;
+  const { dir, prefix, suffix, rest = null } = files
+    ? parsePattern(files)
+    : { dir: messagesDir, prefix: "", suffix: legacyJson ? ".json" : extname(source) };
+  // One directory per locale (public/locales/[locale]/common.json).
+  const localeDirs = rest !== null;
   // A new file also gets the usual letter case: fr-ca becomes fr_CA or fr-CA,
   // zh-hans-cn becomes zh_Hans_CN. Existing files keep their own spelling.
   const cased = (locale) => locale.split(/([-_])/).map((part, index) => (index === 0 ? part.toLowerCase()
     : /^[A-Za-z]{4}$/.test(part) ? part[0].toUpperCase() + part.slice(1).toLowerCase()
       : /^[A-Za-z]{2}$/.test(part) ? part.toUpperCase() : part)).join("");
+  // A new locale directory of JSON catalogs is spelled as i18next and
+  // next-i18next spell it (pt-BR). A JSON file name keeps the given separator.
   const spell = (locale) => (legacyJson ? locale
     : format.name === "arb" || format.name === "properties" ? cased(locale).replaceAll("-", "_")
-      : format.name === "yaml" ? cased(locale).replaceAll("_", "-") : cased(locale));
-  const { dir, prefix, suffix } = files
-    ? parsePattern(files)
-    : { dir: messagesDir, prefix: "", suffix: legacyJson ? ".json" : extname(source) };
+      : format.name === "yaml" || (localeDirs && format.name === "json") ? cased(locale).replaceAll("_", "-") : cased(locale));
+  const pathFor = localeDirs
+    ? (locale) => join(dir, locale, ...rest)
+    : (locale) => join(dir, `${prefix}${locale}${suffix}`);
+  // Whether a catalog file is there. A locale directory that holds no such
+  // file (or a file where a directory should be) is not a catalog.
+  const present = (path) => {
+    try {
+      return lstatSync(path, { throwIfNoEntry: false }) !== undefined;
+    } catch (error) {
+      if (error.code === "ENOTDIR") return false;
+      throw error;
+    }
+  };
+  const isDirectory = (path) => {
+    try {
+      return statSync(path, { throwIfNoEntry: false })?.isDirectory() === true;
+    } catch {
+      return false;
+    }
+  };
   const localeOf = (name) => {
     if (name.length < prefix.length + suffix.length || !name.startsWith(prefix) || !name.endsWith(suffix)) return null;
     const locale = name.slice(prefix.length, name.length - suffix.length);
@@ -182,17 +249,22 @@ export function catalogLayout({ source, messagesDir, files = null, locales = nul
     const locale = name.slice(prefix.length, name.length - suffix.length);
     return isLocaleName(locale) ? locale : null;
   };
-  // Two files for one locale (app_pt_BR.arb and app_pt-BR.arb) cannot both
-  // be the catalog. Refuse to pick.
+  // Two files for one locale (app_pt_BR.arb and app_pt-BR.arb, or
+  // pt_BR/common.json and pt-BR/common.json) cannot both be the catalog.
+  // Refuse to pick.
   const unique = (found) => {
     if (legacyJson) return found;
     for (const [index, locale] of found.entries()) {
       const twin = found.slice(index + 1).find((other) => sameLocale(other, locale));
-      if (twin) throw new Error(`${join(dir, `${prefix}${locale}${suffix}`)} and ${join(dir, `${prefix}${twin}${suffix}`)} are two files for the same locale. Keep one of them.`);
+      if (twin) throw new Error(`${pathFor(locale)} and ${pathFor(twin)} are two files for the same locale. Keep one of them.`);
     }
     return found;
   };
-  const onDisk = () => unique(existsSync(dir) ? readdirSync(dir).map(localeOf).filter((locale) => locale !== null) : []);
+  // With one directory per locale, a directory is a catalog when its name is
+  // a locale and it holds the catalog file; other directories are not read.
+  const onDisk = () => unique(existsSync(dir)
+    ? readdirSync(dir).map(localeOf).filter((locale) => locale !== null && (!localeDirs || present(pathFor(locale))))
+    : []);
   // In directory order, as the file system returns them. With a "locales"
   // list, exactly the listed locales, whether their files exist yet or not.
   const names = () => {
@@ -200,19 +272,36 @@ export function catalogLayout({ source, messagesDir, files = null, locales = nul
     if (!listed) return found;
     // ["de", "DE"] or ["pt-BR", "pt_BR"] is one locale, not two.
     const missing = locales.filter((entry, index) => !found.some((locale) => same(locale, entry)) &&
-      !locales.slice(0, index).some((earlier) => same(earlier, entry))).map((entry) => (legacyJson ? entry : spell(entry)));
+      !locales.slice(0, index).some((earlier) => same(earlier, entry)))
+      .map((entry) => (legacyJson ? entry : localeDirs ? resolveName(entry) : spell(entry)));
     return [...new Set([...found, ...missing])];
   };
   // The catalog name a locale given by a person stands for: the spelling of
   // its existing file, or for a new file the spelling the format's tools use.
+  // With one directory per locale, an existing directory of that locale
+  // without the catalog file (one that holds other files) keeps its spelling.
   const resolveName = (locale) => {
     if (legacyJson) return locale;
     if (!existsSync(dir)) return spell(locale);
+    if (localeDirs) {
+      const entries = readdirSync(dir).filter((name) => sameLocale(name, locale));
+      const catalogs = unique(entries.filter((name) => present(pathFor(name))));
+      if (catalogs.length) return catalogs[0];
+      const directories = entries.filter((name) => isDirectory(join(dir, name)));
+      return directories.length === 1 ? directories[0] : spell(locale);
+    }
     const candidates = unique(readdirSync(dir).map((name) => {
       if (name.length <= prefix.length + suffix.length || !name.startsWith(prefix) || !name.endsWith(suffix)) return null;
       return name.slice(prefix.length, name.length - suffix.length);
     }).filter((name) => name !== null && sameLocale(name, locale)));
     return candidates[0] ?? spell(locale);
+  };
+  // The locale of the source file, from the directory at the place of
+  // [locale] when the source file is in the pattern (public/locales/en/...).
+  const sourceDirectoryLocale = () => {
+    const parts = relative(dir, source).split(sep);
+    if (parts.length !== rest.length + 1 || rest.some((part, index) => parts[index + 1] !== part)) return null;
+    return isLocaleName(parts[0]) ? parts[0] : null;
   };
   return {
     format,
@@ -222,17 +311,45 @@ export function catalogLayout({ source, messagesDir, files = null, locales = nul
     // The "locales" list of the config, or null when catalogs are discovered.
     allowlist: listed,
     // The spelling this format's tools expect in a file name: Flutter and
-    // Java write pt_BR, Rails writes pt-BR. JSON names are left as given.
+    // Java write pt_BR, Rails writes pt-BR. JSON names are left as given,
+    // except for a new locale directory, which gets pt-BR.
     spell,
     resolveName,
     dir,
     prefix,
     suffix,
-    // For messages: "app_[locale].arb".
-    pattern: `${prefix}${LOCALE_PLACEHOLDER}${suffix}`,
+    // True with one directory per locale; then `rest` is the path segments
+    // from a locale directory to its catalog file (["common.json"]).
+    localeDirs,
+    rest,
+    // For messages: "app_[locale].arb", or "[locale]/common.json".
+    pattern: localeDirs ? join(LOCALE_PLACEHOLDER, ...rest) : `${prefix}${LOCALE_PLACEHOLDER}${suffix}`,
     // The source's own locale never depends on the "locales" list of targets.
-    sourceLocale: legacyJson ? basename(source, ".json") : sourceLocaleOf(basename(source)),
-    pathFor: (locale) => join(dir, `${prefix}${locale}${suffix}`),
+    sourceLocale: legacyJson ? basename(source, ".json") : localeDirs ? sourceDirectoryLocale() : sourceLocaleOf(basename(source)),
+    pathFor,
+    // Whether the catalog of `locale` is the source file. With the file name
+    // pattern, by file name, as always; with one directory per locale, by path.
+    isSource: (locale, sourcePath) => (localeDirs
+      ? pathFor(locale).toLowerCase() === sourcePath.toLowerCase()
+      : basename(pathFor(locale)) === basename(sourcePath)),
+    // With one directory per locale: the part of the path to the catalog of
+    // `locale` that is there but is not a directory (a file named "de" where
+    // the directory de/ belongs), or null. The file cannot be written then.
+    blockedPath: (locale) => {
+      if (!localeDirs) return null;
+      for (let index = 0; index < rest.length; index++) {
+        const path = join(dir, locale, ...rest.slice(0, index));
+        let entry;
+        try {
+          entry = statSync(path, { throwIfNoEntry: false });
+        } catch {
+          return null;
+        }
+        if (!entry) return null;
+        if (!entry.isDirectory()) return path;
+      }
+      return null;
+    },
     localeOf,
     names,
     list: () => names().sort(),

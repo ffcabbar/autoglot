@@ -4,7 +4,7 @@
 // fail at 2am. Read-only — never writes or modifies anything.
 
 import { readFileSync, existsSync, readdirSync, statSync } from "node:fs";
-import { join, relative, basename } from "node:path";
+import { join, relative } from "node:path";
 import { ok, warn, err, info, step } from "./prompts.mjs";
 import { resolvePaths, parseSharedFlags, findRepoRoot } from "./config.mjs";
 import { adoptHint, catalogLayout, isForeignTarget, noTargetsMessage, unadoptedTargets } from "./catalogs.mjs";
@@ -91,7 +91,6 @@ export async function run(argv = []) {
 
   // 3. Target locales
   if (layout && existsSync(paths.messagesDir) && statSync(paths.messagesDir).isDirectory()) {
-    const sourceBase = basename(paths.source);
     let named = [];
     try {
       named = layout.names();
@@ -99,7 +98,7 @@ export async function run(argv = []) {
       e(errObj.message);
     }
     named = named
-      .filter((locale) => basename(layout.pathFor(locale)) !== sourceBase);
+      .filter((locale) => !layout.isSource(locale, paths.source));
     // The same rule as the translation run: a file found by name whose
     // content is not this catalog is not a target.
     const skipped = layout.legacyJson || layout.allowlist || !sourceMessages ? [] : named.filter((locale) => {

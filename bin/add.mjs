@@ -1,11 +1,12 @@
 // `autoglot add <locale> [<locale>...]` — add new target locales.
 //
 // Creates an empty target catalog in the project's format and naming
-// (messages/<locale>.json by default). The next run populates it.
+// (messages/<locale>.json by default; with one directory per locale, the
+// directory and the file in it). The next run populates it.
 // Idempotent: if the file already exists, we leave it alone.
 
-import { writeFileSync, existsSync } from "node:fs";
-import { join, relative, basename } from "node:path";
+import { writeFileSync, existsSync, mkdirSync } from "node:fs";
+import { join, relative, basename, dirname } from "node:path";
 import { info, ok, warn, err, step } from "./prompts.mjs";
 import { resolvePaths, parseSharedFlags } from "./config.mjs";
 import { catalogLayout, isLocaleName } from "./catalogs.mjs";
@@ -81,6 +82,14 @@ export async function run(argv = []) {
       info(`${displayPath} already exists — leaving it alone.`);
       already++;
       continue;
+    }
+    if (layout.localeDirs) {
+      const blocked = layout.blockedPath(code);
+      if (blocked) {
+        err(`${relative(cwd, blocked) || blocked} is a file, not a directory, so ${displayPath} cannot be created. Move it out of the way and run again.`);
+        process.exit(1);
+      }
+      mkdirSync(dirname(localePath), { recursive: true });
     }
     writeFileSync(localePath, layout.format.serialize({}, { meta: null, sourceMeta, locale: code }));
     ok(displayPath);

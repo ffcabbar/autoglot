@@ -30,7 +30,8 @@
 //   --config=<path>             Custom config file path.
 //   --source=<path>             Override config.source.
 //   --messages-dir=<path>       Override config.messagesDir.
-//   --files=<pattern>           Catalog path pattern, e.g. lib/l10n/app_[locale].arb.
+//   --files=<pattern>           Catalog path pattern, e.g. lib/l10n/app_[locale].arb
+//                               or locales/[locale]/common.json.
 //   --lock-file=<path>          Override config.lockFile.
 //   --import-languine[=<path>]  Import a languine.lock to seed our lock file.
 //   --adopt                     Record the translations already in the target
@@ -91,9 +92,10 @@ Flags
   --source=<path>             Override config.source (default: messages/en.json).
   --messages-dir=<path>       Override config.messagesDir (default: messages).
   --files=<pattern>           Catalog path pattern with one [locale] in the file
-                              name, e.g. lib/l10n/app_[locale].arb. Replaces
-                              --messages-dir. Formats: .json .arb .yaml .yml
-                              .properties (chosen from the source file).
+                              name, e.g. lib/l10n/app_[locale].arb, or as a
+                              directory name, e.g. locales/[locale]/common.json.
+                              Replaces --messages-dir. Formats: .json .arb .yaml
+                              .yml .properties (chosen from the source file).
   --lock-file=<path>          Override config.lockFile (default: translate.lock).
   --config=<path>             Custom config file path (default: translate.config.json).
   --import-languine[=<path>]  Seed our lock file from a languine.lock and exit.
@@ -330,7 +332,7 @@ async function run() {
     throw new Fatal(error.message);
   }
   if (CATALOGS.allowlist) {
-    const targetsListed = catalogs.filter((locale) => basename(catalogPath(locale)) !== basename(SOURCE_FILE));
+    const targetsListed = catalogs.filter((locale) => !CATALOGS.isSource(locale, SOURCE_FILE));
     if (targetsListed.length < catalogs.length) {
       console.warn(`[translate] "locales" in ${CONFIG_PATH} lists the source locale; it is ignored.`);
     }
@@ -339,7 +341,7 @@ async function run() {
     }
   }
   const discovered = catalogs.filter((locale) => {
-    if (basename(catalogPath(locale)) === basename(SOURCE_FILE)) return false;
+    if (CATALOGS.isSource(locale, SOURCE_FILE)) return false;
     try {
       return !isSourceAlias(catalogPath(locale));
     } catch (error) {
@@ -453,6 +455,14 @@ async function run() {
     const targetPath = catalogPath(locale);
     let existing = {};
     let existingMeta = null;
+    // One directory per locale: a file where the locale's directory belongs
+    // is reported and left alone, before anything is paid for.
+    const blocked = CATALOGS.blockedPath(locale);
+    if (blocked) {
+      console.error(`[translate] ${displayPath(blocked)} is a file, not a directory, so ${displayPath(targetPath)} cannot be written. Move it out of the way and run again.`);
+      unreadable.push(locale);
+      return null;
+    }
     if (existsSync(targetPath)) {
       try {
         ({ messages: existing, meta: existingMeta } = readCatalogFile(targetPath, locale));
@@ -611,7 +621,10 @@ async function run() {
         const from = path.slice(0, -1).reduce((node, key) => node[key], existing);
         setOwn(path.slice(0, -1).reduce((node, key) => node[key], merged), leaf, from[leaf]);
       }
-      writeFileSync(targetPath, serializeCatalog(merged, { meta: existingMeta, sourceMeta, locale }));
+      const text = serializeCatalog(merged, { meta: existingMeta, sourceMeta, locale });
+      // One directory per locale: a new locale gets its directory now.
+      if (CATALOGS.localeDirs) mkdirSync(dirname(targetPath), { recursive: true });
+      writeFileSync(targetPath, text);
     };
     if (keysToTranslate.length === 0) {
       if (!hasOrphans) {
@@ -1313,7 +1326,9 @@ function strandedCatalogsNote(lock, source, sourceMeta) {
       return false;
     }
   };
-  const json = (existsSync(dir) ? readdirSync(dir) : [])
+  // 0.5.0 wrote JSON next to the source only as one file per locale in one
+  // directory, so with one directory per locale there is no such file.
+  const json = (existsSync(dir) && !CATALOGS.localeDirs ? readdirSync(dir) : [])
     .filter((name) => name.startsWith(prefix) && name.endsWith(".json") && isTranslation(name, name.slice(prefix.length, -".json".length)))
     .sort()
     .map((name) => displayPath(join(dir, name)));
