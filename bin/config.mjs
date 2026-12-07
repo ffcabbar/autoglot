@@ -277,7 +277,7 @@ function checkLprojSource(setting, value) {
   parts[parts.length - 3] = `${LOCALE_PLACEHOLDER}.lproj`;
   const pattern = parts.join("");
   throw new Error(setting === "--source"
-    ? `--source (${value}) is in an .lproj directory, but "files" is not set. Pass --files=${pattern} (or set "files" in the config), so that each locale's file is found in its own .lproj directory.`
+    ? `--source (${value}) is in an .lproj directory, but "files" is not set. Pass --files=${pattern} (in the Action, the files input), or set "files" in the config, so that each locale's file is found in its own .lproj directory.`
     : `"source" (${value}) is in an .lproj directory, but "files" is not set. Set "files": ${JSON.stringify(pattern)}, so that each locale's file is found in its own .lproj directory.`);
 }
 
