@@ -739,7 +739,9 @@ function sourceLocale(meta) {
 // is only ever two percent signs in a row: "Save 50%, 60%" holds none.
 const CONVERSION = /%(?:(%)|(?:(\d+)\$|(<))?([-#+ 0,(]*)(\d+)?(?:\.(\d+))?([tT][A-Za-z]|[bBhHsScCdoxXeEfgGaAn])|)/g;
 const WORD = /[\p{L}\p{N}]/u;
-// A numbered conversion of an integer, as readPrintf() lists it ("%2$d").
+// A numbered conversion of an argument, and of an integer, as readPrintf()
+// lists them ("%1$s", "%2$d"; not "%n" or a stray "%").
+const ARGUMENT = /^%\d+\$/;
 const INTEGER = /^%\d+\$[doxX]$/;
 // Percent signs that are not printf syntax: fullwidth, Arabic, small.
 const PERCENT_SIGNS = /[％٪﹪]/;
@@ -970,11 +972,14 @@ function checkPlaceholders(source, translation, context = {}) {
   }
   // A plural form that stands for one number (Polish one: 1) may write the
   // number as a word, "jeden element" for "%d items": it may leave out the
-  // source's integer conversions (%d, %o, %x, %X), never another one ("%1$s
-  // ma jeden element" for "%1$s has %2$d items", not "Jeden element"), and
-  // never add or change one.
+  // source's integer conversions (%d, %o, %x, %X), or the source's only
+  // conversion whatever its type (it is the count then: apps pass numbers
+  // formatted for the language as %s), never another one ("%1$s ma jeden
+  // element" for "%1$s has %2$d items", not "Jeden element"), and never add
+  // or change one.
   if (context.mayOmit && from.format) {
-    return formatString({ ...from, conversions: from.conversions.filter((token) => token === "%" || to.conversions.includes(token) || !INTEGER.test(token)) }, to, translation);
+    const only = from.conversions.filter((token) => ARGUMENT.test(token)).length === 1;
+    return formatString({ ...from, conversions: from.conversions.filter((token) => token === "%" || to.conversions.includes(token) || !(only || INTEGER.test(token))) }, to, translation);
   }
   return from.format ? formatString(from, to, translation) : plainText(from, to);
 }

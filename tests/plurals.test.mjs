@@ -127,6 +127,7 @@ describe("a reply for a plural group", () => {
 <plurals name="who"><item quantity="one">%1$s has %2$d item</item><item quantity="other">%1$s has %2$d items</item></plurals>
 <plurals name="lines"><item quantity="one">%d item\\nleft</item><item quantity="other">%d items\\nleft</item></plurals>
 <plurals name="hash"><item quantity="other">Issue #%d</item></plurals>
+<plurals name="subs"><item quantity="one">%s subscriber</item><item quantity="other">%s subscribers</item></plurals>
 </resources>`, { file: "values/strings.xml" });
   const reply = (name, locale, value) => checkPluralReply(source.messages[`plurals/${name}`], value, {
     categories: pluralCategories(locale), single: singleNumberCategories(locale),
@@ -158,6 +159,12 @@ describe("a reply for a plural group", () => {
     // For one number the number may go, nothing else: not the name, and nothing may change.
     ok("who", "pl", "{count, plural, one {%1$s ma jeden element} few {%1$s ma %2$d elementy} many {%1$s ma %2$d elementów} other {%1$s ma %2$d elementu}}");
     refused("who", "pl", "{count, plural, one {Jeden element} few {%1$s ma %2$d elementy} many {%1$s ma %2$d elementów} other {%1$s ma %2$d elementu}}", { kind: "placeholder", category: "one", detail: "source=[%1$s,%2$d] got=[]" });
+    // The source's only conversion is the count, whatever its type (NewPipe
+    // passes numbers formatted for the language as %s): a form for one number may drop it.
+    ok("subs", "ar", "{count, plural, zero {لا مشتركون} one {مشترك واحد} two {مشتركان} few {%s مشتركين} many {%s مشتركًا} other {%s مشترك}}");
+    ok("subs", "pl", "{count, plural, one {Jeden subskrybent} few {%s subskrybentów} many {%s subskrybentów} other {%s subskrybenta}}");
+    // Not where the category stands for several numbers.
+    refused("subs", "ru", "{count, plural, one {Один подписчик} few {%s подписчика} many {%s подписчиков} other {%s подписчика}}", { kind: "placeholder", category: "one", detail: "source=[%1$s] got=[]" });
     refused("who", "pl", "{count, plural, one {%d ma jeden element} few {%1$s ma %2$d elementy} many {%1$s ma %2$d elementów} other {%1$s ma %2$d elementu}}", { kind: "placeholder", category: "one", detail: "source=[%1$s,%2$d] got=[%1$d]" });
     // Markup is the group's: a form for one number may follow the source's own form of that kind.
     ok("word", "pl", "{count, plural, one {Jeden <b>element</b>} few {<b>%d</b> elementy} many {<b>%d</b> elementów} other {<b>%d</b> elementu}}");
