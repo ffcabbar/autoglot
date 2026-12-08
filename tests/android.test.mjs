@@ -801,6 +801,8 @@ describe("Android placeholders", () => {
   test("the system prompt names the syntax and asks for plain text without Android escapes", () => {
     assert.match(android.promptHint, /^ These are Android string resources\./);
     assert.match(android.promptHint, /without Android's backslash escapes/);
+    // A changed link target is refused (checkMarkup): the model is told not to localize it.
+    assert.match(android.promptHint, / Keep every link target \(an href value\) and every URL exactly as the source writes it, also where a page in the target language exists\./);
   });
 });
 

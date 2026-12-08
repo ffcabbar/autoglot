@@ -998,7 +998,7 @@ export const android = {
   name: "android",
   label: "Android strings.xml",
   extensions: [".xml"],
-  promptHint: " These are Android string resources. Keep printf placeholders such as %s, %d, %1$s and %2$d with their numbers and letters (use %1$s-style numbers to reorder them), and write %% wherever the source writes %%. Keep XML tags such as <b>, </b> and <xliff:g …>…</xliff:g> exactly as written, and never translate inside <xliff:g>. Write plain text, without Android's backslash escapes: an apostrophe as ' and a quotation mark as \", never \\' or \\\" (the file is escaped when it is written).",
+  promptHint: " These are Android string resources. Keep printf placeholders such as %s, %d, %1$s and %2$d with their numbers and letters (use %1$s-style numbers to reorder them), and write %% wherever the source writes %%. Keep XML tags such as <b>, </b> and <xliff:g …>…</xliff:g> exactly as written, and never translate inside <xliff:g>. Keep every link target (an href value) and every URL exactly as the source writes it, also where a page in the target language exists. Write plain text, without Android's backslash escapes: an apostrophe as ' and a quotation mark as \", never \\' or \\\" (the file is escaped when it is written).",
   checkPlaceholders,
   allKeys,
   checkTarget,
