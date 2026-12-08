@@ -70,7 +70,7 @@ describe("a [locale] directory in the files pattern", () => {
       message: `"files" (locales/[locale]/app_[locale].json) has [locale] in a directory name and in the file name. Use it once, in one of the two, ${examples}.`,
     });
     assert.throws(() => parsePattern("res/values-[locale]/strings.properties"), {
-      message: '"files" (res/values-[locale]/strings.properties) has [locale] inside the directory name values-[locale]. As a directory, [locale] must be the whole name, as in "locales/[locale]/common.json", except for Apple .strings files in "[locale].lproj" directories, as in "MyApp/[locale].lproj/Localizable.strings".',
+      message: '"files" (res/values-[locale]/strings.properties) has [locale] inside the directory name values-[locale]. As a directory, [locale] must be the whole name, as in "locales/[locale]/common.json", except for Apple .strings files in "[locale].lproj" directories, as in "MyApp/[locale].lproj/Localizable.strings", and Android string resources in "values-[locale]" directories, as in "app/src/main/res/values-[locale]/strings.xml".',
     });
     // [locale].lproj is for Apple .strings files only, and other text around the locale for none.
     for (const pattern of ["App/[locale].lproj/Localizable.json", "res/values-[locale]/Localizable.strings", "App/[locale].LPROJ/Localizable.strings", "App/x[locale].lproj/Localizable.strings"]) {
@@ -514,7 +514,7 @@ test("the run stops on a pattern it cannot use, before anything is read", (t) =>
   stops("locales/[locale]/[locale].json", /^\[translate\] "files" \(.*\[locale\]\.json\) has \[locale\] in a directory name and in the file name\. Use it once, in one of the two, for example "lib\/l10n\/app_\[locale\]\.arb" or "locales\/\[locale\]\/common\.json"\.\n$/);
   stops("[locale]/[locale]/translation.json", /^\[translate\] "files" \(.*translation\.json\) must contain \[locale\] exactly once: in the file name or as one directory name, /);
   stops("locales/[locale]/", '"files" (locales/[locale]/) needs a file name after the [locale] directory, as in "locales/[locale]/common.json".');
-  stops("locales/lang-[locale]/translation.json", /^\[translate\] "files" \(.*translation\.json\) has \[locale\] inside the directory name lang-\[locale\]\. As a directory, \[locale\] must be the whole name, as in "locales\/\[locale\]\/common\.json", except for Apple \.strings files in "\[locale\]\.lproj" directories, as in "MyApp\/\[locale\]\.lproj\/Localizable\.strings"\.\n$/);
+  stops("locales/lang-[locale]/translation.json", /^\[translate\] "files" \(.*translation\.json\) has \[locale\] inside the directory name lang-\[locale\]\. As a directory, \[locale\] must be the whole name, as in "locales\/\[locale\]\/common\.json", except for Apple \.strings files in "\[locale\]\.lproj" directories, as in "MyApp\/\[locale\]\.lproj\/Localizable\.strings", and Android string resources in "values-\[locale\]" directories, as in "app\/src\/main\/res\/values-\[locale\]\/strings\.xml"\.\n$/);
   p.write("translate.config.json", JSON.stringify({ files: "locales/[locale]/translation.json", messagesDir: "locales/en" }));
   assert.match(failed(p.run(["--dry-run"])).stderr, /^\[translate\] "files" \(.*\) and "messagesDir" \(.*\) name different directories\. Remove "messagesDir": with "files", the directory is the pattern's, the one that holds the \[locale\] directories \(.*locales\)\.\n$/);
   // The same messages from add and doctor.

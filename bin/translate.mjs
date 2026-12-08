@@ -97,13 +97,14 @@ Flags
                               name, e.g. lib/l10n/app_[locale].arb, or as a
                               directory name, e.g. locales/[locale]/common.json,
                               or for Apple .strings in Xcode's directories,
-                              MyApp/[locale].lproj/Localizable.strings.
+                              MyApp/[locale].lproj/Localizable.strings, or for
+                              Android, res/values-[locale]/strings.xml.
                               Several files per locale: [namespace] as the file
                               name, e.g. public/locales/[locale]/[namespace].json.
                               The directory comes from the pattern: --messages-dir
                               may only repeat it, and is refused with [namespace].
                               Formats: .json .arb .yaml .yml .properties .strings
-                              (chosen from the source file).
+                              .xml (chosen from the source file).
   --lock-file=<path>          Override config.lockFile (default: translate.lock,
                               or translate.[namespace].lock with [namespace]).
   --config=<path>             Custom config file path (default: translate.config.json).
@@ -317,6 +318,9 @@ function catalogContext(paths, layout, namespace = null) {
     lockFile: paths.lockFile,
     // The source path written into the lock file, relative to it.
     lockSource: relative(dirname(paths.lockFile), paths.source).split(sep).join("/"),
+    // What the format read from the source file besides its messages, once
+    // planCatalog() has read it (for checkPlaceholders).
+    sourceMeta: null,
   };
 }
 
@@ -353,6 +357,7 @@ function planCatalog(ctx) {
     }
     throw error;
   }
+  ctx.sourceMeta = sourceMeta;
   const sourceFlat = flatten(source);
   const lock = loadLock(ctx);
   const sourceFile = statSync(ctx.sourceFile, { bigint: true });
@@ -491,6 +496,8 @@ function planCatalog(ctx) {
   // lost. It is reported, left untouched and kept pending in the lock file,
   // while the other locales go ahead.
   const unreadable = [];
+  // One line per target that keeps resources of its own (see keptIn).
+  const keptNotes = [];
   const foreign = new Set();
   const skippedFiles = [];
   const notAdopted = [];
@@ -544,6 +551,13 @@ function planCatalog(ctx) {
     const allowedFlat = flatten(filteredSource);
     // Keys only this target has and keeps (a language's extra plural forms).
     const kept = FORMAT.targetOnly?.(filteredSource, existing) ?? [];
+    // What the target holds of its own that the source does not translate
+    // (Android: its copy of a translatable="false" string), kept as written.
+    const own = existingMeta && FORMAT.keptIn?.({ meta: existingMeta, sourceMeta }, { file: displayPath(targetPath) });
+    if (own) {
+      kept.push(...own.paths);
+      if (own.note) keptNotes.push(own.note);
+    }
     const keptKeys = new Set(kept.map((path) => path.join(".")));
     const allowedKeys = Object.keys(allowedFlat);
     const keysToTranslate = allowedKeys.filter((key) =>
@@ -559,8 +573,9 @@ function planCatalog(ctx) {
   console.log(`[translate] ${ctx.namespace ?? "source"}: ${newDelta.length} new keys, ${changedDelta.length} modified (${newDelta.length + changedDelta.length} total delta)`);
   // A Localizable.stringsdict next to the source is left alone. With several
   // files per locale it is one of the files that are not namespaces.
-  const untranslated = ctx.namespace === null ? untranslatedNote(FORMAT, ctx.sourceFile, displayPath) : "";
+  const untranslated = ctx.namespace === null ? untranslatedNote(FORMAT, ctx.sourceFile, displayPath, sourceMeta) : "";
   if (untranslated) console.log(`[translate] ${untranslated}`);
+  for (const note of keptNotes) console.log(`[translate] ${note}`);
   // When the format looks to be what stopped translation, that is said
   // instead of suggesting `autoglot add`.
   const strandedNote = targets.length ? "" : strandedCatalogsNote(ctx, lock, source, sourceMeta);
@@ -598,7 +613,7 @@ function planCatalog(ctx) {
 
   return {
     ctx, source, sourceMeta, sourceFlat, lock, discovered, selected, targets, foreign, sourceForLocale, sourceHashes,
-    newDelta, changedDelta, removed, unreadable, skippedFiles, notAdopted, plans, unreadableNote, strandedNote, sortOutUnselected, untranslated,
+    newDelta, changedDelta, removed, unreadable, skippedFiles, notAdopted, plans, unreadableNote, strandedNote, sortOutUnselected, untranslated, keptNotes,
   };
 }
 
@@ -607,7 +622,7 @@ async function run(ctx) {
   const unit = planCatalog(ctx);
   const {
     lock, sourceFlat, sourceHashes, sourceForLocale, notAdopted, skippedFiles, unreadable, discovered, selected, foreign, targets,
-    newDelta, changedDelta, removed, plans, unreadableNote, strandedNote, sortOutUnselected, untranslated,
+    newDelta, changedDelta, removed, plans, unreadableNote, strandedNote, sortOutUnselected, untranslated, keptNotes,
   } = unit;
 
   if (ADOPT) {
@@ -665,7 +680,7 @@ async function run(ctx) {
     modifiedKeys: changedDelta.length,
     skippedFiles,
     warning: strandedNote,
-    notes: untranslated ? [untranslated] : [],
+    notes: [untranslated, ...keptNotes].filter(Boolean),
   });
   console.log("[translate] ──────────────────────────────────────");
   console.log(summary.stdout);
@@ -1169,7 +1184,7 @@ async function translate(ctx, locale, payload, attempt = 1, rateAttempt = 0, usa
     if (FORMAT.checkPlaceholders) {
       // The format compares the two itself (.strings: what a translation of
       // plain text may hold depends on the source).
-      const mismatch = FORMAT.checkPlaceholders(String(payload[key]), translations[key]);
+      const mismatch = FORMAT.checkPlaceholders(String(payload[key]), translations[key], { key, sourceMeta: ctx.sourceMeta });
       if (mismatch !== null) {
         if (attempt >= 2) throw new Error(`${where}: placeholder mismatch on '${key}'. ${mismatch}`);
         return translate(ctx, locale, payload, attempt + 1, rateAttempt, usage);
@@ -1748,7 +1763,8 @@ function renderSummary({ provider, endpoint, endpointInStdout, model, processed,
     `- **Cost:** ${formatCost(totalCost, 4)}`,
     ...(skippedFiles.length ? [`- **Skipped:** ${skippedNote(skippedFiles)}`] : []),
     ...(warning ? [`- **Warning:** ${warning}`] : []),
-    ...notes.map((note) => `- **Warning:** ${note}`),
+    // GitHub drops what reads as an HTML tag (<plurals>): shown as code.
+    ...notes.map((note) => `- **Warning:** ${note.replace(/<(plurals|string|string-array)>/g, "`<$1>`")}`),
     "",
     ...(namespaces
       ? ["| Namespace | Locale | Keys | Input tokens | Output tokens | Cost |", "|---|---|---|---|---|---|", rows || "| _none_ | | | | | |"]

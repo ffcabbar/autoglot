@@ -400,15 +400,22 @@ test("a pattern with several files per locale, or an unknown file type, stops be
   const p = project(t, { "locales/en/common.json": { a: "b" }, "res/strings.xml": "<resources/>" });
   let result = failed(p.run(["--files=locales/[locale]/*.json", "--dry-run"]));
   assert.equal(result.stderr, '[translate] "files" (locales/[locale]/*.json) contains a wildcard (*). Name the files with placeholders instead: [locale] in the file name or as a directory name, for example "lib/l10n/app_[locale].arb" or "locales/[locale]/common.json", and for several files per locale [namespace] as the file name, as in "public/locales/[locale]/[namespace].json".\n');
+  result = failed(p.run(["--files=res/strings_[locale].po", "--dry-run"]));
+  assert.match(result.stderr, /^\[translate\] Unsupported catalog file type "\.po" \(.*strings_\[locale\]\.po\)\. Supported: \.json, \.arb, \.yaml, \.yml, \.properties, \.strings, \.xml\.\n$/);
+  // .xml is Android's, in values-[locale] directories only.
   result = failed(p.run(["--files=res/strings_[locale].xml", "--dry-run"]));
-  assert.match(result.stderr, /^\[translate\] Unsupported catalog file type "\.xml" \(.*strings_\[locale\]\.xml\)\. Supported: \.json, \.arb, \.yaml, \.yml, \.properties, \.strings\.\n$/);
+  assert.match(result.stderr, /^\[translate\] "files" \(.*strings_\[locale\]\.xml\) names \.xml files, which autoglot reads as Android string resources: those are in values-\[locale\] directories, as in "app\/src\/main\/res\/values-\[locale\]\/strings\.xml"\.\n$/);
   // Without a pattern, a source with any other extension is JSON, as it always was.
   p.write("res/strings.txt", "<resources/>");
   result = failed(p.run(["--source=res/strings.txt", "--messages-dir=res", "--dry-run"]));
-  assert.match(result.stderr, /^\[translate\] .*strings\.txt was read as JSON because its file extension names no supported format \(\.json, \.arb, \.yaml, \.yml, \.properties, \.strings\)\.\n[^]*SyntaxError/);
+  assert.match(result.stderr, /^\[translate\] .*strings\.txt was read as JSON because its file extension names no supported format \(\.json, \.arb, \.yaml, \.yml, \.properties, \.strings, \.xml\)\.\n[^]*SyntaxError/);
   // Except for catalogs of other tools, which stop the run before anything is read.
+  p.write("res/strings.po", "");
+  result = failed(p.run(["--source=res/strings.po", "--messages-dir=res", "--dry-run"]));
+  assert.match(result.stderr, /^\[translate\] Unsupported catalog file type "\.po" \(.*strings\.po\)\. Supported: \.json, \.arb, \.yaml, \.yml, \.properties, \.strings, \.xml\.\n$/);
+  // An .xml source is Android's, read with "files" only.
   result = failed(p.run(["--source=res/strings.xml", "--messages-dir=res", "--dry-run"]));
-  assert.match(result.stderr, /^\[translate\] Unsupported catalog file type "\.xml" \(.*strings\.xml\)\. Supported: \.json, \.arb, \.yaml, \.yml, \.properties, \.strings\.\n$/);
+  assert.equal(result.stderr, '[translate] --source (res/strings.xml) is an .xml file, which autoglot reads as Android string resources, but "files" is not set. Set "files" to the values-[locale] directories of your resources, as in "app/src/main/res/values-[locale]/strings.xml".\n');
   p.write("translate.config.json", JSON.stringify({ files: "lib/app_[locale].arb", messagesDir: "messages" }));
   assert.match(failed(p.run(["--dry-run"])).stderr, /name different directories\. Remove "messagesDir"/);
   p.write("translate.config.json", JSON.stringify({ source: "lib/app_en.arb", messagesDir: "lib" }));

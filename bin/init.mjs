@@ -249,6 +249,7 @@ export async function run(argv = []) {
   // A format an app reads by itself needs no i18n library to pair it with.
   const nativeNotes = {
     strings: "We'll add translated .strings files and the workflow only. iOS and macOS apps read Localizable.strings themselves: no i18n library is needed.",
+    android: "We'll add translated values-<locale>/ files and the workflow only. Android reads them as string resources: no i18n library is needed.",
   };
   if (fw.note) info(nativeNotes[layout.format.name] ?? fw.note);
 

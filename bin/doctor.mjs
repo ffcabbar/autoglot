@@ -85,8 +85,8 @@ export async function run(argv = []) {
       const keys = countLeafKeys(sourceObj);
       if (keys === 0) w(`${sourceDisplay} has no keys yet. Add your strings before running autoglot.`);
       else ok(`${sourceDisplay} parses with ${keys} key${keys === 1 ? "" : "s"}.`);
-      // Localizable.stringsdict next to Localizable.strings.
-      const untranslated = untranslatedNote(layout.format, paths.source, (path) => relative(cwd, path) || path);
+      // Localizable.stringsdict next to Localizable.strings; Android <plurals>.
+      const untranslated = untranslatedNote(layout.format, paths.source, (path) => relative(cwd, path) || path, sourceCatalog.meta);
       if (untranslated) info(untranslated);
     } catch (errObj) {
       e(layout.legacyJson ? `${sourceDisplay} failed to parse: ${errObj.message}` : `Source catalog failed to parse: ${errObj.message}`);

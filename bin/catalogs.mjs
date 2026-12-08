@@ -8,7 +8,8 @@
 //                  for example lib/l10n/app_[locale].arb
 //                  or one directory per locale, with [locale] as a whole
 //                  directory name and a fixed file name, for example
-//                  public/locales/[locale]/common.json
+//                  public/locales/[locale]/common.json, or as Xcode's
+//                  [locale].lproj or Android's values-[locale]
 // Several files per locale (one per namespace):
 //   with "files"   [namespace] as the whole file name inside the [locale]
 //                  directory, public/locales/[locale]/[namespace].json. Each
@@ -21,6 +22,7 @@ import { existsSync, lstatSync, readFileSync, readdirSync, readlinkSync, statSyn
 import { basename, dirname, extname, join, resolve, sep } from "node:path";
 import { flatten, parseLockYaml } from "./helpers.mjs";
 import { FORMATS, formatForFile, readCatalog } from "./formats/index.mjs";
+import { canonicalLocale, localeQualifier, qualifierLocale, sameAndroidLocale } from "./formats/android-locale.mjs";
 import { sameLocale } from "./formats/shared.mjs";
 
 export const LOCALE_PLACEHOLDER = "[locale]";
@@ -286,7 +288,7 @@ const PATTERN_EXAMPLES = `for example "lib/l10n/app_${LOCALE_PLACEHOLDER}.arb" o
 // instead of being read as JSON, as a source whose extension names no format
 // is: these are catalogs autoglot does not read (yet), and JSON.parse
 // accepts an .xcstrings String Catalog.
-const NOT_JSON_SOURCES = [".xcstrings", ".stringsdict", ".po", ".pot", ".xml", ".xlf", ".xliff"];
+const NOT_JSON_SOURCES = [".xcstrings", ".stringsdict", ".po", ".pot", ".xlf", ".xliff"];
 // The one place [namespace] may take in "files".
 const NAMESPACE_FORM = `"public/locales/${LOCALE_PLACEHOLDER}/${NAMESPACE_PLACEHOLDER}.json"`;
 const NAMESPACE_RULE = `${NAMESPACE_PLACEHOLDER} must be the whole file name, directly inside the ${LOCALE_PLACEHOLDER} directory, as in ${NAMESPACE_FORM}`;
@@ -325,10 +327,13 @@ export function checkNamespacePattern(setting, pattern) {
   if (!name.includes(NAMESPACE_PLACEHOLDER)) throw new Error(`${setting} (${pattern}) has ${NAMESPACE_PLACEHOLDER} in a directory name. ${NAMESPACE_RULE}.`);
   if (name.includes(LOCALE_PLACEHOLDER)) throw new Error(`${setting} (${pattern}) has ${LOCALE_PLACEHOLDER} and ${NAMESPACE_PLACEHOLDER} in one file name, which is not supported yet. ${NAMESPACE_RULE}.`);
   if (basename(name, extname(name)) !== NAMESPACE_PLACEHOLDER) throw new Error(`${setting} (${pattern}) has ${NAMESPACE_PLACEHOLDER} as part of the file name ${name}. ${NAMESPACE_RULE}.`);
-  // A directory name with more than [locale] in it ([locale].lproj).
+  // A directory name with more than [locale] in it ([locale].lproj,
+  // values-[locale]).
   const parent = segments[segments.length - 2] ?? "";
   if (parent !== LOCALE_PLACEHOLDER && parent.includes(LOCALE_PLACEHOLDER)) {
-    throw new Error(`${setting} (${pattern}) has ${NAMESPACE_PLACEHOLDER} inside the directory ${parent}, but several files per locale need ${LOCALE_PLACEHOLDER} as the whole directory name, as in ${NAMESPACE_FORM}.${parent === LPROJ_DIRECTORY ? ` For Apple .strings, give each table a config of its own, as in "files": "MyApp/${LPROJ_DIRECTORY}/Localizable.strings".` : ""}`);
+    const hint = parent === LPROJ_DIRECTORY ? ` For Apple .strings, give each table a config of its own, as in "files": "MyApp/${LPROJ_DIRECTORY}/Localizable.strings".`
+      : parent === VALUES_DIRECTORY ? ` For Android, give each resource file a config of its own, as in "files": ${ANDROID_EXAMPLE}.` : "";
+    throw new Error(`${setting} (${pattern}) has ${NAMESPACE_PLACEHOLDER} inside the directory ${parent}, but several files per locale need ${LOCALE_PLACEHOLDER} as the whole directory name, as in ${NAMESPACE_FORM}.${hint}`);
   }
   if (parent !== LOCALE_PLACEHOLDER) throw new Error(`${setting} (${pattern}) does not have ${NAMESPACE_PLACEHOLDER} directly inside the ${LOCALE_PLACEHOLDER} directory. ${NAMESPACE_RULE}.`);
   return true;
@@ -365,19 +370,31 @@ export function parsePattern(pattern) {
   if (!suffix.startsWith(".") && !extname(suffix)) {
     throw new Error(`"files" (${pattern}) must end with a file extension after ${LOCALE_PLACEHOLDER}.`);
   }
-  formatForFile(pattern);
+  if (formatForFile(pattern).name === "android") throw androidPatternError(pattern);
   return { dir: dirname(pattern), prefix: name.slice(0, at), suffix };
 }
 
 // Xcode's directory of one locale's resources.
 const LPROJ_DIRECTORY = `${LOCALE_PLACEHOLDER}.lproj`;
+// Android's: values-de, values-pt-rBR, values-b+sr+Latn (see
+// ./formats/android-locale.mjs).
+export const ANDROID_PREFIX = "values-";
+const VALUES_DIRECTORY = `${ANDROID_PREFIX}${LOCALE_PLACEHOLDER}`;
+const ANDROID_EXAMPLE = `"app/src/main/res/${VALUES_DIRECTORY}/strings.xml"`;
+
+// An .xml file is read as Android string resources, which only live in
+// values-<qualifier> directories.
+function androidPatternError(pattern) {
+  return new Error(`"files" (${pattern}) names .xml files, which autoglot reads as Android string resources: those are in ${VALUES_DIRECTORY} directories, as in ${ANDROID_EXAMPLE}.`);
+}
 
 // One directory per locale: [locale] is a whole directory name, and the rest
-// of the pattern is the fixed path of the catalog file inside it. The one
-// directory name with more than the locale in it is Xcode's
-// "[locale].lproj", for Apple .strings files. Anything else around the
-// locale (Android's "values-[locale]") is refused: a locale directory of
-// another tool is not just a locale code with fixed text around it.
+// of the pattern is the fixed path of the catalog file inside it. Two
+// directory names have more than the locale in them: Xcode's
+// "[locale].lproj", for Apple .strings files, and Android's
+// "values-[locale]", for Android string resources (.xml). Anything else
+// around the locale is refused: a locale directory of another tool is not
+// just a locale code with fixed text around it.
 function localeDirectoryPattern(pattern, name) {
   const rest = [name];
   let at = dirname(pattern);
@@ -388,14 +405,28 @@ function localeDirectoryPattern(pattern, name) {
   }
   if (basename(at) !== LOCALE_PLACEHOLDER) {
     // An unsupported extension is the more useful error.
-    const format = basename(at) === LPROJ_DIRECTORY ? formatForFile(pattern) : null;
-    if (format?.name !== "strings") {
-      throw new Error(`"files" (${pattern}) has ${LOCALE_PLACEHOLDER} inside the directory name ${basename(at)}. As a directory, ${LOCALE_PLACEHOLDER} must be the whole name, as in "locales/${LOCALE_PLACEHOLDER}/common.json", except for Apple .strings files in "${LPROJ_DIRECTORY}" directories, as in "MyApp/${LPROJ_DIRECTORY}/Localizable.strings".`);
+    const affix = basename(at);
+    const format = affix === LPROJ_DIRECTORY || affix === VALUES_DIRECTORY ? formatForFile(pattern) : null;
+    if (affix === LPROJ_DIRECTORY && format?.name === "strings") return { dir: dirname(at), prefix: "", suffix: ".lproj", rest };
+    if (affix === VALUES_DIRECTORY && format?.name === "android") {
+      // aapt2 reads the files directly in a values directory.
+      if (rest.length !== 1) throw new Error(`"files" (${pattern}) has directories inside ${VALUES_DIRECTORY}. Android reads resource files directly in it, as in ${ANDROID_EXAMPLE}.`);
+      if (name.toLowerCase() === "donottranslate.xml") {
+        throw new Error(`"files" (${pattern}) names donottranslate.xml, where Android projects keep the strings that are never translated. Name the file of strings to translate, as in ${ANDROID_EXAMPLE}.`);
+      }
+      return { dir: dirname(at), prefix: ANDROID_PREFIX, suffix: "", rest };
     }
-    return { dir: dirname(at), prefix: "", suffix: ".lproj", rest };
+    throw new Error(`"files" (${pattern}) has ${LOCALE_PLACEHOLDER} inside the directory name ${affix}. As a directory, ${LOCALE_PLACEHOLDER} must be the whole name, as in "locales/${LOCALE_PLACEHOLDER}/common.json", except for Apple .strings files in "${LPROJ_DIRECTORY}" directories, as in "MyApp/${LPROJ_DIRECTORY}/Localizable.strings", and Android string resources in "${VALUES_DIRECTORY}" directories, as in ${ANDROID_EXAMPLE}.`);
   }
-  formatForFile(pattern);
+  if (formatForFile(pattern).name === "android") throw androidPatternError(pattern);
   return { dir: dirname(at), prefix: "", suffix: "", rest };
+}
+
+// The source a "files" pattern names when "source" is not set: the
+// pattern with "en" for [locale], or for Android the default resources in
+// values/ (values-en/ is a translation into English, not the source).
+export function defaultSource(files, pattern) {
+  return pattern.rest && pattern.prefix === ANDROID_PREFIX ? join(pattern.dir, "values", ...pattern.rest) : files.replace(LOCALE_PLACEHOLDER, "en");
 }
 
 /**
@@ -655,10 +686,6 @@ function fileLayout({ source, messagesDir, files = null, locales = null, pattern
   }
   // The layout autoglot has always had. Nothing about it may change.
   const legacyJson = !files && format.name === "json";
-  // pt-BR and pt_BR (and PT-br) name the same catalog everywhere except in
-  // the legacy JSON layout, where names are compared as they always were.
-  const same = (a, b) => (legacyJson ? a === b : sameLocale(a, b));
-  const listed = locales ? (locale) => locales.some((entry) => same(entry, locale)) : null;
   const { dir, prefix, suffix, rest = null } = pattern ?? (files
     ? parsePattern(files)
     : { dir: messagesDir, prefix: "", suffix: legacyJson ? ".json" : extname(source) });
@@ -667,14 +694,30 @@ function fileLayout({ source, messagesDir, files = null, locales = null, pattern
   // With one directory per locale, the fixed text around the locale in the
   // directory names: ".lproj" in Xcode's MyApp/de.lproj/. None otherwise.
   const affixed = localeDirs && (prefix !== "" || suffix !== "");
-  const localeDirectory = affixed ? (locale) => `${prefix}${locale}${suffix}` : (locale) => locale;
+  // Android's values-<qualifier> directories: a locale is named by its BCP 47
+  // tag (pt-BR for values-pt-rBR, he for values-iw), and the directory that
+  // holds it is found on disk, or named for it (see androidDirectory).
+  const android = affixed && format.name === "android";
+  // pt-BR and pt_BR (and PT-br) name the same catalog everywhere except in
+  // the legacy JSON layout, where names are compared as they always were.
+  // For Android also iw and he, or pt-rBR and pt-BR.
+  const same = (a, b) => (legacyJson ? a === b : sameLocale(a, b) || (android && sameAndroidLocale(a, b)));
+  const listed = locales ? (locale) => locales.some((entry) => same(entry, locale)) : null;
+  const localeDirectory = android ? (locale) => androidDirectory(locale) : affixed ? (locale) => `${prefix}${locale}${suffix}` : (locale) => locale;
   // The locale part of a directory name, or null when the name does not have
-  // the fixed text around it.
-  const localePart = affixed
-    ? (name) => (name.length > prefix.length + suffix.length && name.startsWith(prefix) && name.endsWith(suffix) ? name.slice(prefix.length, name.length - suffix.length) : null)
-    : (name) => name;
+  // the fixed text around it. For Android, the BCP 47 tag of a qualifier that
+  // is a locale and nothing else (values-night, values-de-land: null), and
+  // not one of the pseudo-locales the build generates (en-rXA, ar-rXB).
+  const localePart = android
+    ? (name) => {
+      const locale = name.startsWith(prefix) ? qualifierLocale(name.slice(prefix.length)) : null;
+      return locale === null || /-X[AB]$/.test(locale) ? null : locale;
+    }
+    : affixed
+      ? (name) => (name.length > prefix.length + suffix.length && name.startsWith(prefix) && name.endsWith(suffix) ? name.slice(prefix.length, name.length - suffix.length) : null)
+      : (name) => name;
   // Xcode's Base.lproj holds the base localization, which is never a target.
-  if (affixed && locales?.some((entry) => entry.toLowerCase() === "base")) {
+  if (affixed && !android && locales?.some((entry) => entry.toLowerCase() === "base")) {
     throw new Error(`"locales" lists Base, but ${localeDirectory("Base")} is Xcode's base localization, never a target. Remove it from "locales"; to translate from it, set "source" to its file.`);
   }
   // A new file also gets the usual letter case: fr-ca becomes fr_CA or fr-CA,
@@ -685,9 +728,13 @@ function fileLayout({ source, messagesDir, files = null, locales = null, pattern
   // A new locale directory of JSON catalogs is spelled as i18next and
   // next-i18next spell it (pt-BR). A JSON file name keeps the given separator.
   // Xcode names .lproj directories with a hyphen (pt-BR.lproj, zh-Hans.lproj).
+  // An Android locale is named by its BCP 47 tag (pt-BR, also for pt_br or
+  // the qualifier pt-rBR); its directory's spelling is androidDirectory's
+  // business.
   const spell = (locale) => (legacyJson ? locale
-    : format.name === "arb" || format.name === "properties" ? cased(locale).replaceAll("-", "_")
-      : format.name === "yaml" || format.name === "strings" || (localeDirs && format.name === "json") ? cased(locale).replaceAll("_", "-") : cased(locale));
+    : android ? canonicalLocale(locale) ?? qualifierLocale(locale) ?? locale
+      : format.name === "arb" || format.name === "properties" ? cased(locale).replaceAll("-", "_")
+        : format.name === "yaml" || format.name === "strings" || (localeDirs && format.name === "json") ? cased(locale).replaceAll("_", "-") : cased(locale));
   const pathFor = localeDirs
     ? (locale) => join(dir, localeDirectory(locale), ...rest)
     : (locale) => join(dir, `${prefix}${locale}${suffix}`);
@@ -710,9 +757,35 @@ function fileLayout({ source, messagesDir, files = null, locales = null, pattern
   };
   const localeOf = (name) => {
     if (name.length < prefix.length + suffix.length || !name.startsWith(prefix) || !name.endsWith(suffix)) return null;
-    const locale = name.slice(prefix.length, name.length - suffix.length);
+    const locale = android ? localePart(name) : name.slice(prefix.length, name.length - suffix.length);
+    if (locale === null) return null;
     if (listed) return listed(locale) ? locale : null;
     return legacyJson || isLocaleName(locale) ? locale : null;
+  };
+  // Android: the values-<qualifier> directories of a locale. Two of them that
+  // both hold the catalog file (values-iw and values-he, values-pt-rBR and
+  // values-b+pt+BR) cannot both be its directory: refuse to pick.
+  const androidEntries = (locale) => {
+    let entries = [];
+    try {
+      entries = existsSync(dir) ? readdirSync(dir).filter((name) => {
+        const part = localePart(name);
+        return part !== null && sameAndroidLocale(part, locale);
+      }).sort() : [];
+    } catch { /* not a directory: nothing is there */ }
+    const holders = entries.filter((name) => present(join(dir, name, ...rest)));
+    if (holders.length > 1) throw new Error(`${join(dir, holders[0], ...rest)} and ${join(dir, holders[1], ...rest)} are two files for the same locale (${canonicalLocale(locale) ?? locale}). Keep one of them.`);
+    return { entries, holders };
+  };
+  // The directory of an Android locale: the one that holds the catalog file,
+  // else the only directory of that locale, else a new one named the way
+  // Android names it (values-pt-rBR, values-b+sr+Latn, values-iw for he).
+  const androidDirectory = (locale) => {
+    if (locale === LOCALE_PLACEHOLDER) return `${prefix}${locale}`;
+    const { entries, holders } = androidEntries(locale);
+    if (holders.length) return holders[0];
+    const directories = entries.filter((name) => isDirectory(join(dir, name)));
+    return directories.length === 1 ? directories[0] : `${prefix}${localeQualifier(locale) ?? locale}`;
   };
   const sourceLocaleOf = (name) => {
     if (name.length <= prefix.length + suffix.length || !name.startsWith(prefix) || !name.endsWith(suffix)) return null;
@@ -726,15 +799,17 @@ function fileLayout({ source, messagesDir, files = null, locales = null, pattern
     if (legacyJson) return found;
     for (const [index, locale] of found.entries()) {
       const twin = found.slice(index + 1).find((other) => sameLocale(other, locale));
+      if (twin && android) androidEntries(locale);
       if (twin) throw new Error(`${pathFor(locale)} and ${pathFor(twin)} are two files for the same locale. Keep one of them.`);
     }
     return found;
   };
   // With one directory per locale, a directory is a catalog when its name is
   // a locale and it holds the catalog file; other directories are not read.
-  const onDisk = () => unique(existsSync(dir)
-    ? readdirSync(dir).map(localeOf).filter((locale) => locale !== null && (!localeDirs || present(pathFor(locale))))
-    : []);
+  const onDisk = () => unique(!existsSync(dir) ? []
+    // Android: each directory on its own, as two can hold one locale.
+    : android ? readdirSync(dir).filter((name) => localeOf(name) !== null && present(join(dir, name, ...rest))).map(localeOf)
+      : readdirSync(dir).map(localeOf).filter((locale) => locale !== null && (!localeDirs || present(pathFor(locale)))));
   // In directory order, as the file system returns them. With a "locales"
   // list, exactly the listed locales, whether their files exist yet or not.
   const names = () => {
@@ -752,6 +827,13 @@ function fileLayout({ source, messagesDir, files = null, locales = null, pattern
   // without the catalog file (one that holds other files) keeps its spelling.
   const resolveName = (locale) => {
     if (legacyJson) return locale;
+    if (android) {
+      const name = spell(locale);
+      // en-XA and ar-XB are the pseudo-locales the build generates.
+      if (/-X[AB]$/i.test(name)) throw new Error(`${name} is a pseudo-locale, which the Android build generates (values-en-rXA, values-ar-rXB); it is never a target.`);
+      androidEntries(locale);
+      return name;
+    }
     if (!existsSync(dir)) return spell(locale);
     if (localeDirs) {
       if (directoryName) return directoryName(locale);
@@ -791,6 +873,20 @@ function fileLayout({ source, messagesDir, files = null, locales = null, pattern
       return null;
     }
   };
+  // Android's default resources (values/) name no locale: the source file
+  // can (<resources tools:locale="en">). Read once, when first asked.
+  let fileLocale;
+  const sourceFileLocale = () => {
+    if (fileLocale === undefined) {
+      try {
+        fileLocale = format.sourceLocale(readCatalog(format, source, {}).meta);
+      } catch {
+        fileLocale = null;
+      }
+    }
+    return fileLocale;
+  };
+  const sourceLocale = legacyJson ? basename(source, ".json") : localeDirs ? sourceDirectoryLocale() : sourceLocaleOf(basename(source));
   return {
     format,
     legacyJson,
@@ -816,15 +912,22 @@ function fileLayout({ source, messagesDir, files = null, locales = null, pattern
     // "[locale].lproj/Localizable.strings".
     pattern: localeDirs ? join(localeDirectory(LOCALE_PLACEHOLDER), ...rest) : `${prefix}${LOCALE_PLACEHOLDER}${suffix}`,
     // The source's own locale never depends on the "locales" list of targets.
-    sourceLocale: legacyJson ? basename(source, ".json") : localeDirs ? sourceDirectoryLocale() : sourceLocaleOf(basename(source)),
+    // For Android, the source file's tools:locale when its directory names
+    // none.
+    get sourceLocale() {
+      return android && sourceLocale === null ? sourceFileLocale() : sourceLocale;
+    },
     pathFor,
     // Whether the catalog of `locale` is the source file. With the file name
     // pattern, by file name, as always. With one directory per locale, by
     // path, or when the source file ends in the same locale directory and
     // file name (shared/locales/en/common.json is the source for
-    // locales/en/common.json), the directory form of the same rule.
+    // locales/en/common.json), the directory form of the same rule. For
+    // Android also the directory of the language values/ is written in
+    // (values-en/ next to values/ with tools:locale="en").
     isSource: (locale, sourcePath) => (localeDirs
-      ? pathFor(locale).toLowerCase() === sourcePath.toLowerCase() || (directoryOf(sourcePath) !== null && sameLocale(directoryOf(sourcePath), locale))
+      ? pathFor(locale).toLowerCase() === sourcePath.toLowerCase() || (directoryOf(sourcePath) !== null && same(directoryOf(sourcePath), locale)) ||
+        (android && sourceLocale === null && sourceFileLocale() !== null && same(sourceFileLocale(), locale))
       : basename(pathFor(locale)) === basename(sourcePath)),
     // With one directory per locale: why the catalog of `locale` cannot be
     // written, as { path, reason }, or null. The reason is "file" (a file

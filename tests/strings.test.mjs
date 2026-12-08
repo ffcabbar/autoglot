@@ -724,13 +724,13 @@ test(".strings: a target that cannot be read is reported and left untouched whil
 
 // --- "source" without "files": catalogs autoglot does not read ------------------------
 test("a source of a format autoglot does not read stops every command instead of being read as JSON", (t) => {
-  for (const ext of [".xcstrings", ".stringsdict", ".po", ".pot", ".xml", ".xlf", ".xliff", ".XCSTRINGS"]) {
+  for (const ext of [".xcstrings", ".stringsdict", ".po", ".pot", ".xlf", ".xliff", ".XCSTRINGS"]) {
     const source = `MyApp/Localizable${ext}`;
     // An .xcstrings String Catalog is JSON that JSON.parse accepts.
     const p = project(t, { "translate.config.json": { source, locales: ["de", "fr"] }, [source]: { sourceLanguage: "en", strings: { Hello: {} }, version: "1.0" } });
     const skip = ["replies.json", "requests.jsonl"];
     const before = tree(p.cwd, skip);
-    const message = new RegExp(`^\\[translate\\] Unsupported catalog file type "${ext.toLowerCase().replace(".", "\\.")}" \\(.*Localizable\\${ext}\\)\\. Supported: \\.json, \\.arb, \\.yaml, \\.yml, \\.properties, \\.strings\\.\\n$`);
+    const message = new RegExp(`^\\[translate\\] Unsupported catalog file type "${ext.toLowerCase().replace(".", "\\.")}" \\(.*Localizable\\${ext}\\)\\. Supported: \\.json, \\.arb, \\.yaml, \\.yml, \\.properties, \\.strings, \\.xml\\.\\n$`);
     for (const args of [[], ["--dry-run"], ["--check"], ["--adopt"], ["--adopt", "--dry-run"], ["--import-languine"]]) {
       const result = failed(p.run(args, { replies: [] }));
       assert.match(result.stderr, message, `${ext} ${args}`);
