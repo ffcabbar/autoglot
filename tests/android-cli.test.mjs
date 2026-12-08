@@ -386,6 +386,26 @@ test("Android: tags that do not nest are retried, not written", (t) => {
   assert.match(p.read(`${RES}/values-fr/strings.xml`), /<string name="styled">Touchez <b>Enregistrer<\/b> pour garder <i>vos<\/i> modifications<\/string>/);
 });
 
+test("Android: a tag written as text with an attribute without a name is retried, not a crash", (t) => {
+  const p = app(t, { files: FILES, locales: ["fr"] });
+  const reply = (styled) => ({ input: {
+    welcome: "Bienvenue !", greeting: "Bonjour, %1$s ! Vous avez %2$d nouveaux messages.", apostrophe: "Ne perdez pas votre travail", styled,
+    download: 'Télécharger <xliff:g id="size" example="5 MB">%1$s</xliff:g> maintenant', not_formatted: "%2$s a été invité par %1$s", "planets.0": "Mercure", "planets.1": "Vénus",
+  } });
+  const bad = reply('Touchez <b>Enregistrer</b> pour garder <i>vos</i> <a ="https://example.com">modifications</a>');
+  const good = reply("Touchez <b>Enregistrer</b> pour garder <i>vos</i> modifications");
+  // Refused on both tries: the locale fails with the mismatch, and nothing is written.
+  const refused = failed(p.run([], { replies: [bad, bad] }));
+  assert.match(refused.stderr, /placeholder mismatch on 'styled'\. source=\[<b>,<\/b>,<i>,<\/i>\] got=\[<b>,<\/b>,<i>,<\/i>,<a ="https:\/\/example\.com">,<\/a>\] \(tags that are not markup of the source\)/);
+  assert.doesNotMatch(refused.stderr, /TypeError/);
+  assert.equal(p.requests().length, 2);
+  assert.equal(p.exists(`${RES}/values-fr/strings.xml`), false);
+  // Refused once, then corrected on the retry.
+  passed(p.run([], { replies: [bad, good] }));
+  assert.equal(p.requests().length, 2);
+  assert.match(p.read(`${RES}/values-fr/strings.xml`), /<string name="styled">Touchez <b>Enregistrer<\/b> pour garder <i>vos<\/i> modifications<\/string>/);
+});
+
 test("Android: a target that cannot be read or rewritten is reported and left untouched while the others go ahead", (t) => {
   const p = app(t, { files: FILES, locales: ["de", "pt-BR", "pl"] });
   const dimens = '<resources>\n    <string name="welcome">Bem-vindo</string>\n    <dimen name="margin">8dp</dimen>\n</resources>\n';

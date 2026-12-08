@@ -821,7 +821,11 @@ function readTag(tag) {
       closes = true;
       break;
     }
-    const attr = /^[^\s=/>]+|^\//.exec(rest.slice(i))[0];
+    // An attribute without a name (<a ="https://x.org">, or "=" right after a
+    // value) is read as one named "", so the tag matches none of the source's
+    // and the translation is refused. Only "=" is left here, and the value
+    // below reads past it.
+    const attr = /^[^\s=/>]+|^\//.exec(rest.slice(i))?.[0] ?? "";
     i += attr.length;
     while (/\s/.test(rest[i] ?? "")) i++;
     let value = "";
