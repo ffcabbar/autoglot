@@ -67,7 +67,7 @@ import { blockedMessage, catalogLayout, excludedNote, isForeignTarget, isLocaleN
 import { CatalogError, SUPPORTED_EXTENSIONS, catalogBytes, holdsJson, readCatalog, untranslatedNote } from "./formats/index.mjs";
 import { json as JSON_FORMAT } from "./formats/json.mjs";
 import { sameLocale } from "./formats/shared.mjs";
-import { checkPluralReply, cldrVersion, hasPluralRules, lackingNote, missingCategories, pluralCategories, pluralHint, singleNumberCategories } from "./plurals.mjs";
+import { checkPluralReply, cldrVersion, hasPluralRules, lackingNote, missingCategories, noPluralRulesMessage, pluralCategories, pluralHint, pluralRulesComplete, singleNumberCategories } from "./plurals.mjs";
 import { GENERIC_KEY_ENV, ProviderError, providerHelpLines, requireApiKey, resolveProvider } from "./providers/index.mjs";
 import { parseRetryAfter } from "./providers/shared.mjs";
 
@@ -891,6 +891,12 @@ async function translateUnits(units, dryRun) {
   // this Node.js: every target in a dry run, the ones that send a group in a
   // run. A language this Node.js has no plural rules for gets other alone, as
   // Android's ICU gives it, and is named once in the run and its summary.
+  // A Node.js without plural rules at all (small-icu) would give every
+  // language other alone: a run that would send a group stops before
+  // anything is sent, and so does its dry run.
+  if (!pluralRulesComplete() && units.some(({ ctx, plans }) => plans.some(({ keysToTranslate }) => keysToTranslate.some((key) => ctx.pluralKeys.has(key))))) {
+    throw new Fatal(noPluralRulesMessage());
+  }
   for (const unit of units) {
     const { ctx, plans } = unit;
     unit.noRules = "";

@@ -133,9 +133,11 @@ export async function run(argv = []) {
     // 3b. Translations that exist but that no lock file knows about.
     const unadopted = sourceCatalog ? unadoptedTargets({ layout, lockFile: paths.lockFile, source: sourceCatalog, sourcePath: paths.source }) : [];
     if (unadopted.length) w(adoptHint(unadopted));
-    // 3c. Plural groups of the targets that lack categories their language uses.
+    // 3c. Plural groups of the targets that lack categories their language
+    // uses, and ones a run replaces although they are not messages.
     const lacking = sourceCatalog ? lackingCategories(layout, sourceCatalog, targets) : "";
     if (lacking) info(lacking);
+    for (const note of sourceCatalog ? replacedNotes(layout, sourceCatalog, targets, cwd) : []) info(note);
   }
 
   // 4. Workflow — walk up to repo root, scan all .github/workflows/*.{yml,yaml}
@@ -244,6 +246,23 @@ function lackingCategories(layout, source, targets) {
     }
   }
   return lackingNote(found);
+}
+
+// What each target holds that a run replaces with a translation although it
+// is not a message (Android: a <plurals> with a reference item), one line
+// per target, as the run prints them (see replacedIn). A file that cannot be
+// read is the run's to report.
+function replacedNotes(layout, source, targets, cwd) {
+  if (!layout.format.replacedIn) return [];
+  return targets.flatMap((locale) => {
+    const path = layout.pathFor(locale);
+    try {
+      const target = readCatalog(layout.format, path, { locale });
+      return [layout.format.replacedIn({ meta: target.meta, sourceMeta: source.meta }, { file: relative(cwd, path) || path })].filter(Boolean);
+    } catch {
+      return [];
+    }
+  });
 }
 
 function countLeafKeys(obj) {
