@@ -16,18 +16,18 @@ Plain-English comparison so people choosing between tools can pick fast. Pasteab
 | Credentials | Your provider API key | A `LANGUINE_API_KEY` you choose at deploy time; model calls go through Vercel AI Gateway |
 | Source size | ~8,300 lines across 33 `.mjs` files in `bin/` | Monorepo: web app, CLI, Action, SDK |
 | npm dependencies | 0 | 30 in the CLI package |
-| File formats | JSON, ARB, YAML (a documented subset), Java `.properties`, Apple `.strings`, Android `strings.xml` (no `<plurals>` yet); one file per locale, or several files per locale (one per namespace) | 17 parsers (JSON, YAML, PO, XLIFF, Xcode strings, Android XML, ARB, Markdown/MDX, ...) |
+| File formats | JSON, ARB, YAML (a documented subset), Java `.properties`, Apple `.strings`; one file per locale, or several files per locale (one per namespace) | 17 parsers (JSON, YAML, PO, XLIFF, Xcode strings, Android XML, ARB, Markdown/MDX, ...) |
 | Lock file | YAML, md5 per source key | YAML, md5 per source key, grouped by file |
 | Provider | Anthropic by default. OpenAI, Gemini, xAI, DeepSeek, OpenRouter, Groq, Mistral, Together AI, Ollama and OpenAI-compatible endpoints are selectable | One configurable model through Vercel AI Gateway (default `openai/gpt-4.1`) |
 | GitHub Action | yes, runs the CLI in the job | yes, sends strings to your deployment |
 | Bot commits + PR comment | yes | commits to the branch or opens a pull request |
 | Dashboard | none | yes, on your deployment |
 | Migration path | `npx autoglot --import-languine` | n/a |
-| Best for | apps with JSON, ARB, YAML, `.properties`, `.strings` or Android `strings.xml` catalogs that want no server to run | teams that need many file formats or a dashboard, and are fine running a Vercel deployment |
+| Best for | apps with JSON, ARB, YAML, `.properties` or `.strings` catalogs that want no server to run | teams that need many file formats or a dashboard, and are fine running a Vercel deployment |
 
-**Pick autoglot if:** you ship JSON, ARB, YAML, `.properties`, `.strings` or Android `strings.xml` locale files and want nothing to deploy: no server, no database, no login. One `npx` command and your own provider key.
+**Pick autoglot if:** you ship JSON, ARB, YAML, `.properties` or `.strings` locale files and want nothing to deploy: no server, no database, no login. One `npx` command and your own provider key.
 
-**Pick Languine if:** you have Android plurals, iOS String Catalogs (`.xcstrings`) or `.stringsdict` plurals, PO, or Markdown content to translate, you want a dashboard, or you already run your stack on Vercel.
+**Pick Languine if:** you have Android XML, iOS String Catalogs (`.xcstrings`) or `.stringsdict` plurals, PO, or Markdown content to translate, you want a dashboard, or you already run your stack on Vercel.
 
 **Versions:** this describes Languine v4, which the project publishes under the `selfhosted` npm dist-tag. Its README says `npx languine@latest` still resolves to the 3.x CLI for the earlier hosted service. Checked against the Languine repository on 2026-12-03.
 

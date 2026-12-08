@@ -21,7 +21,7 @@
   <a href="#cli-flags">CLI reference</a>
 </p>
 
-autoglot translates message catalogs (JSON, Flutter ARB, YAML, Java `.properties`, Apple `.strings`, Android `strings.xml`; see [File formats](#file-formats)) with Claude by default, or with OpenAI, Gemini, a local model, or [another provider](#providers). Edit your source locale, then run the CLI or let the GitHub Action commit the updated translations to your branch. Your runtime library, such as [next-intl](https://next-intl.dev/), [react-i18next](https://react.i18next.com/), or [Vue I18n](https://vue-i18n.intlify.dev/), reads the resulting files.
+autoglot translates message catalogs (JSON, Flutter ARB, YAML, Java `.properties`, Apple `.strings`, Android `strings.xml` (unreleased; not in 0.10.0); see [File formats](#file-formats)) with Claude by default, or with OpenAI, Gemini, a local model, or [another provider](#providers). Edit your source locale, then run the CLI or let the GitHub Action commit the updated translations to your branch. Your runtime library, such as [next-intl](https://next-intl.dev/), [react-i18next](https://react.i18next.com/), or [Vue I18n](https://vue-i18n.intlify.dev/), reads the resulting files.
 
 - **Incremental.** A committed lock file tracks source strings. autoglot translates new, changed, and missing keys and removes orphaned entries.
 - **Runs where you work.** Use Node.js 20+ locally or in CI. The CLI has zero runtime dependencies and sends translation requests to the AI provider you choose, with your own API key.
@@ -234,7 +234,7 @@ If the selected provider needs a key and none is passed, the run stops with an e
 | Cost | Model usage at provider rates | Model usage via Vercel AI Gateway, plus hosting | $5–$50 per ~1k-key PR | Model usage at provider rates |
 | Dependencies | **0** | 30 (CLI) | n/a (SaaS) | several |
 | Multi-provider | **Yes** | One model, any Vercel AI Gateway provider | n/a | Yes |
-| Formats | JSON, ARB, YAML, `.properties`, `.strings`, Android `strings.xml` | 15+ | 15+ | JSON |
+| Formats | JSON, ARB, YAML, `.properties`, `.strings`, Android `strings.xml` (unreleased; not in 0.10.0) | 15+ | 15+ | JSON |
 | Self-hosted | **Yes** | Yes | No | Yes |
 
 [Languine](https://github.com/languine-ai/languine) v4 is MIT-licensed and self-hosted: you deploy its web app to your own Vercel account with a Postgres database, then point its CLI and Action at that deployment. It reads many more file formats than autoglot. autoglot has no deployment, database, or login: one `npx` command and your own provider key.
@@ -355,7 +355,7 @@ A JSON catalog named `.properties`, `.yaml` or `.yml` is not read as JSON: the r
 | YAML (Rails, i18next) | `.yaml`, `.yml` | String values of nested mappings; lists of strings, item by item | Source structure, key order and key spelling; the Rails locale root, rewritten to the target locale; values that are not text | A documented subset, see below. Comments are not copied. |
 | Java properties | `.properties` | Every value | Source key order | Read and written as UTF-8. Comments are not copied. |
 | Apple `.strings` | `.strings` | Every `key = value;` entry | Source key order; the source's comment above each entry; the target's own leading file comment, encoding (UTF-8 or UTF-16) and byte order mark; the exact text of values it already holds | A documented subset, see [Apple .strings](#apple-strings). `.stringsdict` files are not read or written. |
-| Android `strings.xml` | `.xml` | Every `<string>` and every `<string-array>` item, except `translatable="false"` and references (`@string/name`) | Source order; the target's own text before `<resources>` and its `<resources …>` start tag; the exact bytes of strings it already holds; its own `<plurals>`, as written | Read with aapt2's rules, see [Android strings.xml](#android-stringsxml). `<plurals>` are not translated yet. Only with `files` naming `values-[locale]` directories. |
+| Android `strings.xml` (unreleased; not in 0.10.0) | `.xml` | Every `<string>` and every `<string-array>` item, except `translatable="false"` and references (`@string/name`) | Source order; the target's own text before `<resources>` and its `<resources …>` start tag; the exact bytes of strings it already holds; its own `<plurals>`, as written | Read with aapt2's rules, see [Android strings.xml](#android-stringsxml). `<plurals>` are not translated yet. Only with `files` naming `values-[locale]` directories. |
 
 Not supported: gettext PO, Apple `.stringsdict` / `.xcstrings` (String Catalogs), Android `<plurals>` (not translated yet), XLIFF, Markdown. A locale has one catalog file, either all in one directory (`messages/de.json`) or one directory per locale (`locales/de/translation.json`, `MyApp/de.lproj/Localizable.strings`, `res/values-de/strings.xml`), or several files in its own directory, one per i18next namespace (`locales/de/common.json` and `locales/de/footer.json`): see [File names](#file-names).
 
@@ -410,7 +410,7 @@ Xcode keeps one `.lproj` directory per locale. For Apple `.strings` files, and o
 
 The source is `MyApp/en.lproj/Localizable.strings` unless `source` names another file, such as `MyApp/Base.lproj/Localizable.strings` or the file of another development language. `Base.lproj` is never a target, and `"locales"` cannot list it. With the source in `Base.lproj`, an `en.lproj` next to it is a target like any other locale; list your targets in `"locales"` to leave it out. Always give `.strings` catalogs a `files` pattern. Outside Xcode's directories that is a pattern like any other, such as `"files": "res/[locale].strings"`. A `.strings` `source` in an `.lproj` directory, or in a directory inside one, without `files` stops the run, `--check`, `--dry-run`, `--adopt`, `--import-languine`, `add`, `doctor`, `init`, `extract --write` and the Action with a one-line error that gives the `files` value to use, such as `"files": "MyApp/[locale].lproj/Localizable.strings"`, before anything is sent or written.
 
-Android keeps one `values-<qualifier>` directory per language next to the default `values/`. For Android `.xml` files, and only for them, `[locale]` is written `values-[locale]`, and that is the only pattern an `.xml` file can have:
+Android keeps one `values-<qualifier>` directory per language next to the default `values/`. For Android `.xml` files (unreleased; not in 0.10.0), and only for them, `[locale]` is written `values-[locale]`, and that is the only pattern an `.xml` file can have:
 
 ```json
 { "files": "app/src/main/res/values-[locale]/strings.xml" }
@@ -531,7 +531,7 @@ Files are read the way Apple's own reader reads them (`plutil`, and Xcode when i
 
 ### Android strings.xml
 
-Files are read with the rules of aapt2, the tool that compiles an app's resources (AOSP `ResourceParser` and `StringBuilder`). A CI job compiles a file of hostile strings and the files autoglot writes with the Android SDK's aapt2 and checks that it reads every string, array item and plural item as autoglot does, text and styling spans included.
+Unreleased; not in 0.10.0. Files are read with the rules of aapt2, the tool that compiles an app's resources (AOSP `ResourceParser` and `StringBuilder`). A CI job compiles a file of hostile strings and the files autoglot writes with the Android SDK's aapt2 and checks that it reads every string, array item and plural item as autoglot does, text and styling spans included.
 
 - Translated: every `<string>`, and every `<string-array>` item, keyed by its position: `planets.0`, `planets.1` (as YAML lists). An item that is a reference stays in its place and is not translated. A `<string name="planets.0">` next to `<string-array name="planets">` is refused: the two would share a key.
 - Not translated: `translatable="false"`, a value that is a reference (`@string/app_name`, `@null`, `?attr/name`; `@username is taken` is text, as for aapt2), resources of other types (`<dimen>`, `<color>`, `<integer>`, `<item type="string">`, ...) and elements of other namespaces. None of them is written to a translated file, but a translated file's own copy of such a string or array (a French `support_url` where the source marks it `translatable="false"`) is kept as written, and the run, its summary and `--check` name it in one line, as they name `<plurals>` the source does not have. Android Lint's `ExtraTranslation` check may flag such a copy; autoglot keeps it and names it on every run, so delete a stale one by hand.
@@ -705,7 +705,7 @@ ICU syntax (`{count, plural, one {# day} other {# days}}`) is preserved by the s
 <details>
 <summary><strong>Which file formats are supported?</strong></summary>
 
-JSON, Flutter ARB, YAML (Rails and i18next style), Java `.properties`, Apple `.strings` and Android `strings.xml`: one file per locale, all in one directory or one directory per locale (`locales/de/translation.json`, `MyApp/de.lproj/Localizable.strings`, `res/values-de/strings.xml`), or several files per locale, one per namespace (`locales/de/common.json`, `locales/de/home.json`). See [File formats](#file-formats) for what each one translates and keeps, and for the YAML, `.strings` and Android subsets. PO, Apple `.stringsdict` / `.xcstrings` and Android `<plurals>` are not supported yet.
+JSON, Flutter ARB, YAML (Rails and i18next style), Java `.properties`, Apple `.strings` and Android `strings.xml` (unreleased; not in 0.10.0): one file per locale, all in one directory or one directory per locale (`locales/de/translation.json`, `MyApp/de.lproj/Localizable.strings`, `res/values-de/strings.xml`), or several files per locale, one per namespace (`locales/de/common.json`, `locales/de/home.json`). See [File formats](#file-formats) for what each one translates and keeps, and for the YAML, `.strings` and Android subsets. PO, Apple `.stringsdict` / `.xcstrings` and Android `<plurals>` are not supported yet.
 
 </details>
 
