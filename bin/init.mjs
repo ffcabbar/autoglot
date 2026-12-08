@@ -246,7 +246,11 @@ export async function run(argv = []) {
   }
   const fw = detect(pkg, present);
   ok(`Detected: ${c.bold}${fw.label}${c.reset}`);
-  if (fw.note) info(fw.note);
+  // A format an app reads by itself needs no i18n library to pair it with.
+  const nativeNotes = {
+    strings: "We'll add translated .strings files and the workflow only. iOS and macOS apps read Localizable.strings themselves: no i18n library is needed.",
+  };
+  if (fw.note) info(nativeNotes[layout.format.name] ?? fw.note);
 
   // Pick locales
   step("Locales");

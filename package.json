@@ -1,7 +1,7 @@
 {
   "name": "autoglot",
-  "version": "0.9.0",
-  "description": "AI-powered i18n translation bot. Diff your source catalog on every push, translate only what changed, commit the translated files back. JSON, Flutter ARB, YAML and Java .properties. Open-source alternative to Languine, Lokalise, and Crowdin.",
+  "version": "0.10.0",
+  "description": "AI-powered i18n translation bot. Diff your source catalog on every push, translate only what changed, commit the translated files back. JSON, Flutter ARB, YAML, Java .properties and Apple .strings. Open-source alternative to Languine, Lokalise, and Crowdin.",
   "type": "module",
   "bin": {
     "autoglot": "bin/cli.mjs"
@@ -52,6 +52,10 @@
     "rails-i18n",
     "yaml",
     "java-properties",
+    "apple-strings",
+    "localizable-strings",
+    "ios",
+    "xcode",
     "messages",
     "locale",
     "locales",

@@ -181,7 +181,14 @@ function parse(text, ctx = {}) {
   }
 
   let before = trivia(false);
-  if (text[i] === "{") error("the file is wrapped in { }. Remove the outer braces: Xcode writes .strings files without them");
+  if (text[i] === "{") {
+    let json = null;
+    try {
+      json = JSON.parse(text);
+    } catch { /* not JSON */ }
+    if (json && typeof json === "object" && !Array.isArray(json)) error('the file holds a JSON object: it looks like a JSON catalog saved under a .strings name. Rename it to .json, or write it as "key" = "value"; lines');
+    error("the file is wrapped in { }. Remove the outer braces: Xcode writes .strings files without them");
+  }
   const header = span(i < text.length ? before.detached : [...before.detached, ...before.attached]);
   while (i < text.length) {
     const at = line;
@@ -316,8 +323,12 @@ const PERCENT_SIGNS = /[\uff05\u066a\ufe6a]/;
 function readPrintf(value) {
   const conversions = new Set();
   const certain = [];
-  // Conversions without the space flag, as written ("%d", "%iger" gives "%i").
+  // Conversions without the space flag, as written ("%d", "%iger" gives "%i"),
+  // among them the ones shaped like a % in text (see textual), and among
+  // those the ones that look like it (see natural).
   const written = [];
+  const textual = [];
+  const natural = [];
   let next = 1;
   let percent = false;
   let format = false;
@@ -350,8 +361,19 @@ function readPrintf(value) {
     const after = text.codePointAt(match.index + whole.length);
     const followed = after !== undefined && WORD.test(String.fromCodePoint(after));
     if (number || (plain && (conversion === "@" || !followed))) certain.push(whole);
+    // A % of text that reads as a conversion: German "50%iger" (%i), "最大50%OFF"
+    // (%O), Hungarian "50%-os" and "50%-a" (%-o, %-a), Turkish "%50lik"
+    // (%50li). No precision or *, no flag but -, a width only before l; a
+    // conversion letter that format strings rarely use (not %d, %s, %u, %x,
+    // %f, %c or %p, as in "%dh" or "%dGB"); and a letter right after it, or
+    // the - flag.
+    // Shaped like that whatever the letter ("100%sicher", "50%discount"),
+    // which also fits a format string such as "%dGB".
+    const shaped = !number && !whole.includes(".") && width !== "*" && (flags === "" || flags === "-") && (width === undefined || length.startsWith("l"));
+    if (shaped && (followed || flags === "-")) textual.push(whole);
+    if (shaped && !"dsuxXfcp".includes(conversion) && (followed || flags === "-")) natural.push(whole);
   }
-  return { conversions: [...conversions].sort(), percent, format, certain, written };
+  return { conversions: [...conversions].sort(), percent, format, certain, written, textual, natural };
 }
 
 // Whether a translation keeps the placeholders of its source: null when it
@@ -392,17 +414,22 @@ function checkPlaceholders(source, translation) {
   const lists = `source=[${shown(from)}] got=[${shown(to)}]`;
   if (same && from.percent && !to.percent && !PERCENT_SIGNS.test(translation)) return `${lists} (the translation drops the percent sign)`;
   if (same && (to.format || to.conversions.length === 0)) return null;
-  // A source whose only conversions are a % followed by a letter, as in
-  // "50%iger" or "最大50%OFF", may well be text that reads as a format string.
-  if (from.written.length && !from.certain.length) {
+  // A source whose only conversions look like a % in text, as in "50%iger"
+  // or "最大50%OFF" (see readPrintf), may well be text that reads as a format
+  // string.
+  if (from.written.length && from.natural.length === from.written.length && !from.certain.length) {
     return `${lists} (the source reads as a format string because of "${from.written[0]}" in it; if that % is text, translate this value by hand and record it with --adopt, as the README describes)`;
   }
   if (!same) return lists;
   // The same conversions, every one written with a space after the %, or
-  // only stray % signs.
-  return to.conversions.some((token) => token !== "%")
-    ? `${lists} (every conversion of the translation has a space after the %, as in "% d", so autoglot reads it as plain text, not a format string: write the conversions as the source does)`
-    : `${lists} (the translation's % starts no conversion, and it holds no %% or conversion beside it)`;
+  // only stray % signs. When the source's conversions are shaped like a % in
+  // text ("100%sicher" translated "100 % sûr"), writing them as the source
+  // does may be the wrong advice.
+  if (!to.conversions.some((token) => token !== "%")) return `${lists} (the translation's % starts no conversion, and it holds no %% or conversion beside it)`;
+  if (from.written.length && from.textual.length === from.written.length && !from.certain.length) {
+    return `${lists} (every conversion of the translation has a space after the %, as in "% d"; if the source's "${from.written[0]}" is text, not a conversion, translate this value by hand and record it with --adopt, as the README describes)`;
+  }
+  return `${lists} (every conversion of the translation has a space after the %, as in "% d", so autoglot reads it as plain text, not a format string: write the conversions as the source does)`;
 }
 
 export const strings = {

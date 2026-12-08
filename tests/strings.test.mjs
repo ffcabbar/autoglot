@@ -129,6 +129,8 @@ describe(".strings reader", () => {
     rejects('"a" = ( "b" );', 'x.strings:1: the value of "a" is a list. Only text values are messages');
     rejects('"a" = <0fbd>;', 'x.strings:1: the value of "a" is a data value. Only text values are messages');
     rejects('\n{ "a" = "b"; }', "x.strings:2: the file is wrapped in { }. Remove the outer braces: Xcode writes .strings files without them");
+    // A JSON catalog saved under a .strings name.
+    rejects('{\n  "title": "Welcome"\n}\n', 'x.strings:1: the file holds a JSON object: it looks like a JSON catalog saved under a .strings name. Rename it to .json, or write it as "key" = "value"; lines');
     // Apple keeps the last one.
     rejects('"a" = "1";\n\n"a" = "2";', 'x.strings:3: duplicate key "a" (also on line 1)');
     // Apple refuses these.
@@ -449,6 +451,19 @@ describe(".strings placeholders", () => {
     // A source whose % reads as a conversion only because a letter follows.
     assert.equal(strings.checkPlaceholders("Bis zu 50%iger Rabatt", "Up to 50% discount"), 'source=[%1$d] got=[%1$d] (the source reads as a format string because of "%i" in it; if that % is text, translate this value by hand and record it with --adopt, as the README describes)');
     assert.equal(strings.checkPlaceholders("%50lik indirim", "50 % de réduction"), 'source=[%1$ld] got=[%1$d] (the source reads as a format string because of "%50li" in it; if that % is text, translate this value by hand and record it with --adopt, as the README describes)');
+    assert.match(strings.checkPlaceholders("最大50%OFF", "Up to 50% off"), /because of "%O" in it;/);
+    assert.match(strings.checkPlaceholders("50%-os kedvezmény", "50% discount"), /because of "%-o" in it;/);
+    // Not for real format strings: a precision, a flag, a width, a *, or %d before a unit.
+    assert.equal(strings.checkPlaceholders("%.1f km", "%d km"), "source=[%1$f] got=[%1$d]");
+    assert.equal(strings.checkPlaceholders("%02d:%02d", "%02d"), "source=[%1$d,%2$d] got=[%1$d]");
+    assert.equal(strings.checkPlaceholders("%dh %dm", "%d Std."), "source=[%1$d,%2$d] got=[%1$d]");
+    assert.equal(strings.checkPlaceholders("%dGB free", "%@ GB libres"), "source=[%1$d] got=[%1$@]");
+    assert.equal(strings.checkPlaceholders("%*d", "%d"), "source=[%1$*,%2$d] got=[%1$d]");
+    assert.match(strings.checkPlaceholders("%5d items", "% 5d Artikel"), /\(every conversion of the translation has a space after the %/);
+    // A source shaped like text whose letter format strings use: no advice to copy it.
+    assert.equal(strings.checkPlaceholders("100%free", "100 % gratuit"), "source=[%1$f] got=[%1$g]");
+    assert.equal(strings.checkPlaceholders("100%sicher", "100 % sûr"), 'source=[%1$s] got=[%1$s] (every conversion of the translation has a space after the %, as in "% d"; if the source\'s "%s" is text, not a conversion, translate this value by hand and record it with --adopt, as the README describes)');
+    assert.match(strings.checkPlaceholders("50%discount", "50 % de remise"), /if the source's "%d" is text, not a conversion/);
     // A translation with a stray % and no conversion is not shown as a space-flag one.
     assert.equal(strings.checkPlaceholders("%%: 5%", "％: 5 %"), "source=[%,%%] got=[%] (the translation's % starts no conversion, and it holds no %% or conversion beside it)");
     // The same lists: every conversion of the translation has the space flag.
@@ -640,6 +655,9 @@ test(".strings: a new locale gets a UTF-8 file with the source's leading comment
   assert.equal(r.exists("MyApp/pt-BR.lproj/Localizable.strings"), true);
   assert.match(r.read(".github/workflows/translate.yml"), /    paths:\n      - "MyApp\/\*\.lproj\/Localizable\.strings"\n      - "translate\.config\.json"\n\n/);
   assert.match(init.stdout, new RegExp(`autoglot will translate and commit the \`${shown("MyApp/<locale>.lproj/Localizable.strings").replace(/[.\\]/g, "\\$&")}\` files\\.`));
+  // No i18n library to pair .strings files with.
+  assert.match(init.stdout, /We'll add translated \.strings files and the workflow only\. iOS and macOS apps read Localizable\.strings themselves: no i18n library is needed\./);
+  assert.doesNotMatch(init.stdout, /reads JSON/);
 });
 
 test(".strings: the Action stages the .lproj catalogs and the lock, nothing else", (t) => {

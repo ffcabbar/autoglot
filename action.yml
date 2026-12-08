@@ -1,5 +1,5 @@
 name: 'autoglot'
-description: 'Translate changed i18n strings with AI on every push and commit them back. JSON, ARB, YAML, .properties, .strings. Open source.'
+description: 'Translate changed i18n strings with AI on every push and commit them back. JSON, ARB, YAML, .properties, .strings.'
 branding:
   icon: 'globe'
   color: 'purple'

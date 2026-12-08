@@ -36,8 +36,8 @@ With Node.js 20 or newer, create an empty directory and preview German translati
 ```bash
 mkdir autoglot-demo
 cd autoglot-demo
-npx --yes autoglot@0.9.0 init --locales=de
-npx --yes autoglot@0.9.0 --dry-run
+npx --yes autoglot@0.10.0 init --locales=de
+npx --yes autoglot@0.10.0 --dry-run
 ```
 
 `init` creates the English and German JSON catalogs and `translate.config.json`. It also generates a GitHub workflow file that you can ignore for local use. The dry run exits with status `0` and includes these lines for the fresh starter catalog.
@@ -50,7 +50,7 @@ npx --yes autoglot@0.9.0 --dry-run
 To check whether translations are up to date, run this separately.
 
 ```bash
-npx --yes autoglot@0.9.0 --check
+npx --yes autoglot@0.10.0 --check
 ```
 
 On this fresh catalog, the check prints `Locales needing updates: de` and exits with status `1` because the German translations are pending. Both commands leave the catalogs and lock file untouched.
@@ -60,7 +60,7 @@ On this fresh catalog, the check prints `Locales needing updates: de` and exits 
 When you're ready to translate, edit `messages/en.json`, set `ANTHROPIC_API_KEY` in your environment, and run the CLI without a preview flag. This sends requests to Anthropic and can incur API charges.
 
 ```bash
-npx --yes autoglot@0.9.0
+npx --yes autoglot@0.10.0
 ```
 
 To translate with a different provider, see [Providers](#providers).
@@ -69,7 +69,7 @@ For a dry run with existing catalogs, see the [basic example](https://github.com
 
 ### Set up an existing app
 
-Run `npx autoglot init` in your app directory and choose your target locales. To set them without prompts, use `npx --yes autoglot@0.9.0 init --locales=de,pt-BR`. Setup creates missing files and skips existing paths. Add `--install` to install the suggested runtime libraries. If that install fails, unattended setup exits with an error after printing the retry command.
+Run `npx autoglot init` in your app directory and choose your target locales. To set them without prompts, use `npx --yes autoglot@0.10.0 init --locales=de,pt-BR`. Setup creates missing files and skips existing paths. Add `--install` to install the suggested runtime libraries. If that install fails, unattended setup exits with an error after printing the retry command.
 
 If the app already has translated catalogs, run `npx autoglot --adopt` before the first translation run. Without it, the first run translates every key again and overwrites them. See [Adopting existing translations](#adopting-existing-translations).
 
@@ -513,8 +513,8 @@ Files are read the way Apple's own reader reads them (`plutil`, and Xcode when i
 - Placeholders are read as `printf` conversions (`%@`, `%d`, `%ld`, `%1$@`, `%#@name@`), each with its argument: the `n$` it names, or its place among the unnumbered ones. A `*` width or precision takes an argument too.
   - A source with `%%`, or with a conversion that has no space flag (`%d`, `%@`, `%1$s`; the `% d` of `100% done` has one), is a format string. Its translation must have the same conversions: the same argument numbers, length modifiers (`%ld` is not `%d`; `%i` is `%d`), types and `*` widths. Their order is free when they are numbered (`%2$d … %1$@`); a numbered argument may appear once or several times; the flags `-`, `+`, space, `#` and `0`, and number widths and precisions, are free. `'` is not a flag for Foundation (`%'d` prints `'d` and takes no argument), so it starts no conversion. A stray `%`, one that starts no conversion, counts too: when the source has one, the translation has a stray `%` too, or writes it as `%%`, the form Foundation shows as a percent sign, or as `％`, `٪` or `﹪` (`Battery %d%` may become `Batterie %d %`, `Batterie %d %%` or `Batterie %d％`, but not `Batterie %d`); when the source has none, neither has the translation. When the source holds `%%`, the translation must hold a percent sign: `%%`, or `％`, `٪` or `﹪`, which are not printf syntax. So `%d%% off` may become `%d %% de réduction`, `%d％オフ` or `خصم %d٪`, but `%d de réduction`, which would show `50` where English shows `50%`, is retried. A percent written as a word (`%d Prozent Rabatt`) is refused too. The translation must also hold `%%` or a conversion without the space flag, or no `%` at all, so a lone `%` (`Sécurisé à 100 %`, `%d % de réduction`) is retried. A translation may add `%%` where the source has none (`%d percent off` → `%d %% de réduction`).
   - Any other source is plain text (`Up to 50% off`, `100% sure`: each `%` is followed by a space or starts no conversion). Its translation may use `%` as the language writes it (`Bis zu 50%iger Rabatt`, `50%-os kedvezmény`, `a felhasználók 50%-a`, `100 % lokal`, `%50lik indirim`), but must not hold what only a format string holds: `%%`, `%#@…@`, a numbered `%1$…` conversion without the space flag, or a conversion written directly after the `%` (no flag, width or precision) that is `%@` or is not followed by a letter or digit (`%@`, and `%d`, `%s` or `%ld` in `Hallo %d`).
-  - A source in which what follows a `%` reads as a printf conversion (`最大50%OFF` holds `%O`, Hungarian `50%-os kedvezmény` holds `%-o`, `Bis zu 50%iger Rabatt` as the source holds `%i`, and Turkish `%50lik indirim` holds `%50li`) is read as a format string, so a natural translation of it is refused unless it happens to hold the same conversions. Where nothing after the `%` reads as a conversion (`50%Rabatt`, `100%Polyester`, `50%-ban`), the source is plain text. Translate such a value by hand, as below; the error names the `%` that made it a format string.
-  - A refused translation is asked for once more, with the same request (and with Anthropic's default settings at temperature 0), so it can be refused the same way on every run, and that locale is not written. To get past it, write the translation of that key into the target file by hand and run `npx autoglot --adopt --locales=<locale>` with that file's locale (`--locales=de`): adoption checks no placeholders, and the next run sends only the other keys. The error names only the first locale that failed; others may have been refused too, or never reached, because a failed request stops the queue, so look at each one and adopt it the same way. If the key's source text changed since the lock recorded it, run `npx autoglot --adopt --include-changed --locales=<locale>` instead. Without `--locales` it accepts the changed values of every locale it reads, including ones the failed run never reached, whose files still hold translations of the old text, and the next run would send nothing for them. With `--locales` it still accepts every other value of that locale whose source text changed, so update or delete those values first (a deleted value is translated on the next run).
+  - A source in which what follows a `%` reads as a printf conversion (`最大50%OFF` holds `%O`, Hungarian `50%-os kedvezmény` holds `%-o`, `Bis zu 50%iger Rabatt` as the source holds `%i`, and Turkish `%50lik indirim` holds `%50li`) is read as a format string, so a natural translation of it is refused unless it happens to hold the same conversions. Where nothing after the `%` reads as a conversion (`50%Rabatt`, `100%Polyester`, `50%-ban`), the source is plain text. Translate such a value by hand, as below. For sources like these, the error names the `%` that made it a format string. When the letter after the `%` is one that format strings use (`100%free`, `50%discount`, `100%sicher` hold `%f`, `%d` and `%s`), the error lists the conversions, and when the translation writes them with a space (`100 % sûr`), it says that the source's `%` may be text.
+  - A refused translation is asked for once more, with the same request (and with Anthropic's default settings at temperature 0), so it can be refused the same way on every run, and that locale is not written. To get past it, write the translation of that key into the target file by hand and run `npx autoglot --adopt --locales=<locale>` with that file's locale (`--locales=de`): adoption checks no placeholders, and the next run sends only the other keys. The error names only the first locale that was refused, and a failed request stops the queue, so other locales may not have been reached. After adopting, run again: the next run translates the locales it did not reach and names the next locale that is refused, if any. If the key's source text changed since the lock recorded it, run `npx autoglot --adopt --include-changed --locales=<locale>` instead. Without `--locales` it accepts the changed values of every locale it reads, including ones the failed run never reached, whose files still hold translations of the old text, and the next run would send nothing for them. With `--locales` it still accepts every other value of that locale whose source text changed, so update or delete those values first (a deleted value is translated on the next run).
   - `{name}` is not a placeholder in these files.
 - A `.stringsdict` file next to the source with the same name (`Localizable.stringsdict`) is not read or written: its plural rules stay as they are in every locale. The run, its summary and `autoglot doctor` say so in one line.
 - One table per config: for `InfoPlist.strings`, use a second config file with its own `lockFile` and run it with `--config=`. Several files per locale (`[namespace]`) are not supported with `[locale].lproj`.
@@ -717,7 +717,7 @@ Add them to `glossary` in `translate.config.json`. They'll be passed to the mode
 - [x] Adopt existing translations into the lock without translating them again (`--adopt`, 0.7.0)
 - [x] One directory per locale with one catalog file each (`locales/[locale]/translation.json`, 0.8.0)
 - [x] Several files per locale, one per namespace (`public/locales/[locale]/[namespace].json`, 0.9.0)
-- [x] Apple `.strings` in `[locale].lproj` directories (unreleased)
+- [x] Apple `.strings` in `[locale].lproj` directories (0.10.0)
 - [ ] More formats — PO, `.xcstrings` / `.stringsdict`, Android XML, XLIFF
 - [ ] Namespaces in subdirectories of a locale directory (`locales/en/admin/users.json`) and the file name form `locales/[namespace].[locale].json`
 - [ ] Provider-fallback chain
@@ -728,7 +728,7 @@ See the [roadmap](ROADMAP.md) for upcoming work and the [open issues](https://gi
 
 Issues, PRs, and bug reports welcome. The codebase is intentionally tiny:
 
-- `bin/translate.mjs` (≈ 1,750 lines) — the translation engine
+- `bin/translate.mjs` (≈ 1,770 lines) — the translation engine
 - `bin/formats/` — one module per catalog format (JSON, ARB, YAML, `.properties`, `.strings`)
 - `bin/providers/` — one small module per wire format (Anthropic, OpenAI Responses, OpenAI-compatible Chat Completions, Gemini) plus the preset list
 - `bin/helpers.mjs` — pure helpers
