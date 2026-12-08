@@ -135,6 +135,30 @@ function rulesOf(locale) {
   return known.get(tag);
 }
 
+// Whether this Node.js has plural rules at all. A Node.js built with
+// small-icu (or without Intl) knows English alone, so every other language
+// would get other alone: a run that sends plural groups stops instead (see
+// the run), while one language this Node.js does not know still gets other.
+// Polish must be known and have few.
+let complete;
+export function pluralRulesComplete() {
+  if (complete === undefined) {
+    try {
+      complete = typeof Intl === "object" && typeof Intl.PluralRules === "function" &&
+        Intl.PluralRules.supportedLocalesOf(["de", "fr", "pl"]).length === 3 &&
+        new Intl.PluralRules("pl").resolvedOptions().pluralCategories.includes("few");
+    } catch {
+      complete = false;
+    }
+  }
+  return complete;
+}
+
+// The line a run stops with when pluralRulesComplete() is false.
+export function noPluralRulesMessage() {
+  return `This Node.js has no plural rules (built with small-icu or without Intl: Intl.PluralRules does not know German, French and Polish), so plural groups cannot be given the forms each language needs. Nothing was sent or written. Use an official Node.js build, which has full ICU (${cldrVersion()}).`;
+}
+
 // Whether this Node has plural rules for the language of `locale`.
 export function hasPluralRules(locale) {
   return rulesOf(locale) !== null;
@@ -185,10 +209,11 @@ export function cldrVersion() {
 export function pluralHint(language, categories, single = new Set()) {
   const words = categories.filter((category) => single.has(category));
   const listed = words.length > 1 ? `${words.slice(0, -1).join(", ")} and ${words.at(-1)}` : words[0];
-  const number = words.length
-    ? ` In ${language} only ${listed} ${words.length === 1 ? "stands" : "each stand"} for a single number, and may write that number as a word instead of its placeholder.`
-    : ` In ${language} no branch stands for a single number.`;
-  return ` Some values are plural messages, {count, plural, …} with one branch per plural category: translate each one into a plural message for ${language} with exactly one branch for each of these categories, in this order: ${categories.join(", ")}. This replaces the source's categories: add the ones it lacks and leave out any other, never an explicit =0 or =1. Keep "{count, plural," and the category names as they are.${number} Every ${words.length ? "other " : ""}branch must contain the placeholders and markup of the source's other branch, even where the source's own form of that category writes the number as a word or a digit, or leaves it out. Inside a branch, # and apostrophes are plain text: write the number with the source's placeholder, never as # or {count}, and never double an apostrophe.`;
+  const all = "every placeholder and all the markup of the source's other branch, even where the source's own form of that category writes the number as a word or a digit, or leaves it out";
+  const number = !words.length
+    ? ` In ${language} no branch stands for a single number: every branch keeps ${all}.`
+    : ` In ${language} only ${listed} ${words.length === 1 ? "stands for a single number: that branch" : "each stand for a single number: those branches"} may write the number as a word instead of its placeholder (the count's placeholder, or the source's only placeholder), but ${words.length === 1 ? "keeps" : "keep"} the markup and every other placeholder of the source's other branch. Every other branch keeps ${all}.`;
+  return ` Some values are plural messages, {count, plural, …} with one branch per plural category: translate each one into a plural message for ${language} with exactly one branch for each of these categories, in this order: ${categories.join(", ")}. This replaces the source's categories: add the ones it lacks and leave out any other, never an explicit =0 or =1. Keep "{count, plural," and the category names as they are.${number} Inside a branch, # and apostrophes are plain text: write the number with the source's placeholder, never as # or {count}, and never double an apostrophe.`;
 }
 
 // Checks a reply for a plural group against its source message. `check(src,

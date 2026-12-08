@@ -676,7 +676,7 @@ Intl.PluralRules = Older;
     // NewPipe, Signal and Wikipedia write English "one" without the number.
     const files = `<resources>\n    <plurals name="files">\n        <item quantity="one">One file</item>\n        <item quantity="other">%d files</item>\n    </plurals>\n</resources>\n`;
     const p = plurals(t, {}, { files: FILES, locales: ["fr", "ru"] }, files);
-    const rule = (language) => ` In ${language} no branch stands for a single number. Every branch must contain the placeholders and markup of the source's other branch, even where the source's own form of that category writes the number as a word or a digit, or leaves it out.`;
+    const rule = (language) => ` In ${language} no branch stands for a single number: every branch keeps every placeholder and all the markup of the source's other branch, even where the source's own form of that category writes the number as a word or a digit, or leaves it out.`;
     const copied = { "plurals/files": "{count, plural, one {Un fichier} many {%d de fichiers} other {%d fichiers}}" };
     assert.match(failed(p.run(["--locales=fr"], { replies: [{ input: copied }, { input: copied }] })).stderr, /fr: placeholder mismatch on 'plurals\/files' \(one\)\. source=\[%1\$d\] got=\[\]\r?\n/);
     assert.ok(p.requests()[0].system.includes(rule("French")), p.requests()[0].system);
@@ -691,7 +691,7 @@ Intl.PluralRules = Older;
     // Polish one is only 1: its prompt allows the word, and the check does too.
     const q = plurals(t, {}, { files: FILES, locales: ["pl"] }, files);
     passed(q.run([], { replies: [{ input: { "plurals/files": "{count, plural, one {Jeden plik} few {%d pliki} many {%d plików} other {%d pliku}}" } }] }));
-    assert.match(q.requests()[0].system, / In Polish only one stands for a single number, and may write that number as a word instead of its placeholder\. Every other branch must contain the placeholders/);
+    assert.match(q.requests()[0].system, / In Polish only one stands for a single number: that branch may write the number as a word instead of its placeholder \(the count's placeholder, or the source's only placeholder\), but keeps the markup and every other placeholder of the source's other branch\. Every other branch keeps every placeholder and all the markup/);
     assert.match(q.requests()[0].system, /never as # or \{count\}/);
   });
 
@@ -721,9 +721,36 @@ Intl.PluralRules = Older;
     const run = passed(p.run(["--summary-path=summary.md"], { replies: [{ tag: "T" }] }));
     assert.equal(run.stdout.split(note).length, 2);
     assert.ok(p.read("summary.md").includes(`- **Warning:** ${note}`));
-    assert.match(p.requests()[0].system, /in this order: other\. .* In Klingon no branch stands for a single number\./);
+    assert.match(p.requests()[0].system, /in this order: other\. .* In Klingon no branch stands for a single number: every branch keeps every placeholder/);
     assert.match(p.read(`${RES}/values-tlh/strings.xml`), /<plurals name="items">\n {8}<item quantity="other">\[T\] %d items<\/item>\n {4}<\/plurals>/);
     passed(p.run(["--check"]));
+  });
+
+  test("a Node.js without plural rules (small-icu) stops a run that would send a group, before anything is sent", (t) => {
+    // As in a Node.js built with small-icu: plural rules for English alone.
+    const smallIcu = `const real = Intl.PluralRules.supportedLocalesOf.bind(Intl.PluralRules);
+Intl.PluralRules.supportedLocalesOf = (locales, options) => real(locales, options).filter((locale) => /^en\\b/.test(locale));
+`;
+    const p = plurals(t, { "small-icu.mjs": smallIcu }, { files: FILES, locales: ["de", "pl"] });
+    const run = (args, { replies } = {}) => {
+      p.write("replies.json", JSON.stringify(replies ?? []));
+      rmSync(join(p.cwd, "requests.jsonl"), { force: true });
+      return spawnSync(process.execPath, ["--import", "./provider.mjs", "--import", "./small-icu.mjs", CLI, ...args], { cwd: p.cwd, env: p.env({ ANTHROPIC_API_KEY: replies ? "simulated" : "" }), encoding: "utf8", timeout: 15000 });
+    };
+    const message = `[translate] This Node.js has no plural rules (built with small-icu or without Intl: Intl.PluralRules does not know German, French and Polish), so plural groups cannot be given the forms each language needs. Nothing was sent or written. Use an official Node.js build, which has full ICU (${CLDR}).\n`;
+    for (const args of [[], ["--dry-run"]]) {
+      const stopped = failed(run(args, { replies: [{ tag: "T" }, { tag: "T" }] }));
+      assert.equal(stopped.stderr, message, args.join(" "));
+      assert.deepEqual(p.requests(), []);
+      assert.equal(p.exists(`${RES}/values-de/strings.xml`), false);
+      assert.equal(p.exists("translate.lock"), false);
+    }
+    // Nothing that needs plural rules runs on: --check, --adopt, and a run with no group to send.
+    failed(run(["--check"]));
+    passed(run(["--adopt"]));
+    p.write(`${RES}/values/strings.xml`, '<resources>\n    <string name="items">Items</string>\n</resources>\n');
+    passed(run([], { replies: [{ tag: "T" }, { tag: "T" }] }));
+    assert.equal(p.requests().length, 2);
   });
 
   test("a plural group counts as its categories toward the chunk size; a catalog without groups is chunked as before", (t) => {
@@ -746,12 +773,17 @@ Intl.PluralRules = Older;
     const p = plurals(t, { [`${RES}/values-de/strings.xml`]: `<resources>\n    <plurals name="items">\n        <item quantity="one">@string/items</item>\n        <item quantity="other">%d Elemente</item>\n    </plurals>\n    <plurals name="files" translatable="false">\n        <item quantity="other">%d Dateien</item>\n    </plurals>\n</resources>\n` });
     const note = `In ${shown(`${RES}/values-de/strings.xml`)}, 2 <plurals> items (an item is a reference), files (translatable="false") cannot be read as plural messages: a run replaces them with a translation of the source's group.`;
     assert.ok(passed(p.run(["--dry-run"])).stdout.includes(`[translate] ${note}\n`));
+    // --check, --adopt and doctor name them too.
+    assert.ok(failed(p.run(["--check"])).stdout.includes(`[translate] ${note}\n`));
+    assert.ok(passed(p.run(["--adopt", "--dry-run"])).stdout.includes(`[translate] ${note}\n`));
+    assert.ok(passed(cli(p, "doctor")).stdout.includes(note));
     const run = passed(p.run(["--summary-path=summary.md"], { replies: [{ tag: "T" }] }));
     assert.equal(run.stdout.split(note).length, 2);
     assert.ok(p.read("summary.md").includes("cannot be read as plural messages"));
     assert.match(p.read(`${RES}/values-de/strings.xml`), /<plurals name="items">\n {8}<item quantity="one">\[T\] %d item<\/item>/);
     // Once replaced, they are messages: nothing more to say.
     assert.doesNotMatch(passed(p.run(["--dry-run"])).stdout, /cannot be read as plural messages/);
+    assert.doesNotMatch(passed(cli(p, "doctor")).stdout, /cannot be read as plural messages/);
   });
 
   test("--adopt counts what a run would remove from a file it does not adopt without the <plurals> a run keeps", (t) => {

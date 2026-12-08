@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import { android } from "../bin/formats/android.mjs";
 import { dumpLockYaml, hash, parseLockYaml } from "../bin/helpers.mjs";
-import { CATEGORIES, checkPluralReply, hasPluralRules, joinPlural, lackingNote, missingCategories, pluralCategories, pluralHint, readPlural, singleNumberCategories } from "../bin/plurals.mjs";
+import { CATEGORIES, checkPluralReply, hasPluralRules, joinPlural, lackingNote, missingCategories, noPluralRulesMessage, pluralCategories, pluralHint, pluralRulesComplete, readPlural, singleNumberCategories } from "../bin/plurals.mjs";
 
 describe("the plural message of a group", () => {
   test("is written in one fixed form, whose md5 is the group's lock hash", () => {
@@ -76,6 +76,9 @@ describe("the categories of a language", () => {
       assert.deepEqual(pluralCategories(locale), ["other"], locale);
     }
     assert.equal(hasPluralRules("pl"), true);
+    // This Node.js has plural rules at all (an official build, full ICU).
+    assert.equal(pluralRulesComplete(), true);
+    assert.match(noPluralRulesMessage(), /^This Node\.js has no plural rules \(built with small-icu or without Intl: Intl\.PluralRules does not know German, French and Polish\), so plural groups cannot be given the forms each language needs\. Nothing was sent or written\. Use an official Node\.js build, which has full ICU \(Node [^,]+, CLDR [^)]+\)\.$/);
     assert.deepEqual([...singleNumberCategories("xx")], []);
   });
 
@@ -85,13 +88,13 @@ describe("the categories of a language", () => {
   });
 
   test("the prompt line names them, overrides the base prompt's \"verbatim\", and states which branches may write the number as a word", () => {
-    assert.equal(pluralHint("Polish", ["one", "few", "many", "other"], new Set(["one"])), ' Some values are plural messages, {count, plural, …} with one branch per plural category: translate each one into a plural message for Polish with exactly one branch for each of these categories, in this order: one, few, many, other. This replaces the source\'s categories: add the ones it lacks and leave out any other, never an explicit =0 or =1. Keep "{count, plural," and the category names as they are. In Polish only one stands for a single number, and may write that number as a word instead of its placeholder. Every other branch must contain the placeholders and markup of the source\'s other branch, even where the source\'s own form of that category writes the number as a word or a digit, or leaves it out. Inside a branch, # and apostrophes are plain text: write the number with the source\'s placeholder, never as # or {count}, and never double an apostrophe.');
+    assert.equal(pluralHint("Polish", ["one", "few", "many", "other"], new Set(["one"])), ' Some values are plural messages, {count, plural, …} with one branch per plural category: translate each one into a plural message for Polish with exactly one branch for each of these categories, in this order: one, few, many, other. This replaces the source\'s categories: add the ones it lacks and leave out any other, never an explicit =0 or =1. Keep "{count, plural," and the category names as they are. In Polish only one stands for a single number: that branch may write the number as a word instead of its placeholder (the count\'s placeholder, or the source\'s only placeholder), but keeps the markup and every other placeholder of the source\'s other branch. Every other branch keeps every placeholder and all the markup of the source\'s other branch, even where the source\'s own form of that category writes the number as a word or a digit, or leaves it out. Inside a branch, # and apostrophes are plain text: write the number with the source\'s placeholder, never as # or {count}, and never double an apostrophe.');
     // The rule the reply check applies, from this Node's CLDR, per language.
     const rule = (language, locale) => pluralHint(language, pluralCategories(locale), singleNumberCategories(locale)).match(/ Keep "\{count, plural," and the category names as they are\.(.*?) Inside a branch/)[1];
-    assert.equal(rule("French", "fr"), " In French no branch stands for a single number. Every branch must contain the placeholders and markup of the source's other branch, even where the source's own form of that category writes the number as a word or a digit, or leaves it out.");
-    assert.equal(rule("Russian", "ru"), " In Russian no branch stands for a single number. Every branch must contain the placeholders and markup of the source's other branch, even where the source's own form of that category writes the number as a word or a digit, or leaves it out.");
-    assert.match(rule("Arabic", "ar"), /^ In Arabic only zero, one and two each stand for a single number, and may write that number as a word instead of its placeholder\. Every other branch must/);
-    assert.match(rule("Hebrew", "he"), /^ In Hebrew only one and two each stand for a single number/);
+    assert.equal(rule("French", "fr"), " In French no branch stands for a single number: every branch keeps every placeholder and all the markup of the source's other branch, even where the source's own form of that category writes the number as a word or a digit, or leaves it out.");
+    assert.equal(rule("Russian", "ru"), " In Russian no branch stands for a single number: every branch keeps every placeholder and all the markup of the source's other branch, even where the source's own form of that category writes the number as a word or a digit, or leaves it out.");
+    assert.equal(rule("Arabic", "ar"), " In Arabic only zero, one and two each stand for a single number: those branches may write the number as a word instead of its placeholder (the count's placeholder, or the source's only placeholder), but keep the markup and every other placeholder of the source's other branch. Every other branch keeps every placeholder and all the markup of the source's other branch, even where the source's own form of that category writes the number as a word or a digit, or leaves it out.");
+    assert.match(rule("Hebrew", "he"), /^ In Hebrew only one and two each stand for a single number: those branches may/);
   });
 
   test("a group without every category of its language is named in one line", () => {
