@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import { android } from "../bin/formats/android.mjs";
 import { dumpLockYaml, hash, parseLockYaml } from "../bin/helpers.mjs";
-import { CATEGORIES, checkPluralReply, joinPlural, lackingNote, missingCategories, pluralCategories, pluralHint, readPlural, singleNumberCategories } from "../bin/plurals.mjs";
+import { CATEGORIES, checkPluralReply, hasPluralRules, joinPlural, lackingNote, missingCategories, pluralCategories, pluralHint, readPlural, singleNumberCategories } from "../bin/plurals.mjs";
 
 describe("the plural message of a group", () => {
   test("is written in one fixed form, whose md5 is the group's lock hash", () => {
@@ -68,9 +68,14 @@ describe("the categories of a language", () => {
     for (const [locale, categories] of Object.entries(expected)) assert.deepEqual(pluralCategories(locale), categories, locale);
   });
 
-  test("are unknown, never the machine's own, for a language this Node has no rules for", () => {
-    // Intl.PluralRules would fall back to the default locale (en-US) for these.
-    for (const locale of ["tlh", "xx", "car", "not a locale"]) assert.equal(pluralCategories(locale), null, locale);
+  test("are other alone, never the machine's own, for a language this Node has no rules for", () => {
+    // Intl.PluralRules would fall back to the default locale (en-US) for
+    // these; Android's ICU gives such a language its root rules: other.
+    for (const locale of ["tlh", "xx", "car", "not a locale"]) {
+      assert.equal(hasPluralRules(locale), false, locale);
+      assert.deepEqual(pluralCategories(locale), ["other"], locale);
+    }
+    assert.equal(hasPluralRules("pl"), true);
     assert.deepEqual([...singleNumberCategories("xx")], []);
   });
 
@@ -79,8 +84,14 @@ describe("the categories of a language", () => {
     for (const [locale, categories] of Object.entries(singles)) assert.deepEqual([...singleNumberCategories(locale)].sort(), categories.sort(), locale);
   });
 
-  test("the prompt line names them and overrides the base prompt's \"verbatim\"", () => {
-    assert.equal(pluralHint("Polish", ["one", "few", "many", "other"]), ' Some values are plural messages, {count, plural, …} with one branch per plural category: translate each one into a plural message for Polish with exactly one branch for each of these categories, in this order: one, few, many, other. This replaces the source\'s categories: add the ones it lacks and leave out any other, never an explicit =0 or =1. Keep "{count, plural," and the category names as they are. Inside a branch, # and apostrophes are plain text: write the number with the source\'s placeholder, never as #, and never double an apostrophe.');
+  test("the prompt line names them, overrides the base prompt's \"verbatim\", and states which branches may write the number as a word", () => {
+    assert.equal(pluralHint("Polish", ["one", "few", "many", "other"], new Set(["one"])), ' Some values are plural messages, {count, plural, …} with one branch per plural category: translate each one into a plural message for Polish with exactly one branch for each of these categories, in this order: one, few, many, other. This replaces the source\'s categories: add the ones it lacks and leave out any other, never an explicit =0 or =1. Keep "{count, plural," and the category names as they are. In Polish only one stands for a single number, and may write that number as a word instead of its placeholder. Every other branch must contain the placeholders and markup of the source\'s other branch, even where the source\'s own form of that category writes the number as a word or a digit, or leaves it out. Inside a branch, # and apostrophes are plain text: write the number with the source\'s placeholder, never as # or {count}, and never double an apostrophe.');
+    // The rule the reply check applies, from this Node's CLDR, per language.
+    const rule = (language, locale) => pluralHint(language, pluralCategories(locale), singleNumberCategories(locale)).match(/ Keep "\{count, plural," and the category names as they are\.(.*?) Inside a branch/)[1];
+    assert.equal(rule("French", "fr"), " In French no branch stands for a single number. Every branch must contain the placeholders and markup of the source's other branch, even where the source's own form of that category writes the number as a word or a digit, or leaves it out.");
+    assert.equal(rule("Russian", "ru"), " In Russian no branch stands for a single number. Every branch must contain the placeholders and markup of the source's other branch, even where the source's own form of that category writes the number as a word or a digit, or leaves it out.");
+    assert.match(rule("Arabic", "ar"), /^ In Arabic only zero, one and two each stand for a single number, and may write that number as a word instead of its placeholder\. Every other branch must/);
+    assert.match(rule("Hebrew", "he"), /^ In Hebrew only one and two each stand for a single number/);
   });
 
   test("a group without every category of its language is named in one line", () => {
@@ -88,7 +99,23 @@ describe("the categories of a language", () => {
     assert.deepEqual(missingCategories("{count, plural, zero {a} one {a} few {a} many {a} other {b}}", ["one", "few", "many", "other"]), []);
     assert.deepEqual(missingCategories("not a plural", ["other"]), []);
     assert.equal(lackingNote([]), "");
-    assert.match(lackingNote(["pl plurals/a (few, many)", "ru plurals/b (many)"]), /^Plural groups without every category their language uses, kept as written: pl plurals\/a \(few, many\) and ru plurals\/b \(many\)\. A group is translated again only when its source text changes; to have one translated now, delete it from its file\. Categories from Node [^,]+, CLDR [^.]+\.\d+\.$/);
+    const tail = /\. A group is translated again only when its source text changes; to have one translated now, delete it from its file\. Categories from Node [^,]+, CLDR [^.]+\.\d+\.$/;
+    assert.match(lackingNote([{ label: "pl", key: "plurals/a", missing: ["few", "many"] }]), /^1 plural group without every category its language uses, kept as written: pl plurals\/a \(few, many\)\. /);
+    const two = lackingNote([{ label: "pl", key: "plurals/a", missing: ["few", "many"] }, { label: "ru", key: "plurals/b", missing: ["many"] }]);
+    assert.match(two, /^2 plural groups without every category their language uses, kept as written: pl plurals\/a \(few, many\); ru plurals\/b \(many\)\. /);
+    assert.match(two, tail);
+  });
+
+  test("the line stays short however many groups lack categories (the Action posts the summary as a comment)", () => {
+    // Signal after --adopt: 21 locales, 1,152 groups; before, 76,051 characters.
+    const found = [];
+    for (let l = 0; l < 21; l++) for (let g = 0; g < 55; g++) found.push({ label: `l${l}`, key: `plurals/RemoteBackupsSettingsFragment__backup_frequency_${g}`, missing: ["few", "many"] });
+    const note = lackingNote(found);
+    assert.ok(note.length < 1200, `${note.length} characters`);
+    assert.match(note, /^1155 plural groups without every category their language uses, kept as written: l0 plurals\/RemoteBackupsSettingsFragment__backup_frequency_0 \(few, many\), plurals\/RemoteBackupsSettingsFragment__backup_frequency_1 \(few, many\) and 53 more; l1 /);
+    assert.match(note, /; l4 [^;]+ and 53 more; 880 more in 16 more locales\. A group is translated again/);
+    // Few enough are all named.
+    assert.match(lackingNote(found.filter(({ label }) => label === "l0").slice(0, 2)), /: l0 plurals\/\S+ \(few, many\) and plurals\/\S+ \(few, many\)\. /);
   });
 });
 
@@ -128,8 +155,9 @@ describe("a reply for a plural group", () => {
     refused("items", "ru", "{count, plural, one {один элемент} few {%d элемента} many {%d элементов} other {%d элемента}}", { kind: "placeholder", category: "one", detail: "source=[%1$d] got=[]" });
     refused("items", "fr", "{count, plural, one {un élément} many {%d d'éléments} other {%d éléments}}", { kind: "placeholder", category: "one", detail: "source=[%1$d] got=[]" });
     refused("items", "pl", "{count, plural, one {%d element} few {%s elementy} many {%d elementów} other {%d elementu}}", { kind: "placeholder", category: "few", detail: "source=[%1$d] got=[%1$s]" });
-    // Leaving out one argument of two is fine for one number; changing the other is not.
+    // For one number the number may go, nothing else: not the name, and nothing may change.
     ok("who", "pl", "{count, plural, one {%1$s ma jeden element} few {%1$s ma %2$d elementy} many {%1$s ma %2$d elementów} other {%1$s ma %2$d elementu}}");
+    refused("who", "pl", "{count, plural, one {Jeden element} few {%1$s ma %2$d elementy} many {%1$s ma %2$d elementów} other {%1$s ma %2$d elementu}}", { kind: "placeholder", category: "one", detail: "source=[%1$s,%2$d] got=[]" });
     refused("who", "pl", "{count, plural, one {%d ma jeden element} few {%1$s ma %2$d elementy} many {%1$s ma %2$d elementów} other {%1$s ma %2$d elementu}}", { kind: "placeholder", category: "one", detail: "source=[%1$s,%2$d] got=[%1$d]" });
     // Markup is the group's: a form for one number may follow the source's own form of that kind.
     ok("word", "pl", "{count, plural, one {Jeden <b>element</b>} few {<b>%d</b> elementy} many {<b>%d</b> elementów} other {<b>%d</b> elementu}}");

@@ -57,6 +57,7 @@ import {
   allowedTopLevelNamespaces,
   pickAllowedSource,
   pLimit,
+  chunkByWeight,
   classifyAdoption,
   hasOwnKey,
   setOwn,
@@ -66,7 +67,7 @@ import { blockedMessage, catalogLayout, excludedNote, isForeignTarget, isLocaleN
 import { CatalogError, SUPPORTED_EXTENSIONS, catalogBytes, holdsJson, readCatalog, untranslatedNote } from "./formats/index.mjs";
 import { json as JSON_FORMAT } from "./formats/json.mjs";
 import { sameLocale } from "./formats/shared.mjs";
-import { checkPluralReply, cldrVersion, lackingNote, missingCategories, pluralCategories, pluralHint, singleNumberCategories } from "./plurals.mjs";
+import { checkPluralReply, cldrVersion, hasPluralRules, lackingNote, missingCategories, pluralCategories, pluralHint, singleNumberCategories } from "./plurals.mjs";
 import { GENERIC_KEY_ENV, ProviderError, providerHelpLines, requireApiKey, resolveProvider } from "./providers/index.mjs";
 import { parseRetryAfter } from "./providers/shared.mjs";
 
@@ -535,7 +536,9 @@ function planCatalog(ctx) {
           skippedFiles.push(displayPath(targetPath));
           if (ADOPT) {
             const keys = Object.keys(flatten(existing));
-            notAdopted.push({ locale, file: displayPath(targetPath), total: keys.length, extra: keys.filter((key) => !Object.hasOwn(sourceFlat, key)).length });
+            // What a run would keep of the file's own (Android: its own <plurals>) is not removed.
+            const keeps = new Set((FORMAT.keptIn?.({ meta: existingMeta, sourceMeta }) ?? { paths: [] }).paths.map((path) => path.join(".")));
+            notAdopted.push({ locale, file: displayPath(targetPath), total: keys.length, extra: keys.filter((key) => !Object.hasOwn(sourceFlat, key) && !keeps.has(key)).length });
           }
           return null;
         }
@@ -562,6 +565,10 @@ function planCatalog(ctx) {
       kept.push(...own.paths);
       if (own.note) keptNotes.push(own.note);
     }
+    // What the target holds that a run replaces with a translation although
+    // it is not a message (Android: a <plurals> with a reference item).
+    const replaced = existingMeta && FORMAT.replacedIn?.({ meta: existingMeta, sourceMeta }, { file: displayPath(targetPath) });
+    if (replaced) keptNotes.push(replaced);
     const keptKeys = new Set(kept.map((path) => path.join(".")));
     const allowedKeys = Object.keys(allowedFlat);
     const keysToTranslate = allowedKeys.filter((key) =>
@@ -635,12 +642,11 @@ function lackingCategories(ctx, plans) {
   const found = [];
   for (const { locale, allowedKeys, existingFlat, keysToTranslate } of plans) {
     const categories = pluralCategories(locale);
-    if (!categories) continue;
     const sent = new Set(ADOPT ? [] : keysToTranslate);
     for (const key of allowedKeys) {
       if (!ctx.pluralKeys.has(key) || !Object.hasOwn(existingFlat, key) || sent.has(key) || typeof existingFlat[key] !== "string") continue;
       const missing = missingCategories(existingFlat[key], categories);
-      if (missing.length) found.push(`${ctx.label(locale)} ${key} (${missing.join(", ")})`);
+      if (missing.length) found.push({ label: ctx.label(locale), key, missing });
     }
   }
   return lackingNote(found);
@@ -709,7 +715,7 @@ async function run(ctx) {
     modifiedKeys: changedDelta.length,
     skippedFiles,
     warning: strandedNote,
-    notes: [untranslated, ...keptNotes, unit.lacking].filter(Boolean),
+    notes: [untranslated, ...keptNotes, unit.lacking, unit.noRules].filter(Boolean),
   });
   console.log("[translate] ──────────────────────────────────────");
   console.log(summary.stdout);
@@ -833,7 +839,7 @@ async function runNamespaces() {
     skippedFiles,
     warning: units.map(({ strandedNote }) => strandedNote).filter(Boolean).join(" "),
     namespaces,
-    notes: [nestedNote, firstContactReport, ...units.map(({ lacking }) => lacking)].filter(Boolean),
+    notes: [nestedNote, firstContactReport, ...units.flatMap(({ lacking, noRules }) => [lacking, noRules])].filter(Boolean),
   });
   console.log("[translate] ──────────────────────────────────────");
   console.log(summary.stdout);
@@ -883,21 +889,22 @@ async function translateUnits(units, dryRun) {
 
   // The plural categories each target's groups are translated into, from
   // this Node.js: every target in a dry run, the ones that send a group in a
-  // run. A language this Node.js has no plural rules for stops the run before
-  // anything is sent: its categories cannot be known.
-  const unknown = [];
-  for (const { ctx, plans } of units) {
+  // run. A language this Node.js has no plural rules for gets other alone, as
+  // Android's ICU gives it, and is named once in the run and its summary.
+  for (const unit of units) {
+    const { ctx, plans } = unit;
+    unit.noRules = "";
     if (!ctx.pluralKeys.size) continue;
     const shown = plans.filter(({ keysToTranslate }) => dryRun || keysToTranslate.some((key) => ctx.pluralKeys.has(key)));
     if (!shown.length) continue;
-    const each = shown.map(({ locale }) => `${ctx.label(locale)} ${pluralCategories(locale)?.join(", ") ?? "unknown"}`);
+    const each = shown.map(({ locale }) => `${ctx.label(locale)} ${pluralCategories(locale).join(", ")}`);
     console.log(`[translate] Plural categories (${cldrVersion()}): ${each.join("; ")}`);
-    unknown.push(...shown.filter(({ locale, keysToTranslate }) => !pluralCategories(locale) && keysToTranslate.some((key) => ctx.pluralKeys.has(key))).map(({ locale }) => ctx.label(locale)));
+    const unknown = shown.filter(({ locale }) => !hasPluralRules(locale)).map(({ locale }) => ctx.label(locale));
+    if (unknown.length) {
+      unit.noRules = `This Node.js has no plural rules for ${listed(unknown)} (Intl.PluralRules, ${cldrVersion()}): plural groups are translated into ${unknown.length === 1 ? "it" : "them"} with the category other alone, as Android does for a language its ICU has no rules for.`;
+      console.log(`[translate] ${unit.noRules}`);
+    }
   }
-  if (unknown.length && !dryRun) {
-    throw new Fatal(`This Node.js has no plural rules for ${listed(unknown)} (Intl.PluralRules, ${cldrVersion()}), so the plural groups to translate into ${unknown.length === 1 ? "it" : "them"} cannot be checked. Nothing was sent or written. Use a Node.js with full ICU (the default build), or leave ${unknown.length === 1 ? "that locale" : "those locales"} out with --locales or "locales".`);
-  }
-  if (unknown.length) console.log(`[translate] A run would stop here: this Node.js has no plural rules for ${listed(unknown)}.`);
 
   // The endpoint is printed once on stdout: before the first request when
   // there is one, otherwise with the summary. The markdown always has it.
@@ -963,7 +970,12 @@ async function translateUnits(units, dryRun) {
       return;
     }
 
-    const chunks = chunk(keysToTranslate, CHUNK_SIZE);
+    // A plural group counts as the number of branches its reply has, so a
+    // chunk of groups is not cut off at the output limit. A catalog without
+    // groups is chunked exactly as it always was.
+    const chunks = ctx.pluralKeys.size
+      ? chunkByWeight(keysToTranslate, CHUNK_SIZE, (key) => (ctx.pluralKeys.has(key) ? pluralCategories(locale).length : 1))
+      : chunk(keysToTranslate, CHUNK_SIZE);
     const translations = {};
     let usageIn = 0, usageOut = 0;
     for (const [idx, keys] of chunks.entries()) {
@@ -1169,9 +1181,8 @@ async function translate(ctx, locale, payload, attempt = 1, rateAttempt = 0, usa
   // ./plurals.mjs). Any other request is exactly what it always was.
   const plural = Object.keys(payload).some((key) => ctx.pluralKeys.has(key));
   const categories = plural ? pluralCategories(locale) : null;
-  if (plural && !categories) throw new Error(`${label}: this Node.js has no plural rules for ${locale} (${cldrVersion()}).`);
   const single = plural ? singleNumberCategories(locale) : null;
-  const pluralLine = plural ? pluralHint(localeName, categories) : "";
+  const pluralLine = plural ? pluralHint(localeName, categories, single) : "";
 
   const system = `You are a professional localization engineer. Translate values from ${sourceLanguage} into ${localeName}. Preserve all placeholders like {name}, {count} exactly. Preserve ICU plural syntax verbatim ({count, plural, one {...} other {...}} — never translate one/other/few/many/zero or the # symbol). Preserve line breaks as actual newline characters, not literal backslash-n sequences.${FORMAT.promptHint ?? ""}${pluralLine}${glossary} Call the emit_translations tool with every input key mapped to its translated string — do not write prose outside the tool call.`;
 

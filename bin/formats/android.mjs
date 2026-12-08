@@ -739,6 +739,8 @@ function sourceLocale(meta) {
 // is only ever two percent signs in a row: "Save 50%, 60%" holds none.
 const CONVERSION = /%(?:(%)|(?:(\d+)\$|(<))?([-#+ 0,(]*)(\d+)?(?:\.(\d+))?([tT][A-Za-z]|[bBhHsScCdoxXeEfgGaAn])|)/g;
 const WORD = /[\p{L}\p{N}]/u;
+// A numbered conversion of an integer, as readPrintf() lists it ("%2$d").
+const INTEGER = /^%\d+\$[doxX]$/;
 // Percent signs that are not printf syntax: fullwidth, Arabic, small.
 const PERCENT_SIGNS = /[％٪﹪]/;
 // Markup when no source markup is known: <xliff:g …>…</xliff:g> and tags.
@@ -967,10 +969,12 @@ function checkPlaceholders(source, translation, context = {}) {
     return from.certain.some((item) => item !== "%%") ? formatString(from, to, translation) : plainText(from, to, from.percent);
   }
   // A plural form that stands for one number (Polish one: 1) may write the
-  // number as a word, "jeden element" for "%d items": it may leave out
-  // conversions of the source, never add or change one.
+  // number as a word, "jeden element" for "%d items": it may leave out the
+  // source's integer conversions (%d, %o, %x, %X), never another one ("%1$s
+  // ma jeden element" for "%1$s has %2$d items", not "Jeden element"), and
+  // never add or change one.
   if (context.mayOmit && from.format) {
-    return formatString({ ...from, conversions: from.conversions.filter((token) => token === "%" || to.conversions.includes(token)) }, to, translation);
+    return formatString({ ...from, conversions: from.conversions.filter((token) => token === "%" || to.conversions.includes(token) || !INTEGER.test(token)) }, to, translation);
   }
   return from.format ? formatString(from, to, translation) : plainText(from, to);
 }
@@ -989,6 +993,19 @@ function untranslatedIn(meta) {
   };
 }
 
+// What a translated file holds that a run replaces with a translation
+// although the file's own copy is not a message: a <plurals> that is
+// translatable="false", has no items or has a reference item, where the
+// source's group of that name is translated. One line, or null. (A group with
+// { or } that do not pair up is refused instead: see checkTarget.)
+function replacedIn({ meta, sourceMeta }, ctx = {}) {
+  if (!meta || !sourceMeta) return null;
+  const translated = new Set(sourceMeta.plurals.filter((entry) => entry.key !== null).map((entry) => entry.name));
+  const named = meta.plurals.filter((entry) => entry.key === null && entry.why !== BRACES && translated.has(entry.name)).map((entry) => `${entry.name} (${entry.why})`);
+  if (!named.length) return null;
+  return `In ${ctx.file ?? "a translated file"}, ${named.length === 1 ? "the <plurals>" : `${named.length} <plurals>`} ${named.join(", ")} cannot be read as plural messages: a run replaces ${named.length === 1 ? "it" : "them"} with a translation of the source's group.`;
+}
+
 // The keys of the messages that are plural groups (see ../plurals.mjs).
 function pluralKeys(meta) {
   return (meta?.plurals ?? []).filter((entry) => entry.key !== null).map((entry) => entry.key);
@@ -1005,6 +1022,7 @@ export const android = {
   sourceLocale,
   untranslatedIn,
   keptIn,
+  replacedIn,
   pluralKeys,
   parse,
   serialize,

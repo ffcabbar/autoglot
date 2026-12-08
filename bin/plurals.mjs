@@ -29,10 +29,11 @@
 // The categories
 //   come from the CLDR plural rules of the Node.js that runs autoglot
 //   (Intl.PluralRules, process.versions.cldr), the rules Android itself
-//   applies through ICU. They only ever decide what a new translation must
-//   hold and what a note reports: never the lock, a hash, or whether a key
-//   is sent. So a machine whose Node has other rules plans the same run and
-//   never rewrites a group it does not translate.
+//   applies through ICU. A language they have no rules for gets other alone,
+//   as ICU's root rules give it on Android. They only ever decide what a new
+//   translation must hold and what a note reports: never the lock, a hash, or
+//   whether a key is sent. So a machine whose Node has other rules plans the
+//   same run and never rewrites a group it does not translate.
 
 export const CATEGORIES = ["zero", "one", "two", "few", "many", "other"];
 
@@ -134,12 +135,17 @@ function rulesOf(locale) {
   return known.get(tag);
 }
 
+// Whether this Node has plural rules for the language of `locale`.
+export function hasPluralRules(locale) {
+  return rulesOf(locale) !== null;
+}
+
 // The categories a translation into `locale` must have, in the order of
-// CATEGORIES, or null when this Node has no plural rules for the language
-// (then no group can be translated into it, see the run).
+// CATEGORIES. A language this Node has no rules for gets other alone: CLDR's
+// root rules, which Android's ICU applies to a language it does not know.
 export function pluralCategories(locale) {
   const rules = rulesOf(locale);
-  if (!rules) return null;
+  if (!rules) return ["other"];
   // Node 20 and 22 list them in another order than Node 24.
   const used = new Set(rules.resolvedOptions().pluralCategories);
   return CATEGORIES.filter((category) => used.has(category));
@@ -171,11 +177,18 @@ export function cldrVersion() {
   return `Node ${process.versions.node}, CLDR ${process.versions.cldr ?? "unknown"}`;
 }
 
-// The sentence added to the system prompt of a request that holds plural
-// groups. It overrides the base prompt's "preserve ICU plural syntax
-// verbatim" for these messages: a translation needs the target's categories.
-export function pluralHint(language, categories) {
-  return ` Some values are plural messages, {count, plural, …} with one branch per plural category: translate each one into a plural message for ${language} with exactly one branch for each of these categories, in this order: ${categories.join(", ")}. This replaces the source's categories: add the ones it lacks and leave out any other, never an explicit =0 or =1. Keep "{count, plural," and the category names as they are. Inside a branch, # and apostrophes are plain text: write the number with the source's placeholder, never as #, and never double an apostrophe.`;
+// The sentences added to the system prompt of a request that holds plural
+// groups. They override the base prompt's "preserve ICU plural syntax
+// verbatim" for these messages (a translation needs the target's categories),
+// and state the rule checkPluralReply() applies to the number in each branch:
+// only a category that stands for one number may write it as a word.
+export function pluralHint(language, categories, single = new Set()) {
+  const words = categories.filter((category) => single.has(category));
+  const listed = words.length > 1 ? `${words.slice(0, -1).join(", ")} and ${words.at(-1)}` : words[0];
+  const number = words.length
+    ? ` In ${language} only ${listed} ${words.length === 1 ? "stands" : "each stand"} for a single number, and may write that number as a word instead of its placeholder.`
+    : ` In ${language} no branch stands for a single number.`;
+  return ` Some values are plural messages, {count, plural, …} with one branch per plural category: translate each one into a plural message for ${language} with exactly one branch for each of these categories, in this order: ${categories.join(", ")}. This replaces the source's categories: add the ones it lacks and leave out any other, never an explicit =0 or =1. Keep "{count, plural," and the category names as they are.${number} Every ${words.length ? "other " : ""}branch must contain the placeholders and markup of the source's other branch, even where the source's own form of that category writes the number as a word or a digit, or leaves it out. Inside a branch, # and apostrophes are plain text: write the number with the source's placeholder, never as # or {count}, and never double an apostrophe.`;
 }
 
 // Checks a reply for a plural group against its source message. `check(src,
@@ -234,11 +247,29 @@ export function missingCategories(value, categories) {
 // One line about target groups that lack categories their language uses
 // (a hand-written Polish group with one and other, no few or many), for the
 // run, --check, --adopt and doctor; "" for none. `found` lists
-// "pl plurals/items (few, many)". Such a group is current by its hash: a run
-// keeps it as written and translates it again only when its source text
-// changes, never because of the categories this Node.js knows.
+// { label, key, missing } ("pl", "plurals/items", ["few", "many"]). Such a
+// group is current by its hash: a run keeps it as written and translates it
+// again only when its source text changes, never because of the categories
+// this Node.js knows. The line stays short however many there are (it goes
+// into the summary, which the Action posts as a comment): per locale a
+// count and the first names, for the first locales.
+const LACKING_LOCALES = 5;
+const LACKING_NAMES = 2;
 export function lackingNote(found) {
   if (!found.length) return "";
-  const shown = found.length > 1 ? `${found.slice(0, -1).join(", ")} and ${found.at(-1)}` : found[0];
-  return `Plural groups without every category their language uses, kept as written: ${shown}. A group is translated again only when its source text changes; to have one translated now, delete it from its file. Categories from ${cldrVersion()}.`;
+  const byLocale = new Map();
+  for (const item of found) {
+    if (!byLocale.has(item.label)) byLocale.set(item.label, []);
+    byLocale.get(item.label).push(item);
+  }
+  const and = (items) => (items.length > 1 ? `${items.slice(0, -1).join(", ")} and ${items.at(-1)}` : items[0]);
+  const locales = [...byLocale].slice(0, LACKING_LOCALES).map(([label, items]) => {
+    const names = items.slice(0, LACKING_NAMES).map(({ key, missing }) => `${key} (${missing.join(", ")})`);
+    if (items.length > LACKING_NAMES) names.push(`${items.length - LACKING_NAMES} more`);
+    return `${label} ${and(names)}`;
+  });
+  const rest = [...byLocale].slice(LACKING_LOCALES);
+  if (rest.length) locales.push(`${rest.reduce((sum, [, items]) => sum + items.length, 0)} more in ${rest.length} more ${rest.length === 1 ? "locale" : "locales"}`);
+  const total = found.length === 1 ? "1 plural group" : `${found.length} plural groups`;
+  return `${total} without every category ${found.length === 1 ? "its" : "their"} language uses, kept as written: ${locales.join("; ")}. A group is translated again only when its source text changes; to have one translated now, delete it from its file. Categories from ${cldrVersion()}.`;
 }

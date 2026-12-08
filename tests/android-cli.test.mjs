@@ -453,12 +453,9 @@ test("Android: add, doctor and init name new directories the way Android does", 
   assert.equal(p.exists(`${RES}/values-he`), false);
   const plan = passed(p.run(["--dry-run"])).stdout;
   assert.match(plan, /\[translate\] es-419 → 9 keys \(dry-run\)\n/);
-  // Carib (values-b+car) has no plural rules in Node's CLDR: a dry run says
-  // what a run would do, which stops before anything is sent.
-  assert.match(plan, new RegExp(`\\[translate\\] Plural categories \\(${escape(CLDR)}\\): car unknown; de one, other; es-419 one, many, other; he one, two, other; id other; pl one, few, many, other; pt-BR one, many, other; pt-PT one, many, other\n\\[translate\\] A run would stop here: this Node\\.js has no plural rules for car\\.\n`));
-  const stopped = failed(p.run([], { replies: [] }));
-  assert.equal(stopped.stderr, `[translate] This Node.js has no plural rules for car (Intl.PluralRules, ${CLDR}), so the plural groups to translate into it cannot be checked. Nothing was sent or written. Use a Node.js with full ICU (the default build), or leave that locale out with --locales or "locales".\n`);
-  assert.deepEqual(p.requests(), []);
+  // Carib (values-b+car) has no plural rules in Node's CLDR: its groups get
+  // other alone, as Android's ICU gives such a language, and a line says so.
+  assert.match(plan, new RegExp(`\\[translate\\] Plural categories \\(${escape(CLDR)}\\): car other; de one, other; es-419 one, many, other; he one, two, other; id other; pl one, few, many, other; pt-BR one, many, other; pt-PT one, many, other\n\\[translate\\] This Node\\.js has no plural rules for car \\(Intl\\.PluralRules, ${escape(CLDR)}\\): plural groups are translated into it with the category other alone, as Android does for a language its ICU has no rules for\\.\n`));
   // The build's pseudo-locales are never targets.
   const pseudo = failed(cli(p, "add", "en-XA"));
   assert.match(pseudo.stdout + pseudo.stderr, /en-XA is a pseudo-locale, which the Android build generates \(values-en-rXA, values-ar-rXB\); it is never a target\./);
@@ -600,9 +597,9 @@ describe("Android <plurals>", () => {
 </resources>
 ` });
     const before = p.read(`${RES}/values-pl/strings.xml`);
-    const note = `Plural groups without every category their language uses, kept as written: pl plurals/items (few, many). A group is translated again only when its source text changes; to have one translated now, delete it from its file. Categories from ${CLDR}.`;
+    const note = `1 plural group without every category its language uses, kept as written: pl plurals/items (few, many). A group is translated again only when its source text changes; to have one translated now, delete it from its file. Categories from ${CLDR}.`;
     // Not before it is recorded: a run would translate it anyway.
-    assert.doesNotMatch(passed(p.run(["--dry-run"])).stdout, /Plural groups without/);
+    assert.doesNotMatch(passed(p.run(["--dry-run"])).stdout, /without every category/);
     const adopted = passed(p.run(["--adopt"]));
     assert.match(adopted.stdout, /Adopted 3 translations in 1 locale → translate\.lock/);
     assert.ok(adopted.stdout.includes(`[translate] ${note}\n`), adopted.stdout);
@@ -620,7 +617,7 @@ describe("Android <plurals>", () => {
     passed(p.run([], { replies: [{ tag: "T" }] }));
     assert.deepEqual(p.requests().map(({ payload }) => payload), [{ "plurals/items": "{count, plural, one {%d item} other {%d items left}}" }]);
     assert.match(p.read(`${RES}/values-pl/strings.xml`), /<plurals name="items">\n {8}<item quantity="one">\[T\] %d item<\/item>\n {8}<item quantity="few">\[T\] %d items left<\/item>\n {8}<item quantity="many">\[T\] %d items left<\/item>\n {8}<item quantity="other">\[T\] %d items left<\/item>\n {4}<\/plurals>\n {4}<plurals name="files">\n {8}<item quantity="one"><b>Jeden<\/b>/);
-    assert.doesNotMatch(passed(p.run(["--check"])).stdout, /Plural groups without/);
+    assert.doesNotMatch(passed(p.run(["--check"])).stdout, /without every category/);
   });
 
   test("the categories of the Node.js that runs autoglot never decide what is sent, kept or checked", (t) => {
@@ -668,11 +665,99 @@ Intl.PluralRules = Older;
     const fewer = p.read(`${RES}/values-fr/strings.xml`);
     assert.doesNotMatch(fewer, /quantity="many"/);
     const check = passed(p.run(["--check"]));
-    assert.match(check.stdout, /Plural groups without every category their language uses, kept as written: fr plurals\/items \(many\)\./);
+    assert.match(check.stdout, /1 plural group without every category its language uses, kept as written: fr plurals\/items \(many\)\./);
     assert.match(check.stdout, /All selected locales up to date\.\n$/);
     passed(p.run([], { replies: [] }));
     assert.deepEqual(p.requests(), []);
     assert.equal(p.read(`${RES}/values-fr/strings.xml`), fewer);
+  });
+
+  test("a source form that leaves the number out: the prompt states each language's rule, a reply that keeps the number passes, one that copies the English form is refused", (t) => {
+    // NewPipe, Signal and Wikipedia write English "one" without the number.
+    const files = `<resources>\n    <plurals name="files">\n        <item quantity="one">One file</item>\n        <item quantity="other">%d files</item>\n    </plurals>\n</resources>\n`;
+    const p = plurals(t, {}, { files: FILES, locales: ["fr", "ru"] }, files);
+    const rule = (language) => ` In ${language} no branch stands for a single number. Every branch must contain the placeholders and markup of the source's other branch, even where the source's own form of that category writes the number as a word or a digit, or leaves it out.`;
+    const copied = { "plurals/files": "{count, plural, one {Un fichier} many {%d de fichiers} other {%d fichiers}}" };
+    assert.match(failed(p.run(["--locales=fr"], { replies: [{ input: copied }, { input: copied }] })).stderr, /fr: placeholder mismatch on 'plurals\/files' \(one\)\. source=\[%1\$d\] got=\[\]\r?\n/);
+    assert.ok(p.requests()[0].system.includes(rule("French")), p.requests()[0].system);
+    assert.equal(p.exists(`${RES}/values-fr/strings.xml`), false);
+    passed(p.run(["--locales=fr"], { replies: [{ input: { "plurals/files": "{count, plural, one {%d fichier} many {%d de fichiers} other {%d fichiers}}" } }] }));
+    assert.match(p.read(`${RES}/values-fr/strings.xml`), /<item quantity="one">%d fichier<\/item>/);
+    // Russian one is 1, 21, 31, ...: "Один файл" would show for 21 files.
+    const russian = { "plurals/files": "{count, plural, one {Один файл} few {%d файла} many {%d файлов} other {%d файла}}" };
+    assert.match(failed(p.run(["--locales=ru"], { replies: [{ input: russian }, { input: russian }] })).stderr, /ru: placeholder mismatch on 'plurals\/files' \(one\)\. source=\[%1\$d\] got=\[\]\r?\n/);
+    assert.ok(p.requests()[0].system.includes(rule("Russian")));
+    passed(p.run(["--locales=ru"], { replies: [{ input: { "plurals/files": "{count, plural, one {%d файл} few {%d файла} many {%d файлов} other {%d файла}}" } }] }));
+    // Polish one is only 1: its prompt allows the word, and the check does too.
+    const q = plurals(t, {}, { files: FILES, locales: ["pl"] }, files);
+    passed(q.run([], { replies: [{ input: { "plurals/files": "{count, plural, one {Jeden plik} few {%d pliki} many {%d plików} other {%d pliku}}" } }] }));
+    assert.match(q.requests()[0].system, / In Polish only one stands for a single number, and may write that number as a word instead of its placeholder\. Every other branch must contain the placeholders/);
+    assert.match(q.requests()[0].system, /never as # or \{count\}/);
+  });
+
+  test("the line about groups without every category stays short for a large project", (t) => {
+    const names = Array.from({ length: 60 }, (_, i) => `RemoteBackupsSettingsFragment__backup_frequency_dialog_body_${i}`);
+    const source = `<resources>\n${names.map((name) => `    <plurals name="${name}">\n        <item quantity="one">%d day</item>\n        <item quantity="other">%d days</item>\n    </plurals>`).join("\n")}\n</resources>\n`;
+    const target = (one, other) => `<resources>\n${names.map((name) => `    <plurals name="${name}">\n        <item quantity="one">%d ${one}</item>\n        <item quantity="other">%d ${other}</item>\n    </plurals>`).join("\n")}\n</resources>\n`;
+    const locales = ["pl", "ru", "uk", "cs", "sk", "lt", "be", "ar", "ga", "sl"];
+    const p = plurals(t, Object.fromEntries(locales.map((locale) => [`${RES}/values-${locale}/strings.xml`, target("x", "y")])), { files: FILES }, source);
+    const line = (out) => out.split("\n").find((text) => text.includes("without every category")) ?? "";
+    const adopted = passed(p.run(["--adopt"])).stdout;
+    assert.match(line(adopted), /^\[translate\] 600 plural groups without every category their language uses, kept as written: ar plurals\/\S+ \([a-z, ]+\), plurals\/\S+ \([a-z, ]+\) and 58 more; be /);
+    assert.match(line(adopted), /and 58 more; 300 more in 5 more locales\. A group is translated again/);
+    for (const out of [adopted, passed(p.run(["--check"])).stdout, passed(p.run(["--summary-path=summary.md"], { replies: [] })).stdout, passed(cli(p, "doctor")).stdout]) {
+      // Five locales with two names each, however many groups there are.
+      assert.ok(line(out).length > 0 && line(out).length < 1500, `${line(out).length} characters`);
+    }
+    // The summary the Action posts as a comment, far below GitHub's 65,536 characters.
+    assert.ok(p.read("summary.md").length < 2000, `${p.read("summary.md").length} characters`);
+  });
+
+  test("a language this Node.js has no plural rules for gets other alone, as Android does, named once", (t) => {
+    const p = plurals(t, {}, { files: FILES, locales: ["tlh"] });
+    const note = `This Node.js has no plural rules for tlh (Intl.PluralRules, ${CLDR}): plural groups are translated into it with the category other alone, as Android does for a language its ICU has no rules for.`;
+    const plan = passed(p.run(["--dry-run"])).stdout;
+    assert.ok(plan.includes(`[translate] Plural categories (${CLDR}): tlh other\n[translate] ${note}\n`), plan);
+    const run = passed(p.run(["--summary-path=summary.md"], { replies: [{ tag: "T" }] }));
+    assert.equal(run.stdout.split(note).length, 2);
+    assert.ok(p.read("summary.md").includes(`- **Warning:** ${note}`));
+    assert.match(p.requests()[0].system, /in this order: other\. .* In Klingon no branch stands for a single number\./);
+    assert.match(p.read(`${RES}/values-tlh/strings.xml`), /<plurals name="items">\n {8}<item quantity="other">\[T\] %d items<\/item>\n {4}<\/plurals>/);
+    passed(p.run(["--check"]));
+  });
+
+  test("a plural group counts as its categories toward the chunk size; a catalog without groups is chunked as before", (t) => {
+    const source = `<resources>\n    <string name="a">A</string>\n    <plurals name="x"><item quantity="one">%d x</item><item quantity="other">%d xs</item></plurals>\n    <string name="b">B</string>\n    <plurals name="y"><item quantity="one">%d y</item><item quantity="other">%d ys</item></plurals>\n    <string name="c">C</string>\n</resources>\n`;
+    const p = plurals(t, {}, { files: FILES, locales: ["pl"], chunkSize: 6 }, source);
+    passed(p.run([], { replies: [{ tag: "T" }, { tag: "T" }] }));
+    // Polish has four categories: a + x (4) + b = 6, then y (4) + c.
+    assert.deepEqual(p.requests().map(({ payload }) => Object.keys(payload)), [["a", "plurals/x", "b"], ["plurals/y", "c"]]);
+    p.write("translate.config.json", JSON.stringify({ files: FILES, locales: ["ja"], chunkSize: 2 }));
+    passed(p.run([], { replies: [{ tag: "T" }, { tag: "T" }, { tag: "T" }] }));
+    // Japanese has one: every key counts 1, as without groups.
+    assert.deepEqual(p.requests().map(({ payload }) => Object.keys(payload)), [["a", "plurals/x"], ["b", "plurals/y"], ["c"]]);
+    // A group heavier than the chunk size is sent on its own.
+    p.write("translate.config.json", JSON.stringify({ files: FILES, locales: ["ar"], chunkSize: 4 }));
+    passed(p.run([], { replies: Array(5).fill({ tag: "T" }) }));
+    assert.deepEqual(p.requests().map(({ payload }) => Object.keys(payload)), [["a"], ["plurals/x"], ["b"], ["plurals/y"], ["c"]]);
+  });
+
+  test("a translated file's group that is no message is named when a run replaces it", (t) => {
+    const p = plurals(t, { [`${RES}/values-de/strings.xml`]: `<resources>\n    <plurals name="items">\n        <item quantity="one">@string/items</item>\n        <item quantity="other">%d Elemente</item>\n    </plurals>\n    <plurals name="files" translatable="false">\n        <item quantity="other">%d Dateien</item>\n    </plurals>\n</resources>\n` });
+    const note = `In ${shown(`${RES}/values-de/strings.xml`)}, 2 <plurals> items (an item is a reference), files (translatable="false") cannot be read as plural messages: a run replaces them with a translation of the source's group.`;
+    assert.ok(passed(p.run(["--dry-run"])).stdout.includes(`[translate] ${note}\n`));
+    const run = passed(p.run(["--summary-path=summary.md"], { replies: [{ tag: "T" }] }));
+    assert.equal(run.stdout.split(note).length, 2);
+    assert.ok(p.read("summary.md").includes("cannot be read as plural messages"));
+    assert.match(p.read(`${RES}/values-de/strings.xml`), /<plurals name="items">\n {8}<item quantity="one">\[T\] %d item<\/item>/);
+    // Once replaced, they are messages: nothing more to say.
+    assert.doesNotMatch(passed(p.run(["--dry-run"])).stdout, /cannot be read as plural messages/);
+  });
+
+  test("--adopt counts what a run would remove from a file it does not adopt without the <plurals> a run keeps", (t) => {
+    const p = plurals(t, { [`${RES}/values-de/strings.xml`]: `<resources>\n    <string name="x">X</string>\n    <string name="y">Y</string>\n    <plurals name="gone"><item quantity="other">%d weg</item></plurals>\n    <plurals name="old"><item quantity="other">%d alt</item></plurals>\n</resources>\n` });
+    const adopted = passed(p.run(["--adopt"])).stdout;
+    assert.match(adopted, /Be aware that the next run then removes the 2 of its 4 messages that the source catalog does not have\./);
   });
 
   test("a <string> and a <plurals> of one name are two messages (Signal has them)", (t) => {
@@ -764,7 +849,7 @@ test("examples/android-xml prints the dry run its README shows, with no key and 
   cpSync(example, copy, { recursive: true });
   const run = (...args) => spawnSync(process.execPath, [CLI, ...args], { cwd: copy, env: safeEnv({ TMPDIR: temp, TEMP: temp, CI: "", GITHUB_STEP_SUMMARY: "" }), encoding: "utf8", timeout: 15000 });
   passed(run("--adopt"));
-  const note = /`(Plural groups without every category their language uses, kept as written: [^`]+)`/.exec(readme)[1];
+  const note = /`(1 plural group without every category its language uses, kept as written: [^`]+)`/.exec(readme)[1];
   for (const args of [["--dry-run"], ["--check"], ["doctor"]]) {
     const result = run(...args);
     assert.ok(result.stdout.includes(note), `${args}: ${result.stdout}`);

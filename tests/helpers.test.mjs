@@ -8,6 +8,7 @@ import {
   setsEqual,
   hash,
   chunk,
+  chunkByWeight,
   parseLockYaml,
   parseYamlEntry,
   parseLanguineLock,
@@ -123,6 +124,21 @@ test("chunk: splits array into batches of <= size", () => {
   assert.deepEqual(chunk([1, 2, 3, 4, 5], 2), [[1, 2], [3, 4], [5]]);
   assert.deepEqual(chunk([], 10), []);
   assert.deepEqual(chunk([1], 10), [[1]]);
+});
+
+test("chunkByWeight: items weigh up to size per chunk; every weight 1 gives chunk()", () => {
+  const one = () => 1;
+  for (const size of [1, 2, 3, 7, 200]) {
+    for (const n of [0, 1, 2, 5, 13, 401]) {
+      const items = Array.from({ length: n }, (_, i) => i);
+      assert.deepEqual(chunkByWeight(items, size, one), chunk(items, size), `${n} items, size ${size}`);
+    }
+  }
+  // A plural group counts as its categories: Polish 4, Arabic 6.
+  const weight = (key) => (key.startsWith("plurals/") ? 4 : 1);
+  assert.deepEqual(chunkByWeight(["a", "plurals/x", "b", "plurals/y", "c"], 6, weight), [["a", "plurals/x", "b"], ["plurals/y", "c"]]);
+  // An item heavier than the size has a chunk of its own.
+  assert.deepEqual(chunkByWeight(["a", "plurals/x", "b"], 3, weight), [["a"], ["plurals/x"], ["b"]]);
 });
 
 test("parseLockYaml + dumpLockYaml: round-trip preserves version, source, hashes", () => {

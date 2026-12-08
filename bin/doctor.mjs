@@ -231,7 +231,6 @@ function lackingCategories(layout, source, targets) {
   const found = [];
   for (const locale of targets) {
     const categories = pluralCategories(locale);
-    if (!categories) continue;
     let messages;
     try {
       messages = flatten(readCatalog(layout.format, layout.pathFor(locale), { locale }).messages);
@@ -241,7 +240,7 @@ function lackingCategories(layout, source, targets) {
     for (const key of keys) {
       if (!Object.hasOwn(messages, key) || typeof messages[key] !== "string") continue;
       const missing = missingCategories(messages[key], categories);
-      if (missing.length) found.push(`${locale} ${key} (${missing.join(", ")})`);
+      if (missing.length) found.push({ label: locale, key, missing });
     }
   }
   return lackingNote(found);
