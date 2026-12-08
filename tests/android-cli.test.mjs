@@ -405,6 +405,7 @@ test("Android: a tag written as text with an attribute without a name is retried
   const reply = (styled) => ({ input: {
     welcome: "Bienvenue !", greeting: "Bonjour, %1$s ! Vous avez %2$d nouveaux messages.", apostrophe: "Ne perdez pas votre travail", styled,
     download: 'Télécharger <xliff:g id="size" example="5 MB">%1$s</xliff:g> maintenant', not_formatted: "%2$s a été invité par %1$s", "planets.0": "Mercure", "planets.1": "Vénus",
+    "plurals/items": "{count, plural, one {%d élément} many {%d d'éléments} other {%d éléments}}",
   } });
   const bad = reply('Touchez <b>Enregistrer</b> pour garder <i>vos</i> <a ="https://example.com">modifications</a>');
   const good = reply("Touchez <b>Enregistrer</b> pour garder <i>vos</i> modifications");
