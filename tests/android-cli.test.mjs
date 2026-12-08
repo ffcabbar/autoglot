@@ -569,13 +569,14 @@ describe("Android <plurals>", () => {
     passed(p.run(["--locales=ja"], { replies: [{ input: { items: "項目", "plurals/items": "{count, plural, other {%d 個の項目}}", "plurals/files": files({ other: "個のファイル:" }) } }] }));
     assert.match(p.read(`${RES}/values-ja/strings.xml`), /<plurals name="items">\n {8}<item quantity="other">%d 個の項目<\/item>\n {4}<\/plurals>/);
 
-    // French: # for the number is refused twice, and nothing is written.
+    // French: # for the number is refused twice, and nothing is written. (The
+    // error is uncaught: Node prints it with CRLF line ends on Windows.)
     const hashes = { items: "Éléments", "plurals/items": group({ one: "# élément", many: "# d'éléments", other: "# éléments" }), "plurals/files": files({ one: "fichier dans", many: "de fichiers dans", other: "fichiers dans" }) };
-    assert.match(failed(p.run(["--locales=fr"], { replies: [{ input: hashes }, { input: hashes }] })).stderr, /fr: plural message for 'plurals\/items' refused: its one branch holds #, which is plain text in these messages: write the number as the source does\n/);
+    assert.match(failed(p.run(["--locales=fr"], { replies: [{ input: hashes }, { input: hashes }] })).stderr, /fr: plural message for 'plurals\/items' refused: its one branch holds #, which is plain text in these messages: write the number as the source does\r?\n/);
     assert.equal(p.exists(`${RES}/values-fr/strings.xml`), false);
     // A dropped placeholder in one branch: named with its category.
     const dropped = { ...hashes, "plurals/items": group({ one: "%d élément", many: "beaucoup d'éléments", other: "%d éléments" }) };
-    assert.match(failed(p.run(["--locales=fr"], { replies: [{ input: dropped }, { input: dropped }] })).stderr, /fr: placeholder mismatch on 'plurals\/items' \(many\)\. source=\[%1\$d\] got=\[\]\n/);
+    assert.match(failed(p.run(["--locales=fr"], { replies: [{ input: dropped }, { input: dropped }] })).stderr, /fr: placeholder mismatch on 'plurals\/items' \(many\)\. source=\[%1\$d\] got=\[\]\r?\n/);
     const french = { ...hashes, "plurals/items": group({ one: "%d élément", many: "%d d'éléments", other: "%d éléments" }) };
     passed(p.run(["--locales=fr"], { replies: [{ input: french }] }));
     assert.match(p.read(`${RES}/values-fr/strings.xml`), /<item quantity="many">%d d\\'éléments<\/item>/);
