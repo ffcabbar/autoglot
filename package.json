@@ -13,7 +13,7 @@
   ],
   "scripts": {
     "translate": "node bin/translate.mjs",
-    "test": "node --test tests/helpers.test.mjs tests/detect.test.mjs tests/templates.test.mjs tests/extract.test.mjs tests/pm.test.mjs tests/init-args.test.mjs tests/expo.test.mjs tests/config.test.mjs tests/translation.test.mjs tests/providers.test.mjs tests/provider-cli.test.mjs tests/lock.test.mjs tests/safe-keys.test.mjs tests/formats.test.mjs tests/formats-cli.test.mjs tests/adopt.test.mjs tests/locale-dirs.test.mjs tests/namespace-token.test.mjs tests/namespaces.test.mjs tests/action-failure.test.mjs tests/strings.test.mjs tests/xml.test.mjs tests/android.test.mjs tests/android-cli.test.mjs"
+    "test": "node --test tests/helpers.test.mjs tests/detect.test.mjs tests/templates.test.mjs tests/extract.test.mjs tests/pm.test.mjs tests/init-args.test.mjs tests/expo.test.mjs tests/config.test.mjs tests/translation.test.mjs tests/providers.test.mjs tests/provider-cli.test.mjs tests/lock.test.mjs tests/safe-keys.test.mjs tests/formats.test.mjs tests/formats-cli.test.mjs tests/adopt.test.mjs tests/locale-dirs.test.mjs tests/namespace-token.test.mjs tests/namespaces.test.mjs tests/action-failure.test.mjs tests/strings.test.mjs tests/xml.test.mjs tests/android.test.mjs tests/android-cli.test.mjs tests/plurals.test.mjs"
   },
   "keywords": [
     "i18n",

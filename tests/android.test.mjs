@@ -4,7 +4,7 @@ import { isForeignTarget } from "../bin/catalogs.mjs";
 import { android, isReference, writeValue } from "../bin/formats/android.mjs";
 import { canonicalLocale, localeQualifier, qualifierLocale, sameAndroidLocale } from "../bin/formats/android-locale.mjs";
 import { CatalogError, checkKeys } from "../bin/formats/index.mjs";
-import { dumpLockYaml, flatten, mergeOrdered, parseLockYaml } from "../bin/helpers.mjs";
+import { dumpLockYaml, flatten, hash, mergeOrdered, parseLockYaml } from "../bin/helpers.mjs";
 import { ADVERSARIAL, rng } from "./fixtures/seeded.mjs";
 
 const XLIFF = 'xmlns:xliff="urn:oasis:names:tc:xliff:document:1.2"';
@@ -96,6 +96,7 @@ describe("Android strings.xml: reading", () => {
       unicode: "Café",
       "settings.title": "Settings",
       empty: "",
+      "plurals/items": "{count, plural, one {%d item} other {%d items}}",
       "planets.0": "Mercury",
       "planets.2": "Venus",
       ellipsis: "Loading…",
@@ -112,7 +113,7 @@ describe("Android strings.xml: reading", () => {
   test("every resource has a key for allKeys; untranslatable ones, references and other types are not messages", () => {
     assert.deepEqual(android.allKeys(source.meta), [
       "app_name", "welcome", "greeting", "apostrophe", "quoted", "newline", "at_start", "question_start", "entities", "cdata", "styled", "download",
-      "percent", "not_formatted", "spaces", "unicode", "settings.title", "alias", "empty", "items", "planets.0", "planets.1", "planets.2", "codes.0", "margin", "ellipsis",
+      "percent", "not_formatted", "spaces", "unicode", "settings.title", "alias", "empty", "plurals/items", "planets.0", "planets.1", "planets.2", "codes.0", "margin", "ellipsis",
     ]);
     const types = Object.fromEntries(source.meta.entries.map((entry) => [entry.name, entry.type]));
     assert.equal(types.margin, "other");
@@ -195,25 +196,58 @@ describe("Android strings.xml: reading", () => {
     }
   });
 
-  test("<plurals> are read item by item, with their bytes, and are not messages", () => {
-    const { messages, meta } = read(`<resources ${XLIFF}>
-  <plurals name="items" tools:ignore="x" xmlns:tools="http://schemas.android.com/tools">
+  test("each <plurals> is one message, plurals/<name>: its items as one plural message in the order of the categories", () => {
+    const { messages, meta } = read(`<resources ${XLIFF} xmlns:tools="http://schemas.android.com/tools">
+  <string name="items">Items</string>
+  <plurals name="items" tools:ignore="x">
     <!-- note -->
+    <item quantity="other">%d <b>items</b></item>
+    <item quantity="few">%d <b>items</b> (few)</item>
+    <item quantity="one">One <b>item</b> \\'quoted\\' #1 {name}</item>
+  </plurals>
+  <plurals name="refs">
     <item quantity="one">%d item</item>
-    <item quantity="few">%d <b>items</b></item>
     <item quantity="other">@string/many</item>
   </plurals>
+  <plurals name="locked" translatable="false"><item quantity="other">%d</item></plurals>
+  <plurals name="braces"><item quantity="other">%d {</item></plurals>
+  <plurals name="none"/>
 </resources>`);
-    assert.deepEqual(messages, {});
-    assert.deepEqual(meta.plurals.map(({ name, line, translatable, items }) => ({ name, line, translatable, items: items.map(({ quantity, line: at, reference, view, inner }) => ({ quantity, at, reference, view, inner })) })), [{
-      name: "items", line: 2, translatable: true, items: [
-        { quantity: "one", at: 4, reference: false, view: "%d item", inner: "%d item" },
-        { quantity: "few", at: 5, reference: false, view: "%d <b>items</b>", inner: "%d <b>items</b>" },
-        { quantity: "other", at: 6, reference: true, view: null, inner: "@string/many" },
-      ],
-    }]);
+    // A <string> may have the name of a <plurals>: Android keeps them apart by type, and so do the keys.
+    assert.deepEqual(messages, { items: "Items", "plurals/items": "{count, plural, one {One <b>item</b> 'quoted' #1 {name}} few {%d <b>items</b> (few)} other {%d <b>items</b>}}" });
+    assert.deepEqual(android.pluralKeys(meta), ["plurals/items"]);
+    assert.deepEqual(meta.plurals.map(({ name, line, key, why, translatable }) => ({ name, line, key, why, translatable })), [
+      { name: "items", line: 3, key: "plurals/items", why: null, translatable: true },
+      { name: "refs", line: 9, key: null, why: "an item is a reference", translatable: true },
+      { name: "locked", line: 13, key: null, why: 'translatable="false"', translatable: false },
+      { name: "braces", line: 14, key: null, why: "{ or } that do not pair up", translatable: true },
+      { name: "none", line: 15, key: null, why: "no items", translatable: true },
+    ]);
+    assert.deepEqual(meta.plurals[0].items.map(({ quantity, line: at, reference, view, inner }) => ({ quantity, at, reference, view, inner })), [
+      { quantity: "other", at: 5, reference: false, view: "%d <b>items</b>", inner: "%d <b>items</b>" },
+      { quantity: "few", at: 6, reference: false, view: "%d <b>items</b> (few)", inner: "%d <b>items</b> (few)" },
+      { quantity: "one", at: 7, reference: false, view: "One <b>item</b> 'quoted' #1 {name}", inner: "One <b>item</b> \\'quoted\\' #1 {name}" },
+    ]);
+    // The markup of the whole group, for the check of each branch and the writer.
+    assert.deepEqual(meta.views.get("plurals/items").tokens.map((token) => token.text), ["<b>", "</b>"]);
+    assert.equal(meta.views.get("plurals/items").formatted, true);
     assert.ok(meta.plurals[0].raw.startsWith('<plurals name="items" tools:ignore="x"'));
     assert.ok(meta.plurals[0].raw.endsWith("</plurals>"));
+    // The run names the translatable groups it leaves alone; not translatable="false" ones.
+    assert.deepEqual(android.untranslatedIn(meta), {
+      what: "3 <plurals> refs (an item is a reference), braces ({ or } that do not pair up), none (no items)",
+      note: "such a group cannot be sent as one plural message: each translated file keeps its own copy as written",
+    });
+    assert.equal(android.untranslatedIn(source.meta), null);
+  });
+
+  test("the message of a group, and so its lock hash, depends on its text and categories, not on the order of its items", () => {
+    const group = (items) => read(`<resources>\n<plurals name="p">${items}</plurals>\n</resources>`).messages["plurals/p"];
+    const ordered = group('<item quantity="one">%d day</item><item quantity="other">%d days</item>');
+    assert.equal(ordered, "{count, plural, one {%d day} other {%d days}}");
+    assert.equal(group('\n  <item quantity="other">  %d days </item>\n  <!-- c -->\n  <item quantity="one">%d day</item>'), ordered);
+    // Frozen: the md5 of this text is what lock files record for the group.
+    assert.equal(hash(ordered), "b60805cee2f7f0a383506d533b0e3681");
   });
 
   test("what aapt2 refuses, or autoglot cannot keep apart, is refused in one line with its line number", () => {
@@ -239,7 +273,9 @@ describe("Android strings.xml: reading", () => {
     refuses(file("<string name=\"a\">x</string>\n<string name=\"a\" translatable=\"false\">y</string>"), at(3, "a second <string name=\"a\"> (the first is on line 2)"));
     refuses(file("<string-array name=\"a\"/>\n<integer-array name=\"a\"/>"), at(3, "a second <integer-array name=\"a\"> (the first is on line 2)"));
     refuses(file("<string name=\"a.0\">x</string>\n<string-array name=\"a\"><item>y</item></string-array>"), at(3, "two messages share the key \"a.0\": <string name=\"a.0\"> and item 0 of <string-array name=\"a\">"));
-    refuses(file("<string name=\"items\">x</string>\n<plurals name=\"items\"><item quantity=\"other\">y</item></plurals>"), at(3, "the name \"items\" is used by a <string> and a <plurals> (rename one of them: autoglot keys both by the name)"));
+    assert.deepEqual(read("<resources><string name=\"items\">x</string><plurals name=\"items\"><item quantity=\"other\">y</item></plurals></resources>").messages, { items: "x", "plurals/items": "{count, plural, other {y}}" });
+    refuses(file("<string name=\"plurals/items\">x</string>\n<plurals name=\"items\"><item quantity=\"other\">y</item></plurals>"), at(3, "two messages share the key \"plurals/items\": <string name=\"plurals/items\"> and <plurals name=\"items\">"));
+    refuses(file("<plurals name=\"p\">\n<item quantity=\"one\"><b>%d</b> item</item>\n<item quantity=\"other\">&lt;b&gt; %d items</item></plurals>"), at(4, "<item quantity=\"other\"> of <plurals name=\"p\">: its text contains <b>, which is markup in another item (write the text differently)"));
     refuses(file("<plurals name=\"p\"><item quantity=\"several\">x</item></plurals>"), at(2, "an <item> of <plurals name=\"p\"> with quantity=\"several\" (write zero, one, two, few, many or other)"));
     refuses(file("<plurals name=\"p\"><item quantity=\"one\">x</item>\n<item quantity=\"one\">y</item></plurals>"), at(3, "a second <item quantity=\"one\"> in <plurals name=\"p\">"));
     refuses(file("<plurals name=\"p\"><string>x</string></plurals>"), at(2, "<string> inside <plurals name=\"p\"> (only <item quantity=\"…\"> is read)"));
@@ -361,7 +397,10 @@ describe("Android strings.xml: writing", () => {
       "</resources>",
       "",
     ].join("\r\n"), "values-fr/strings.xml");
-    assert.deepEqual(target.messages, { ellipsis: "Chargement…", welcome: "Bienvenue dans MyApp !", obsolete: "Plus utilisé", app_name: "MonApp", spaces: "  En retrait   " });
+    assert.deepEqual(target.messages, {
+      ellipsis: "Chargement…", welcome: "Bienvenue dans MyApp !", "plurals/items": "{count, plural, one {%d élément} many {%d d'éléments} other {%d éléments}}",
+      obsolete: "Plus utilisé", app_name: "MonApp", spaces: "  En retrait   ", "plurals/gone": "{count, plural, other {%d partis}}",
+    });
     android.checkTarget({ meta: target.meta, sourceMeta: source.meta, locale: "fr" }, { file: "values-fr/strings.xml" });
     const translations = Object.fromEntries(Object.entries(source.messages)
       .filter(([key]) => !Object.hasOwn(target.messages, key) || key === "spaces")
@@ -369,7 +408,7 @@ describe("Android strings.xml: writing", () => {
     const merged = mergeOrdered(source.messages, target.messages, translations);
     // As the run does: the target's own app_name (translatable="false" in the source) is kept.
     const kept = android.keptIn({ meta: target.meta, sourceMeta: source.meta }, { file: "values-fr/strings.xml" });
-    assert.deepEqual(kept, { paths: [["app_name"]], note: 'Kept as written in values-fr/strings.xml: app_name (translatable="false" in the source), <plurals> gone (not in the source).' });
+    assert.deepEqual(kept, { paths: [["app_name"], ["plurals/gone"]], note: 'Kept as written in values-fr/strings.xml: app_name (translatable="false" in the source), <plurals> gone (not in the source).' });
     for (const [key] of kept.paths) merged[key] = target.messages[key];
     const text = android.serialize(merged, { meta: target.meta, sourceMeta: source.meta, locale: "fr" });
     assert.equal(text, `<?xml version="1.0" encoding="utf-8"?>
@@ -451,15 +490,19 @@ describe("Android strings.xml: writing", () => {
     readsBack(kept, own.messages);
   });
 
-  test("a translated file with resources the rewrite would drop is refused; plurals are not", () => {
+  test("a translated file with resources the rewrite would drop is refused; plurals are not, unless the run would replace them unread", () => {
     const check = (body, root = "<resources>") => () => android.checkTarget({ meta: read(`${root}\n${body}\n</resources>`, "values-de/strings.xml").meta, sourceMeta: source.meta, locale: "de" }, { file: "values-de/strings.xml" });
     refuses(check('<dimen name="margin">8dp</dimen>'), 'values-de/strings.xml:2: <dimen name="margin"> is not a string: autoglot rewrites this file from the source\'s strings and would drop it (move it to a file of its own)');
     refuses(check('<item type="string" name="x">y</item>'), 'values-de/strings.xml:2: <item name="x"> is not a string: autoglot rewrites this file from the source\'s strings and would drop it (move it to a file of its own)');
     refuses(check("<o:thing xmlns:o=\"urn:o\"/>"), "values-de/strings.xml:2: <o:thing> is not a string: autoglot rewrites this file from the source's strings and would drop it (move it to a file of its own)");
     refuses(check("", '<resources xmlns:xliff="urn:other">'), 'values-de/strings.xml:1: xmlns:xliff is "urn:other" here but "urn:oasis:names:tc:xliff:document:1.2" in the source file (use the source\'s)');
-    // The source turned the plural "welcome" into a string: the file would hold both.
-    refuses(check('<plurals name="welcome"><item quantity="other">x</item></plurals>'), 'values-de/strings.xml:2: <plurals name="welcome"> is a <string> in the source file (remove one of them: autoglot keeps this file\'s plurals and would write both)');
+    // A <plurals> may have the name of a source <string>: Android keeps both.
+    check('<plurals name="welcome"><item quantity="other">x</item></plurals>')();
     check('<plurals name="items"><item quantity="other">x</item></plurals>\n<string name="app_name" translatable="false">x</string>\n<eat-comment/>')();
+    // A group whose braces do not pair up cannot be read as a message: a run would replace it unread.
+    refuses(check('<plurals name="items"><item quantity="other">%d { x</item></plurals>'), 'values-de/strings.xml:2: <plurals name="items"> has an item with { or } that do not pair up, so it cannot be read as one plural message, and a run would replace it with a new translation (write the braces in pairs)');
+    // Unless the source has no such group, or one the run does not translate: then it is kept as written.
+    check('<plurals name="other_group"><item quantity="other">%d { x</item></plurals>')();
   });
 
   test("a translated file that is mostly plurals is a translation of the source, not a neighbour", () => {
@@ -758,6 +801,8 @@ describe("Android placeholders", () => {
   test("the system prompt names the syntax and asks for plain text without Android escapes", () => {
     assert.match(android.promptHint, /^ These are Android string resources\./);
     assert.match(android.promptHint, /without Android's backslash escapes/);
+    // A changed link target is refused (checkMarkup): the model is told not to localize it.
+    assert.match(android.promptHint, / Keep every link target \(an href value\) and every URL exactly as the source writes it, also where a page in the target language exists\./);
   });
 });
 

@@ -86,6 +86,27 @@ export function chunk(arr, size) {
   return out;
 }
 
+// Chunks whose items weigh at most `size` together, in order: an item that
+// would take a chunk over the size starts the next one, and one heavier than
+// the size has a chunk of its own. With every weight 1 this is chunk().
+export function chunkByWeight(arr, size, weight) {
+  const out = [];
+  let current = [];
+  let total = 0;
+  for (const item of arr) {
+    const w = weight(item);
+    if (current.length && total + w > size) {
+      out.push(current);
+      current = [];
+      total = 0;
+    }
+    current.push(item);
+    total += w;
+  }
+  if (current.length) out.push(current);
+  return out;
+}
+
 // --- translate.lock ---------------------------------------------------------
 // The lock is a small YAML subset. Since 0.1 an entry is a plain
 // "  <key>: <md5>" line, which cannot hold every key: an empty key, a key that

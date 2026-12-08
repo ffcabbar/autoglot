@@ -47,6 +47,14 @@
 //     translate and that is kept as written (Android: its copy of a
 //     translatable="false" string): `paths` are message keys kept like
 //     targetOnly's, `note` one line for the run and its summary.
+//   replacedIn({ meta, sourceMeta }, { file }) -> string | null  (optional)
+//     one line about what a target holds that is not a message and that a
+//     run replaces with a translation (Android: a <plurals> with a reference
+//     item, where the source's group is translated).
+//   pluralKeys(meta) -> string[]            (optional) the keys of the
+//     messages that are plural groups: each is sent as one ICU plural message
+//     and answered in the target language's categories (see ../plurals.mjs).
+//     Nothing else ever is, whatever its value looks like.
 //   sourceLocale(meta) -> string | null     (optional) the language a source
 //     file says it is written in, when its name does not (Android's
 //     <resources tools:locale="en"> in values/).

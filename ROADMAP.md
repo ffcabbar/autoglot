@@ -28,7 +28,8 @@ Public plan for what's shipped, what's queued, and what we deliberately won't bu
 
 ## Next
 
-- [x] Android `strings.xml` in `values-[locale]` directories, checked against aapt2 in CI, with `<plurals>` kept as written and reported (unreleased)
+- [x] Android `strings.xml` in `values-[locale]` directories, checked against aapt2 in CI (unreleased)
+- [x] Plural groups: Android `<plurals>` translated as one message per group, in the plural categories each target language uses, checked form by form (unreleased). PO `msgid_plural`, XLIFF and `.xcstrings` plural variations will reuse them
 - [ ] More formats: PO, XLIFF, `.xcstrings` String Catalogs, `.stringsdict` plurals
 - [ ] Namespaces in subdirectories of a locale directory (`locales/en/admin/users.json`) and the file name form `locales/[namespace].[locale].json`
 - [ ] Built-in prices for non-Anthropic models (today: set `pricing` in the config)
