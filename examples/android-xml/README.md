@@ -22,7 +22,7 @@ The dry run exits with status `0` and prints these lines. The plural categories 
 
 ```text
 [translate] source: 8 new keys, 0 modified (8 total delta)
-[translate] Plural categories (Node 24.11.0, CLDR 48.0): de one, other; pl one, few, many, other
+[translate] Plural categories (Node 24.22.3, CLDR 48.0): de one, other; pl one, few, many, other
 [translate] de     → 8 keys (dry-run)
 [translate] pl     → 8 keys (dry-run)
 [translate] ──────────────────────────────────────
@@ -42,6 +42,6 @@ What a real run does with these files:
 - The model sees text as the app shows it (`Don't lose your work`, not `Don\'t lose your work`). The writer escapes it again for aapt2: `\'`, `\"`, `\n`, `\@` at the start.
 - `<b>Save</b>` and `<xliff:g …>%1$s</xliff:g>` must come back exactly as written. `%1$s` and `%2$d` may change places, but must not be dropped or changed. `%d%% uploaded` must keep its `%%`.
 - `values-de/strings.xml` and `values-pl/strings.xml` get the strings in the source's order. They already hold `welcome` and `new_messages`: run `node ../../bin/cli.mjs --adopt` first to record those translations, so that the run keeps them as written instead of translating them again.
-- The Polish `new_messages` was written by hand with `one` and `other` only. Once adopted it is kept as it is: a run translates a group again only when its English text changes. The run, `--check` and `autoglot doctor` name it in one line (`Plural groups without every category their language uses, kept as written: pl plurals/new_messages (few, many).`); Android shows its `other` text for the numbers that need `few` or `many`. To have it translated now, delete the `<plurals>` from `values-pl/strings.xml` and run again.
+- The Polish `new_messages` was written by hand with `one` and `other` only. Once adopted it is kept as it is: a run translates a group again only when its English text changes. The run, `--check` and `autoglot doctor` name it in one line (`1 plural group without every category its language uses, kept as written: pl plurals/new_messages (few, many).`); Android shows its `other` text for the numbers that need `few` or `many`. To have it translated now, delete the `<plurals>` from `values-pl/strings.xml` and run again.
 
 Add another language with `node ../../bin/cli.mjs add pt-BR`. It creates `values-pt-rBR/strings.xml`, spelled the way Android spells it. A name with a script or a numeric region gets the `b+` form (`add sr-Latn` creates `values-b+sr+Latn`). Hebrew, Indonesian and Yiddish get the codes Android has always used (`add he` creates `values-iw`).
